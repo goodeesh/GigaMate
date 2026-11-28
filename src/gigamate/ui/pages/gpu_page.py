@@ -1691,7 +1691,8 @@ class GpuPage(QWidget):
                 not gated
                 and mode in ("eco", "auto")
                 and bool(policy.get("pending_off"))
-                and policy.get("last_reason") in ("gpu_active", "awaiting_confirmation")
+                and policy.get("last_reason")
+                in ("gpu_active", "awaiting_confirmation", "dialog_failed")
             )
             self.gate_force_close_btn.setVisible(show_force)
 

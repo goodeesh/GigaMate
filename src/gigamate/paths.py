@@ -42,6 +42,24 @@ def _this_file() -> Path:
     return Path(__file__).resolve()
 
 
+def python_module_env() -> dict[str, str]:
+    """Environment for running GigaMate modules as ``python -m`` children.
+
+    The native packaging installs the package below ``/usr/lib/gigamate/py`` and
+    only the ``/usr/bin`` console-script wrappers add that directory to
+    ``sys.path``. A child started as ``sys.executable -m gigamate.<module>``
+    therefore cannot import ``gigamate`` in an installed system, so forward the
+    directory that provides this package (``sys.path`` root) through
+    ``PYTHONPATH`` instead of relying on the parent's ``sys.path``.
+    """
+    env = dict(os.environ)
+    root = str(_this_file().parent.parent)
+    existing = [p for p in env.get("PYTHONPATH", "").split(os.pathsep) if p]
+    if root not in existing:
+        env["PYTHONPATH"] = os.pathsep.join([root, *existing])
+    return env
+
+
 def resolve_icon(name: str) -> str:
     """Resolve an icon name to a file path, falling back to theme name.
 

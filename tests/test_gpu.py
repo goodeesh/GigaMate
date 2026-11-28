@@ -928,6 +928,121 @@ def test_cli_gpu_power_confirm_dialog_accepts_boot_battery_trigger(monkeypatch):
     assert "boot_battery" in captured["argv"]
 
 
+def test_spawn_confirm_dialog_forwards_package_root_in_pythonpath(monkeypatch, tmp_path):
+    """The auto-spawned dialog must be importable in the native packaged layout.
+
+    Only the ``/usr/bin`` wrappers add ``/usr/lib/gigamate/py`` to ``sys.path``,
+    so a ``python -m gigamate...`` child dies with ModuleNotFoundError unless the
+    package root is forwarded through PYTHONPATH.
+    """
+    import os
+    import sys
+    from pathlib import Path
+    from unittest.mock import MagicMock
+
+    from gigamate import dgpu_gate
+
+    monkeypatch.setenv("DISPLAY", ":0")
+    monkeypatch.setenv("PYTHONPATH", "/existing/entry")
+    monkeypatch.setattr(
+        dgpu_gate, "_confirm_lock_path", lambda: tmp_path / "gigamate-dgpu-confirm.lock"
+    )
+
+    fake_proc = MagicMock()
+    fake_proc.returncode = 0
+    fake_proc.communicate.return_value = ("", "")
+
+    with patch.object(dgpu_gate.subprocess, "Popen", return_value=fake_proc) as popen_mock:
+        proc = dgpu_gate._spawn_confirm_dialog(
+            "auto_ac_unplug", target_mode=dgpu_gate.MODE_AUTO, prev_mode=dgpu_gate.MODE_AUTO
+        )
+
+    assert proc is fake_proc
+    call = popen_mock.call_args
+    cmd = call.args[0]
+    assert cmd[:3] == [sys.executable, "-m", "gigamate.ui.dgpu_gate_dialog"]
+    assert cmd[-2:] == ["--prev-mode", dgpu_gate.MODE_AUTO]
+    assert call.kwargs["stderr"] is not dgpu_gate.subprocess.DEVNULL
+    env = call.kwargs["env"]
+    paths = env["PYTHONPATH"].split(os.pathsep)
+    assert paths[0] == str(Path(dgpu_gate.__file__).resolve().parent.parent)
+    assert "/existing/entry" in paths
+
+
+def test_confirm_dialog_module_imports_with_spawn_env(tmp_path):
+    """`python -m gigamate.ui.dgpu_gate_dialog` works with the spawn environment."""
+    import subprocess
+    import sys
+
+    from gigamate import dgpu_gate
+
+    res = subprocess.run(
+        [sys.executable, "-m", "gigamate.ui.dgpu_gate_dialog", "--help"],
+        env=dgpu_gate.python_module_env(),
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert res.returncode == 0, res.stderr
+    assert "gigamate-dgpu-confirm" in res.stdout
+
+
+def test_watcher_publishes_dialog_failed_when_spawn_fails(tmp_path):
+    """A dialog that cannot start must be reported, not left as a silent pending gate."""
+    from unittest.mock import MagicMock
+
+    from gigamate import dgpu_gate
+
+    bdf = "0000:01:00.0"
+    pwr = tmp_path / bdf / "power"
+    pwr.mkdir(parents=True)
+    (pwr / "runtime_status").write_text("active")
+
+    topo = dgpu_gate.DgpuTopology(bdf=bdf, vendor="nvidia")
+    batt = MagicMock()
+    batt.is_ac_online.return_value = False
+
+    dgpu_gate._watcher_state.update({
+        "last_ac": None,
+        "last_event_mtime": None,
+        "last_mode": None,
+        "last_attempt_at": 0.0,
+        "last_attempt_rstatus": None,
+        "last_policy_publish": 0.0,
+        "awaiting_confirm_at": 0.0,
+        "supported_cache": None,
+        "supported_checked_at": 0.0,
+        "want_off_since": 0.0,
+        "boot_prompted": False,
+    })
+
+    with patch.object(dgpu_gate, "PCI_SYSFS", tmp_path), \
+         patch.object(dgpu_gate, "configured_mode", return_value=dgpu_gate.MODE_ECO), \
+         patch.object(dgpu_gate, "get_battery_manager", return_value=batt), \
+         patch.object(dgpu_gate, "_ac_event_mtime", return_value=None), \
+         patch.object(dgpu_gate, "is_gated_off", return_value=False), \
+         patch.object(dgpu_gate, "is_supported", return_value=True), \
+         patch.object(dgpu_gate, "is_confirm_dialog_open", return_value=False), \
+         patch.object(dgpu_gate, "is_transition_in_progress", return_value=False), \
+         patch.object(dgpu_gate, "find_dgpu_topology", return_value=topo), \
+         patch.object(dgpu_gate, "connected_dgpu_displays", return_value=[]), \
+         patch.object(dgpu_gate, "is_gpu_wedged", return_value=False), \
+         patch.object(dgpu_gate, "boot_settle_remaining", return_value=0.0), \
+         patch.object(dgpu_gate, "list_gpu_holder_processes", return_value=[{"pid": 1234, "comm": "python"}]), \
+         patch.object(dgpu_gate, "launch_confirm_dialog", return_value=False), \
+         patch.object(dgpu_gate, "_publish_policy") as publish_mock, \
+         patch.dict("os.environ", {"DISPLAY": ":0"}):
+        dgpu_gate.watcher_tick(now=100.0)
+        dgpu_gate.watcher_tick(now=113.0)
+
+    reasons = [c.kwargs.get("last_reason") for c in publish_mock.call_args_list]
+    assert "dialog_failed" in reasons
+    failed = [c for c in publish_mock.call_args_list if c.kwargs.get("last_reason") == "dialog_failed"][0]
+    assert failed.kwargs["pending_off"] is True
+    assert "Close Apps & Power Off" in failed.kwargs["last_error"]
+
+
 def test_daemon_usbc_power_budget_integration(tmp_path, monkeypatch):
     from gigamate import config as config_mod
     from gigamate import daemon as daemon_module

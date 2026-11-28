@@ -35,6 +35,7 @@ from .battery import get_battery_manager
 from .config import DEFAULT_CONFIG, load as load_config, update_config
 from .dgpu_tune import wake_holders as _raw_nvidia_wake_holders
 from .gpu import AMD_VENDOR, NVIDIA_VENDOR, _UMA_APERTURE_MAX_BYTES
+from .paths import python_module_env
 
 logger = logging.getLogger(__name__)
 
@@ -2013,7 +2014,13 @@ def _spawn_confirm_dialog(
     target_mode: str = MODE_ECO,
     prev_mode: Optional[str] = None,
 ) -> Optional[subprocess.Popen]:
-    """Spawn the active confirmation dialog in the graphical session."""
+    """Spawn the active confirmation dialog in the graphical session.
+
+    The child is a fresh interpreter, so it does not inherit this process's
+    ``sys.path``: ``python_module_env()`` forwards the directory that provides
+    the ``gigamate`` package through ``PYTHONPATH`` (required by the native
+    packaging, where only the ``/usr/bin`` wrappers add ``/usr/lib/gigamate/py``).
+    """
     if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
         return None
     cmd = [
@@ -2027,16 +2034,53 @@ def _spawn_confirm_dialog(
     ]
     if prev_mode:
         cmd.extend(["--prev-mode", str(prev_mode)])
+    # Capture the child's stderr in the runtime dir instead of /dev/null: a
+    # dialog that dies during startup must leave a trace (a broken pipe would
+    # also be able to disturb a long-lived child, so a file is safer).
+    log_path = _confirm_lock_path().with_name("gigamate-dgpu-confirm.log")
+    stderr_file = None
     try:
-        return subprocess.Popen(
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        stderr_file = open(log_path, "w", encoding="utf-8")
+    except OSError:
+        stderr_file = None
+    try:
+        proc = subprocess.Popen(
             cmd,
             start_new_session=True,
             stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+            stderr=stderr_file if stderr_file is not None else subprocess.DEVNULL,
+            env=python_module_env(),
         )
     except Exception as exc:  # noqa: BLE001
         logger.warning("Failed to launch dGPU gate confirmation dialog: %s", exc)
         return None
+    finally:
+        if stderr_file is not None:
+            stderr_file.close()
+
+    def _watch_child() -> None:
+        try:
+            proc.wait()
+        except Exception:  # noqa: BLE001
+            return
+        if not proc.returncode:
+            return
+        detail = ""
+        try:
+            detail = log_path.read_text(encoding="utf-8", errors="replace").strip()
+        except OSError:
+            pass
+        logger.warning(
+            "dGPU gate confirmation dialog exited with status %s%s",
+            proc.returncode,
+            f": {detail}" if detail else "",
+        )
+
+    threading.Thread(
+        target=_watch_child, name="gigamate-gate-dialog-watch", daemon=True
+    ).start()
+    return proc
 
 
 def launch_confirm_dialog(
@@ -2176,19 +2220,24 @@ def watcher_tick(now: Optional[float] = None) -> None:
     )
     if mode == MODE_AUTO and has_display_session:
         if ac_disconnected and (not awaiting_confirm_at or (now - awaiting_confirm_at >= 2.0)):
-            with _WATCHER_LOCK:
-                _watcher_state["awaiting_confirm_at"] = now
-                _watcher_state["last_policy_publish"] = now
-            launch_confirm_dialog(
+            spawned = launch_confirm_dialog(
                 trigger="auto_ac_unplug",
                 target_mode=MODE_AUTO,
                 prev_mode=MODE_AUTO,
             )
+            with _WATCHER_LOCK:
+                _watcher_state["awaiting_confirm_at"] = now
+                _watcher_state["last_policy_publish"] = now
             _publish_policy(
                 mode=mode,
                 pending_off=True,
-                last_reason="awaiting_confirmation",
-                last_error="Waiting for confirmation to power off dGPU on battery.",
+                last_reason="awaiting_confirmation" if spawned else "dialog_failed",
+                last_error=(
+                    "Waiting for confirmation to power off dGPU on battery."
+                    if spawned
+                    else "Could not open the dGPU power-off confirmation window — "
+                    "use GPU → Close Apps & Power Off."
+                ),
             )
             return
         if awaiting_confirm_at:
@@ -2268,19 +2317,24 @@ def watcher_tick(now: Optional[float] = None) -> None:
             gate_off(allow_active=True)
             return
         if has_display_session and not awaiting_confirm_at:
-            with _WATCHER_LOCK:
-                _watcher_state["awaiting_confirm_at"] = now
-                _watcher_state["last_policy_publish"] = now
-            launch_confirm_dialog(
+            spawned = launch_confirm_dialog(
                 trigger="boot_battery",
                 target_mode=mode,
                 prev_mode=mode,
             )
+            with _WATCHER_LOCK:
+                _watcher_state["awaiting_confirm_at"] = now
+                _watcher_state["last_policy_publish"] = now
             _publish_policy(
                 mode=mode,
                 pending_off=True,
-                last_reason="awaiting_confirmation",
-                last_error="Waiting for confirmation to power off dGPU on battery.",
+                last_reason="awaiting_confirmation" if spawned else "dialog_failed",
+                last_error=(
+                    "Waiting for confirmation to power off dGPU on battery."
+                    if spawned
+                    else "Could not open the dGPU power-off confirmation window — "
+                    "use GPU → Close Apps & Power Off."
+                ),
             )
             return
 

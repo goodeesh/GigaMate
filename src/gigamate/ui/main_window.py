@@ -45,7 +45,7 @@ from .theme import (
 from .widgets import highlight_widget
 from ..capabilities import detect_system_capabilities, invalidate_capabilities
 from ..config import CONFIG_FILE, load as load_config
-from ..paths import ICON_PATHS, get_runtime_ipc_paths
+from ..paths import ICON_PATHS, get_runtime_ipc_paths, python_module_env
 
 logger = logging.getLogger(__name__)
 
@@ -778,6 +778,7 @@ def ensure_tray_running() -> None:
             start_new_session=True,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
+            env=python_module_env(),
         )
     except Exception as exc:
         logger.debug(f"Could not spawn tray daemon: {exc}")
