@@ -27,6 +27,7 @@ while the dGPU is already awake.
 import queue
 import threading
 import time
+import logging
 from typing import Optional
 
 from PyQt6.QtCore import QSize, Qt, QTimer, pyqtSignal
@@ -63,6 +64,8 @@ from ..widgets import (
     UsbcBudgetBarWidget,
     VfCurveWidget,
 )
+
+logger = logging.getLogger(__name__)
 
 
 class GpuPage(QWidget):
@@ -110,6 +113,14 @@ class GpuPage(QWidget):
         self._controls_enabled: bool = False
         self._mem_controls_enabled: bool = False
         self._is_gated: bool = False
+        # ``is_gpu_wedged`` runs a ``systemctl show`` query, so it is refreshed in
+        # the background and reused between ticks. On the Qt thread it used to
+        # block twice per 1.5 s tick — exactly while gate-on restarts
+        # nvidia-powerd, when that query is slowest.
+        self._wedged = False
+        self._wedged_checked_at: Optional[float] = None
+        self._wedged_busy = False
+        self._wedged_results: queue.Queue = queue.Queue()
         self._gate_timer = QTimer(self)
         self._gate_timer.setInterval(100)
         self._gate_timer.timeout.connect(self._collect_gate_result)
@@ -132,6 +143,14 @@ class GpuPage(QWidget):
 
     # ── lifecycle ──
     def reload_from_config(self) -> None:
+        """Re-mirror the config into the controls (cheap; safe on activation).
+
+        Runs on window activation and on config file changes, so it must never
+        force a probe: an NVML probe is a privileged helper call, and forcing one
+        here blocked the Qt thread for seconds whenever the dGPU was waking up.
+        The page only probes through ``probe_if_awake`` (which refuses during a
+        power transition) and only when the cache is cold or the GPU just woke.
+        """
         # Force a fresh mirror of the config into the sliders.
         self._uv_cfg_key = None
         self._max_cfg_key = None
@@ -145,7 +164,9 @@ class GpuPage(QWidget):
         self._gate_supported = None
         self._read_published()
         self._refresh(recheck_gate=True)
-        self._read_published(force_probe=True)
+        # A second cheap read picks up the wake transition with _gpu_awake set,
+        # so the one allowed post-wake probe happens here, not on a later tick.
+        self._read_published()
         self._refresh()
 
     def _read_published(self, force_probe: bool = False) -> None:
@@ -173,10 +194,12 @@ class GpuPage(QWidget):
         so we keep a high-water mark plus headroom; this makes the slider's top
         genuinely mean "unlocked" even under load.
 
-        A probe costs an NVML open, so it only happens when it can change
-        something: on an explicit reload, when nothing is cached yet, or on a
-        wake transition (the ceiling is typically higher once the GPU is loaded).
-        Never on a timer, and never while the dGPU is suspended.
+        A probe costs an NVML open behind a privileged helper call, so it only
+        happens when it can change something: on an explicit reload, when nothing
+        is cached yet, or on a wake transition. It goes through ``probe_if_awake``
+        so it can never run while a dGPU power transition is in progress — the
+        old ``probe(force=True)`` here bypassed that gate and froze the UI for
+        the whole 10-45 s gate-on after AC was connected.
         """
         probed = self._probed
         awake = self._gpu_awake
@@ -185,13 +208,13 @@ class GpuPage(QWidget):
         self._was_awake = awake
         if want_probe and awake:
             try:
-                probed = dgpu_tune.probe(force=True)
+                probed = dgpu_tune.probe_if_awake(force=True)
             except Exception:
-                probed = dgpu_tune.probe_if_awake()
+                probed = dict(self._probed)
             self._probed = probed
         if not probed:
-            # Nothing cached and the GPU is asleep: fall back to the cached probe
-            # (cheap) so the sliders still have a sane range.
+            # Nothing cached and the GPU is asleep: fall back to the gated probe
+            # (cheap while suspended) so the sliders still have a sane range.
             try:
                 probed = dgpu_tune.probe_if_awake()
             except Exception:
@@ -218,6 +241,11 @@ class GpuPage(QWidget):
     def _on_tick(self) -> None:
         if not self.isVisible():
             return
+        try:
+            if dgpu_gate.is_transition_in_progress():
+                return
+        except Exception:  # noqa: BLE001
+            pass
         self._tick_count += 1
         if self._tick_count % self._POLL_TICKS == 0:
             # A file read only: the refresh must never wake a sleeping dGPU.
@@ -1355,6 +1383,39 @@ class GpuPage(QWidget):
         self._read_published()
         self._refresh()
 
+    def _wedged_state(self) -> bool:
+        """Cached, off-thread view of ``is_gpu_wedged`` for the GUI tick."""
+        try:
+            self._wedged = bool(self._wedged_results.get_nowait())
+            self._wedged_checked_at = time.monotonic()
+            self._wedged_busy = False
+        except queue.Empty:
+            pass
+        if self._wedged_busy:
+            return self._wedged
+        now = time.monotonic()
+        if self._wedged_checked_at is not None and now - self._wedged_checked_at < 15.0:
+            return self._wedged
+        try:
+            # Never spend a systemctl query inside a transition: the result is
+            # not actionable and the helper is restarting nvidia-powerd.
+            if dgpu_gate.is_transition_in_progress():
+                return self._wedged
+        except Exception:  # noqa: BLE001
+            pass
+        self._wedged_busy = True
+        results = self._wedged_results
+
+        def collect() -> None:
+            try:
+                value = dgpu_gate.is_gpu_wedged()
+            except Exception:  # noqa: BLE001
+                value = False
+            results.put(value)
+
+        threading.Thread(target=collect, name="gigamate-gpu-wedged", daemon=True).start()
+        return self._wedged
+
     def _refresh_holders(self, gpu) -> None:
         # The process/fd walk can take seconds. Never run it on the Qt thread,
         # or for a hidden page / sleeping GPU where its result is not displayed.
@@ -1616,10 +1677,7 @@ class GpuPage(QWidget):
         gated = bool(gpu.gated_off or gpu.status == "gated_off")
         wedged = False
         if not gated:
-            try:
-                wedged = dgpu_gate.is_gpu_wedged()
-            except Exception:  # noqa: BLE001
-                wedged = False
+            wedged = self._wedged_state()
         policy = {}
         try:
             policy = dgpu_gate.read_policy_state()
@@ -1696,6 +1754,33 @@ class GpuPage(QWidget):
             )
             self.gate_force_close_btn.setVisible(show_force)
 
+        transition = {}
+        try:
+            transition = dgpu_gate.read_transition_state()
+        except Exception:  # noqa: BLE001
+            transition = {}
+        try:
+            transition_age = time.time() - float(transition.get("updated_at") or 0.0)
+        except (TypeError, ValueError):
+            transition_age = dgpu_gate.TRANSITION_STALE_SEC * 4
+        if transition.get("running") and transition_age < dgpu_gate.TRANSITION_STALE_SEC * 4:
+            self.gate_status_lbl.setStyleSheet(
+                f"color: {THEME.warning}; font-size: {THEME.text_caption}px; font-weight: 600; background: transparent;"
+            )
+            self.gate_status_lbl.setText(
+                str(
+                    transition.get("detail")
+                    or "dGPU power transition in progress…"
+                )
+            )
+            return
+        if transition.get("phase") == "failed" and transition.get("error"):
+            self.gate_status_lbl.setStyleSheet(
+                f"color: {THEME.error}; font-size: {THEME.text_caption}px; font-weight: 500; background: transparent;"
+            )
+            self.gate_status_lbl.setText(f"Last switch failed: {transition.get('error')}")
+            return
+
         if gated:
             self.gate_status_lbl.setStyleSheet(
                 f"color: {THEME.gated}; font-size: {THEME.text_caption}px; font-weight: 600; background: transparent;"
@@ -1740,6 +1825,7 @@ class GpuPage(QWidget):
 
     # ── refresh ──
     def _refresh(self, recheck_gate: bool = False) -> None:
+        started_at = time.perf_counter()
         try:
             cfg = load_config()
         except Exception:
@@ -1756,10 +1842,7 @@ class GpuPage(QWidget):
         gated = bool(gpu.gated_off or gpu.status == "gated_off")
         wedged = False
         if not gated:
-            try:
-                wedged = dgpu_gate.is_gpu_wedged()
-            except Exception:  # noqa: BLE001
-                wedged = False
+            wedged = self._wedged_state()
         # Free sysfs read; every NVML decision on this page keys off it.
         self._gpu_awake = bool(gpu.present and not gated and gpu.status == "active")
         self._sync_usbc_budget_card(gpu=gpu)
@@ -1836,12 +1919,14 @@ class GpuPage(QWidget):
             self.uv_support_lbl.setStyleSheet(
                 f"color: {THEME.on_surface_variant}; font-size: {THEME.text_overline}px; background: transparent;"
             )
-            # Cached-or-nothing probe: never spawns a helper while the dGPU sleeps.
+            # Cached-or-nothing probe: reading it never spawns a helper and never
+            # runs a systemctl query while the dGPU sleeps or switches.
             probed = self._probed
-            try:
-                probed = dgpu_tune.probe_if_awake() or probed
-            except Exception:
-                pass
+            if not probed:
+                try:
+                    probed = dgpu_tune.cached_probe()
+                except Exception:
+                    probed = {}
             if probed:
                 self._probed = probed
 
@@ -1889,6 +1974,11 @@ class GpuPage(QWidget):
             self.mem_status_lbl.setText("")
         self._sync_reset_buttons()
         self._update_apply_hint(gated=gated)
+        elapsed = time.perf_counter() - started_at
+        if elapsed >= 0.25:
+            # A GUI-thread refresh this slow is what makes the window look hung
+            # (it used to happen for seconds while the dGPU was waking up).
+            logger.warning("GPU page refresh blocked the UI thread for %.2fs", elapsed)
 
     def _sync_uv_controls(self, gated: bool = False) -> None:
         cfg = load_config()

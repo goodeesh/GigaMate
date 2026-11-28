@@ -643,7 +643,9 @@ class TestDgpuGateFastPaths:
             dgpu_gate.watcher_tick(now=100.0)
             gate_off_mock.assert_not_called()
             dgpu_gate.watcher_tick(now=113.0)
-            gate_off_mock.assert_called_once_with(allow_active=True)
+            gate_off_mock.assert_called_once_with(
+                allow_active=True, requested_by="watcher_boot"
+            )
 
         # Active GPU on boot-on-battery: after 12s with non-empty holders -> launch_confirm_dialog once
         dgpu_gate._watcher_state.update({

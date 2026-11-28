@@ -798,9 +798,9 @@ def cmd_gpu_power(args) -> None:
                 print("Closing apps/services holding dGPU:")
                 for h in closable:
                     print(f"  - {h.label}")
-            res = dgpu_gate.force_close_and_gate_off()
+            res = dgpu_gate.force_close_and_gate_off(requested_by="cli")
         else:
-            res = dgpu_gate.gate_off()
+            res = dgpu_gate.gate_off(requested_by="cli")
         if res.get("ok"):
             if res.get("already_gated"):
                 print("dGPU is already gated off.")
@@ -815,7 +815,7 @@ def cmd_gpu_power(args) -> None:
         sys.exit(1)
 
     if action == "on":
-        res = dgpu_gate.gate_on()
+        res = dgpu_gate.gate_on(requested_by="cli")
         if res.get("ok"):
             switched = f" Switched mode to {res['switched_mode']}." if res.get("switched_mode") else ""
             if res.get("already_on"):
@@ -843,7 +843,7 @@ def cmd_gpu_power(args) -> None:
                     print("Closing apps/services holding dGPU:")
                     for h in closable:
                         print(f"  - {h.label}")
-                res = dgpu_gate.force_close_and_gate_off(mode=action)
+                res = dgpu_gate.force_close_and_gate_off(mode=action, requested_by="cli")
             else:
                 res = dgpu_gate.set_mode(action)
         except ValueError as exc:

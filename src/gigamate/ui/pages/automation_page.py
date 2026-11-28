@@ -1038,6 +1038,11 @@ class AutomationPage(QWidget):
 
     def reload_from_config(self) -> None:
         """Reload and refresh all 4 cards cleanly without emitting spurious signals."""
+        try:
+            if dgpu_gate.is_transition_in_progress():
+                return
+        except Exception:  # noqa: BLE001
+            pass
         self.cfg = load_config()
 
         # Card 1: AC / Battery & dGPU Auto-Gate

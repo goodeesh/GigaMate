@@ -18,7 +18,7 @@ Reads fresh configuration from ``config.json`` via ``load_config()`` /
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import logging
 import os
 import shutil
@@ -156,6 +156,7 @@ class GigaMateDaemon:
 
         # Cached status text for instant menu builds
         self._last_status_text: str = "Status: reading..."
+        self._last_snapshot: Optional[DaemonSnapshot] = None
         self._stopped: bool = False
         self._usbc_power = UsbcPowerBudgetController(
             acpi_getter=lambda: self._acpi_controller,
@@ -781,6 +782,13 @@ class GigaMateDaemon:
 
     def poll_tick(self, *, run_automation: bool = True) -> DaemonSnapshot:
         """Run one periodic status + automation tick and return a fresh snapshot."""
+        if dgpu_gate.is_transition_in_progress():
+            # ACPI/EC reads block for the whole cold dGPU gate-on (~30 s) and
+            # would freeze the tray's Qt thread. Report the switch instead and
+            # resume normal polling when the rail settles.
+            return self._transition_snapshot()
+
+        started_at = time.perf_counter()
         self.sync_from_external_config()
         self._ensure_acpi_controller()
         self._maybe_retry_keyboard()
@@ -870,7 +878,7 @@ class GigaMateDaemon:
         rgb_on = is_rgb_enabled(cfg)
         backlight_pct = effective_brightness_pct(cfg) if rgb_on else 0
 
-        return DaemonSnapshot(
+        snapshot = DaemonSnapshot(
             status_text=status_text,
             icon_key=icon_key,
             ac_online=ac_online,
@@ -883,6 +891,38 @@ class GigaMateDaemon:
             enabled_profiles=enabled,
             high_power_profiles_allowed=bool(dgpu_gate.high_power_profiles_allowed()),
             backlight_pct=backlight_pct,
+            update_available=self._update_available,
+            latest_version=self._latest_version,
+        )
+        self._last_snapshot = snapshot
+        elapsed = time.perf_counter() - started_at
+        if elapsed >= 0.25:
+            logger.warning("Tray poll blocked the UI thread for %.2fs", elapsed)
+        return snapshot
+
+    def _transition_snapshot(self) -> DaemonSnapshot:
+        """Cached snapshot while a dGPU transition runs — no hardware access."""
+        status = "Switching dGPU power — please wait…"
+        if self._last_snapshot is not None:
+            return replace(
+                self._last_snapshot,
+                status_text=status,
+                poll_interval_ms=1200,
+                high_power_profiles_allowed=False,
+            )
+        return DaemonSnapshot(
+            status_text=status,
+            icon_key="gigamate",
+            ac_online=self._last_ac_online,
+            poll_interval_ms=1200,
+            acpi_available=bool(
+                self._acpi_controller is not None and self._acpi_controller.available
+            ),
+            has_lamparray=bool(self._has_lamparray),
+            active_profile=self._current_acpi_profile,
+            enabled_profiles={},
+            high_power_profiles_allowed=False,
+            backlight_pct=0,
             update_available=self._update_available,
             latest_version=self._latest_version,
         )

@@ -850,6 +850,7 @@ def _release_dgpu_audio_holders(
 def force_close_and_gate_off(
     mode: Optional[str] = None,
     suspend_timeout: float = 15.0,
+    requested_by: str = "manual",
 ) -> Dict:
     """Explicit user-confirmed flow: close user apps holding dGPU and gate off."""
     mode_norm: Optional[str] = None
@@ -893,6 +894,16 @@ def force_close_and_gate_off(
                         ),
                     }
 
+            close_started_at = time.time()
+            _publish_transition(
+                "off",
+                "closing_apps",
+                running=True,
+                mode=mode_norm or configured_mode(),
+                requested_by=requested_by,
+                detail="Closing applications that are using the dGPU…",
+                started_at=close_started_at,
+            )
             close_res = close_gpu_holders()
             if not close_res.get("ok"):
                 remaining = list(close_res.get("remaining") or [])
@@ -904,6 +915,15 @@ def force_close_and_gate_off(
                     "closed": close_res,
                     "error": f"Could not close all processes using the dGPU{holder_str}.",
                 }
+                _publish_transition(
+                    "off",
+                    "failed",
+                    running=False,
+                    mode=mode_norm or configured_mode(),
+                    requested_by=requested_by,
+                    error=str(res["error"]),
+                    started_at=close_started_at,
+                )
                 if mode_norm is not None:
                     res["mode"] = mode_norm
                 return res
@@ -917,7 +937,23 @@ def force_close_and_gate_off(
             else:
                 allow_active = True
 
-            res = _gate_off_locked(allow_active=allow_active, mode_override=mode_norm)
+            res = _gate_off_locked(
+                allow_active=allow_active,
+                mode_override=mode_norm,
+                requested_by=requested_by,
+            )
+            # Close out the closing_apps record even when gate-off returned early
+            # (already gated, unsupported): it was published before this call and
+            # must never linger as "running".
+            _publish_transition(
+                "off",
+                "done" if res.get("ok") else "failed",
+                running=False,
+                mode=mode_norm or configured_mode(),
+                requested_by=requested_by,
+                error=None if res.get("ok") else str(res.get("error") or res.get("reason") or ""),
+                started_at=close_started_at,
+            )
             if res.get("ok") and mode_norm is not None:
                 update_config(lambda c: {**c, "dgpu_power_mode": mode_norm})
                 _publish_policy(mode=mode_norm, pending_off=False)
@@ -973,6 +1009,149 @@ def _write_policy_state(state: Dict) -> None:
         os.replace(tmp, path)
     except OSError:
         pass
+
+
+_TRANSITION_FILE_NAME = "gigamate-dgpu-transition.json"
+
+# A transition record is only trusted while it keeps being refreshed. A record
+# left behind by a killed process must not leave every GigaMate window covered
+# by a busy overlay forever.
+TRANSITION_STALE_SEC = 150.0
+
+
+def transition_state_file_path() -> Path:
+    """Path of the user-session dGPU transition state file."""
+    runtime_dir = os.environ.get("XDG_RUNTIME_DIR")
+    if runtime_dir and os.path.isdir(runtime_dir):
+        return Path(runtime_dir) / _TRANSITION_FILE_NAME
+    return Path(f"/tmp/gigamate-dgpu-transition-{os.getuid()}.json")
+
+
+def read_transition_state() -> Dict:
+    """Read the in-flight dGPU power transition shared by every GigaMate process.
+
+    Written by whichever process actually performs the transition (the watcher
+    service, the confirm dialog, the CLI or the Center) and read by the UI so a
+    window can explain a 10-45 s gate-on instead of looking frozen. A missing or
+    unreadable file simply means "no transition".
+    """
+    try:
+        data = json.loads(transition_state_file_path().read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _write_transition_state(state: Dict) -> None:
+    path = transition_state_file_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(f"{path.name}.tmp.{os.getpid()}")
+        tmp.write_text(json.dumps(state, sort_keys=True), encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
+def _publish_transition(
+    kind: str,
+    phase: str,
+    *,
+    running: bool,
+    mode: Optional[str] = None,
+    requested_by: str = "manual",
+    detail: Optional[str] = None,
+    error: Optional[str] = None,
+    started_at: Optional[float] = None,
+) -> Dict:
+    """Persist one transition snapshot (kind 'on'/'off'). Returns the record."""
+    now = time.time()
+    rec = {
+        "kind": kind,
+        "phase": phase,
+        "running": bool(running),
+        "mode": mode,
+        "pid": os.getpid(),
+        "requested_by": requested_by,
+        "started_at": float(started_at or now),
+        "updated_at": now,
+        "detail": detail,
+        "error": error,
+    }
+    _write_transition_state(rec)
+    return rec
+
+
+class _TransitionTracker:
+    """Publishes ``running`` while a gate transition executes, then a terminal record.
+
+    The terminal record is kept on disk (rather than deleted) so the UI can show
+    a failure and its message until the user dismisses it.
+    """
+
+    def __init__(
+        self,
+        kind: str,
+        *,
+        mode: Optional[str],
+        requested_by: str,
+        phase: str,
+        detail: Optional[str] = None,
+    ) -> None:
+        self._kind = kind
+        self._mode = mode
+        self._requested_by = requested_by
+        self._started_at = time.time()
+        self._stop_heartbeat = threading.Event()
+        self._record = _publish_transition(
+            self._kind,
+            phase,
+            running=True,
+            mode=self._mode,
+            requested_by=self._requested_by,
+            detail=detail,
+            started_at=self._started_at,
+        )
+        # A gate-off can legitimately run for minutes (prepare + helper + retry,
+        # each with a 90 s budget). Keep the record fresh so the UI never mistakes
+        # a slow but healthy transition for a crashed one.
+        threading.Thread(
+            target=self._heartbeat, name="gigamate-dgpu-transition", daemon=True
+        ).start()
+
+    def _heartbeat(self) -> None:
+        while not self._stop_heartbeat.wait(10.0):
+            if not self._record.get("running"):
+                return
+            self._record["updated_at"] = time.time()
+            _write_transition_state(self._record)
+
+    def set_phase(self, phase: str, detail: Optional[str] = None) -> None:
+        if not self._record.get("running"):
+            return
+        self._record = _publish_transition(
+            self._kind,
+            phase,
+            running=True,
+            mode=self._mode,
+            requested_by=self._requested_by,
+            detail=detail,
+            started_at=self._started_at,
+        )
+
+    def finish(self, *, ok: bool, error: Optional[str] = None) -> None:
+        self._stop_heartbeat.set()
+        if not self._record.get("running"):
+            return
+        self._record = _publish_transition(
+            self._kind,
+            "done" if ok else "failed",
+            running=False,
+            mode=self._mode,
+            requested_by=self._requested_by,
+            error=error,
+            started_at=self._started_at,
+        )
 
 
 def is_gated_off(
@@ -1688,23 +1867,28 @@ def _gate_off_with_spec(
     return res
 
 
-def gate_off(allow_active: bool = False) -> Dict:
+def gate_off(allow_active: bool = False, requested_by: str = "manual") -> Dict:
     """Power-gate the discrete GPU off after verifying safety guards."""
     with _user_transition_lock() as acquired:
         if not acquired:
             return _busy_result()
         with _GATE_LOCK:
-            return _gate_off_locked(allow_active=allow_active)
+            return _gate_off_locked(allow_active=allow_active, requested_by=requested_by)
 
 
 def _gate_off_locked(
     allow_active: bool = False,
     mode_override: Optional[str] = None,
+    requested_by: str = "manual",
 ) -> Dict:
     cfg_mode = configured_mode()
     mode = mode_override if mode_override is not None else cfg_mode
     if is_gated_off():
         _publish_policy(mode=mode, pending_off=False)
+        # Clear any stale failure record: this call confirms the rail is already off.
+        _publish_transition(
+            "off", "done", running=False, mode=mode, requested_by=requested_by
+        )
         return {"ok": True, "already_gated": True, "gated": True}
 
     resolved = get_gate_config()
@@ -1747,14 +1931,29 @@ def _gate_off_locked(
         return res
 
     topo = find_dgpu_topology()
-    res = _gate_off_with_spec(
-        topo=topo,
-        path=gate_cfg.path,
-        method=gate_cfg.method,
-        quirks=gate_cfg.quirks,
-        sta_method=gate_cfg.effective_sta_method,
-        on_method=gate_cfg.effective_on_method,
-        allow_active=allow_active,
+    tracker = _TransitionTracker(
+        "off",
+        mode=mode,
+        requested_by=requested_by,
+        phase="cutting",
+        detail="Cutting the dGPU power rail (closing GPU users and audio units)…",
+    )
+    try:
+        res = _gate_off_with_spec(
+            topo=topo,
+            path=gate_cfg.path,
+            method=gate_cfg.method,
+            quirks=gate_cfg.quirks,
+            sta_method=gate_cfg.effective_sta_method,
+            on_method=gate_cfg.effective_on_method,
+            allow_active=allow_active,
+        )
+    except BaseException as exc:  # noqa: BLE001
+        tracker.finish(ok=False, error=str(exc) or exc.__class__.__name__)
+        raise
+    tracker.finish(
+        ok=bool(res.get("ok")),
+        error=None if res.get("ok") else str(res.get("error") or res.get("reason") or ""),
     )
     if res.get("ok"):
         _step_down_high_power_profile()
@@ -1775,16 +1974,16 @@ def _gate_off_locked(
     return res
 
 
-def gate_on() -> Dict:
+def gate_on(requested_by: str = "manual") -> Dict:
     """Power the discrete GPU back on and rescan PCI to rebind its driver."""
     with _user_transition_lock() as acquired:
         if not acquired:
             return _busy_result()
         with _GATE_LOCK:
-            return _gate_on_locked()
+            return _gate_on_locked(requested_by=requested_by)
 
 
-def _gate_on_locked() -> Dict:
+def _gate_on_locked(requested_by: str = "manual") -> Dict:
     mode = configured_mode()
     state = read_gate_state()
 
@@ -1797,6 +1996,10 @@ def _gate_on_locked() -> Dict:
                 mode = MODE_OPTIMUS
                 switched_mode = MODE_OPTIMUS
             _publish_policy(mode=mode, pending_off=False)
+            # Clear any stale failure record: the dGPU is confirmed present.
+            _publish_transition(
+                "on", "done", running=False, mode=mode, requested_by=requested_by
+            )
             out: Dict = {
                 "ok": True,
                 "already_on": True,
@@ -1842,7 +2045,25 @@ def _gate_on_locked() -> Dict:
     if restart_powerd:
         args.append("--restart-nvidia-powerd")
 
-    res = _run_helper(args, timeout=45.0)
+    tracker = _TransitionTracker(
+        "on",
+        mode=mode,
+        requested_by=requested_by,
+        phase="powering_on",
+        detail=(
+            "Waking the dGPU and rebinding its driver — this can take "
+            "up to ~30 s…"
+        ),
+    )
+    try:
+        res = _run_helper(args, timeout=45.0)
+    except BaseException as exc:  # noqa: BLE001
+        tracker.finish(ok=False, error=str(exc) or exc.__class__.__name__)
+        raise
+    tracker.finish(
+        ok=bool(res.get("ok")),
+        error=None if res.get("ok") else str(res.get("error") or res.get("reason") or ""),
+    )
     if res.get("ok"):
         if mode == MODE_ECO:
             update_config(lambda c: {**c, "dgpu_power_mode": MODE_OPTIMUS})
@@ -1933,7 +2154,7 @@ def set_mode(mode: str, apply_now: bool = True) -> Dict:
         with _GATE_LOCK:
             if mode == MODE_OPTIMUS:
                 if is_gated_off():
-                    res = _gate_on_locked()
+                    res = _gate_on_locked(requested_by="set_mode")
                     res["mode"] = mode
                     return res
                 _publish_policy(mode=mode, pending_off=False)
@@ -1969,7 +2190,7 @@ def _sync_policy_locked(reason: str = "sync", mode: Optional[str] = None) -> Dic
         if not eco_allowed_on_power():
             update_config(lambda c: {**c, "dgpu_power_mode": MODE_OPTIMUS})
             if is_gated_off():
-                res = _gate_on_locked()
+                res = _gate_on_locked(requested_by=reason)
                 res["mode"] = MODE_OPTIMUS
                 res["action"] = "gate_on"
                 res["auto_switched_from"] = MODE_ECO
@@ -1987,13 +2208,13 @@ def _sync_policy_locked(reason: str = "sync", mode: Optional[str] = None) -> Dic
     currently_off = is_gated_off()
 
     if want_off and not currently_off:
-        res = _gate_off_locked()
+        res = _gate_off_locked(requested_by=reason)
         res["mode"] = mode
         res["action"] = "gate_off"
         return res
 
     if not want_off and currently_off:
-        res = _gate_on_locked()
+        res = _gate_on_locked(requested_by=reason)
         res["mode"] = mode
         res["action"] = "gate_on"
         return res
@@ -2314,7 +2535,7 @@ def watcher_tick(now: Optional[float] = None) -> None:
             _watcher_state["boot_prompted"] = True
             _watcher_state["last_attempt_at"] = now
         if not holders:
-            gate_off(allow_active=True)
+            gate_off(allow_active=True, requested_by="watcher_boot")
             return
         if has_display_session and not awaiting_confirm_at:
             spawned = launch_confirm_dialog(

@@ -17,6 +17,7 @@ from gigamate.ui.widgets.surfaces import (
     M3StatusPill,
 )
 from gigamate.ui.widgets.switch import M3Switch, M3SwitchRow
+from gigamate.ui.widgets.transition_overlay import TransitionOverlay
 from gigamate.ui.widgets.visuals import (
     ArcGaugeWidget,
     BatteryTankWidget,
@@ -53,6 +54,7 @@ __all__ = [
     "PowerEnvelopeBarWidget",
     "SparklineWidget",
     "SpinningFanIcon",
+    "TransitionOverlay",
     "UsbcBudgetBarWidget",
     "VfCurveWidget",
     "highlight_widget",

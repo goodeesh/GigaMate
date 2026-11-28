@@ -333,6 +333,18 @@ def get_state() -> Dict:
     return _run_helper(["get"])
 
 
+def cached_probe() -> Dict:
+    """Return the cached probe result without ever touching NVML or the helper.
+
+    Safe for UI refresh ticks: an empty cache simply means "not probed yet",
+    which the caller resolves through the wake-gated ``probe_if_awake``.
+    """
+    try:
+        return dict(_probe_cache) if _probe_cache else {}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
 def probe_if_awake(force: bool = False) -> Dict:
     """Probe, but never at the cost of waking a suspended dGPU.
 

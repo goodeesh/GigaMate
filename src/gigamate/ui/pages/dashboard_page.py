@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+import logging
 from typing import Optional
 from PyQt6.QtCore import Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QIcon, QPainter, QPixmap
@@ -51,6 +52,8 @@ from ..widgets import (
     SpinningFanIcon,
 )
 
+logger = logging.getLogger(__name__)
+
 
 class DashboardPage(QWidget):
     """Aero Instrument Overview: power profiles, live thermals, and quick hardware controls."""
@@ -74,12 +77,35 @@ class DashboardPage(QWidget):
         self.timer.start(1500)
 
     def _on_telemetry_tick(self) -> None:
-        """Timer entry point that skips work while the page is hidden."""
-        if self.isVisible():
-            self._refresh_telemetry()
+        """Timer entry point that skips work while the page is hidden or switching."""
+        if not self.isVisible():
+            return
+        if self._dgpu_transition_active():
+            return
+        started = time.perf_counter()
+        self._refresh_telemetry()
+        elapsed = time.perf_counter() - started
+        if elapsed >= 0.25:
+            logger.warning(
+                "Dashboard telemetry blocked the UI thread for %.2fs", elapsed
+            )
+
+    @staticmethod
+    def _dgpu_transition_active() -> bool:
+        """Whether a dGPU power transition currently owns the ACPI/EC.
+
+        Sensor reads are synchronous EC transactions; during a cold gate-on they
+        can block for tens of seconds, so polling must stand down entirely.
+        """
+        try:
+            return bool(dgpu_gate.is_transition_in_progress())
+        except Exception:  # noqa: BLE001
+            return False
 
     def reload_from_config(self) -> None:
         """Public page-lifecycle hook: refresh telemetry, profiles, and quick cards."""
+        if self._dgpu_transition_active():
+            return
         self._refresh_telemetry()
 
     def set_accent(self, accent_hex: str) -> None:

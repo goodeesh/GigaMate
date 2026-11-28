@@ -156,6 +156,9 @@ def test_gpu_page_max_clock_controls(qapp):
          patch.object(gp.dgpu_tune, "probe",
                       return_value={"supported": True, "device": "RTX 5060",
                                     "gpu_max_clock_mhz": 3090}), \
+         patch.object(gp.dgpu_tune, "probe_if_awake",
+                      return_value={"supported": True, "device": "RTX 5060",
+                                    "gpu_max_clock_mhz": 3090}), \
          patch.object(gp.dgpu_tune, "read_state_file",
                       return_value={"ts": 1.0, "offset_mhz": 100,
                                     "applied_offset": 100, "applied_max": 2500}), \
@@ -204,6 +207,10 @@ def test_gpu_page_max_clock_controls(qapp):
     with patch.object(gp.dgpu_tune, "get_state", return_value={"offset_mhz": 100}), \
          patch.object(gp.dgpu_tune, "probe",
                       return_value={"supported": True, "gpu_max_clock_mhz": 3090}), \
+         patch.object(gp.dgpu_tune, "probe_if_awake",
+                      return_value={"supported": True, "gpu_max_clock_mhz": 3090}), \
+         patch.object(gp.dgpu_tune, "probe_if_awake",
+                      return_value={"supported": True, "gpu_max_clock_mhz": 3090}), \
          patch.object(gp.dgpu_tune, "read_state_file",
                       return_value={"applied_max": 1800}), \
          patch.object(gp.dgpu_tune, "wake_holders", return_value=[]), \
@@ -238,6 +245,8 @@ def test_gpu_page_sliders_not_reset_while_dragging(qapp):
     with patch.object(gp.dgpu_tune, "get_state", return_value={"offset_mhz": 100}), \
          patch.object(gp.dgpu_tune, "probe",
                       return_value={"supported": True, "gpu_max_clock_mhz": 3090}), \
+         patch.object(gp.dgpu_tune, "probe_if_awake",
+                      return_value={"supported": True, "gpu_max_clock_mhz": 3090}), \
          patch.object(gp.dgpu_tune, "read_state_file", return_value={"applied_max": 2500}), \
          patch.object(gp.dgpu_tune, "wake_holders", return_value=[]), \
          patch.object(gp, "get_gpu_state",
@@ -252,6 +261,8 @@ def test_gpu_page_sliders_not_reset_while_dragging(qapp):
     with patch.object(QSlider, "isSliderDown", return_value=True), \
          patch.object(gp.dgpu_tune, "get_state", return_value={"offset_mhz": 100}), \
          patch.object(gp.dgpu_tune, "probe",
+                      return_value={"supported": True, "gpu_max_clock_mhz": 3090}), \
+         patch.object(gp.dgpu_tune, "probe_if_awake",
                       return_value={"supported": True, "gpu_max_clock_mhz": 3090}), \
          patch.object(gp.dgpu_tune, "read_state_file", return_value={"applied_max": 2500}), \
          patch.object(gp.dgpu_tune, "wake_holders", return_value=[]), \

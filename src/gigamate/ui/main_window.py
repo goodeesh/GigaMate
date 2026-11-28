@@ -42,7 +42,8 @@ from .theme import (
     get_active_scheme,
     resolve_color_scheme,
 )
-from .widgets import highlight_widget
+from .widgets import TransitionOverlay, highlight_widget
+from .. import dgpu_gate
 from ..capabilities import detect_system_capabilities, invalidate_capabilities
 from ..config import CONFIG_FILE, load as load_config
 from ..paths import ICON_PATHS, get_runtime_ipc_paths, python_module_env
@@ -158,6 +159,27 @@ class MainWindow(QMainWindow):
             self.setWindowIcon(QIcon(icon_path))
 
         self._init_ui()
+
+        # dGPU power transitions run in the watcher/dialog process and can take
+        # 10-45 s (ACPI _ON + PCI rescan + driver rebind). Poll their shared
+        # state file cheaply so the window explains the wait instead of freezing.
+        self._transition_error_dismissed_at = 0.0
+        self._transition_quiet = False
+        self._paused_page_timers = []
+        self._transition_pending_sync = False
+        self._fallback_transition_started = 0.0
+        self._transition_timer = QTimer(self)
+        self._transition_timer.setInterval(250)
+        self._transition_timer.timeout.connect(self._poll_transition)
+        self._transition_timer.start()
+        # Config changes used to trigger a full page reload on the very next
+        # 1 s tick — including a privileged NVML probe while the dGPU was waking.
+        self._config_sync_timer = QTimer(self)
+        self._config_sync_timer.setSingleShot(True)
+        self._config_sync_timer.setInterval(350)
+        self._config_sync_timer.timeout.connect(
+            lambda: self.sync_all_from_config(invalidate=True)
+        )
 
         # Enforce saved user settings to hardware on app open
         try:
@@ -414,6 +436,131 @@ class MainWindow(QMainWindow):
         # Default to dashboard
         self.btn_dashboard.setChecked(True)
         self._update_nav_icons(self._current_accent)
+        self._init_transition_overlay()
+
+    def _init_transition_overlay(self) -> None:
+        """(Re)create the transition overlay on the current central widget."""
+        central = self.centralWidget()
+        if central is None:
+            return
+        self.transition_overlay = TransitionOverlay(central)
+        self.transition_overlay.dismissed.connect(self._on_transition_error_dismissed)
+        self.transition_overlay.setGeometry(central.rect())
+        # A theme rebuild recreates every page and its timers: forget the old ones.
+        self._paused_page_timers = []
+        self._transition_quiet = False
+
+    def _on_transition_error_dismissed(self) -> None:
+        try:
+            self._transition_error_dismissed_at = float(
+                dgpu_gate.read_transition_state().get("updated_at") or 0.0
+            )
+        except Exception:  # noqa: BLE001
+            self._transition_error_dismissed_at = time.time()
+        self.transition_overlay.hide_overlay()
+
+    def _set_transition_quiet(self, quiet: bool) -> None:
+        """Freeze every hardware poller while a dGPU transition owns the EC/ACPI.
+
+        The overlay alone was not enough: the dashboard's 1.5 s telemetry timer,
+        the battery page and config-driven reloads kept calling the synchronous
+        ACPI ``read_state()`` on the Qt thread. Those EC reads block for the whole
+        cold ``PG00._ON`` (~30 s), freezing the window with the overlay on screen.
+        """
+        if getattr(self, "_transition_quiet", False) == quiet:
+            return
+        self._transition_quiet = quiet
+        pages = getattr(self, "_pages_by_idx", {}) or {}
+        if quiet:
+            self._paused_page_timers = []
+            for page in pages.values():
+                for attr in ("timer", "poll_timer", "_poll_timer"):
+                    timer = getattr(page, attr, None)
+                    if timer is not None and timer.isActive():
+                        timer.stop()
+                        self._paused_page_timers.append(timer)
+            return
+
+        for timer in getattr(self, "_paused_page_timers", []):
+            try:
+                timer.start()  # no args: reuse the interval it was stopped with
+            except RuntimeError:
+                pass  # the page was rebuilt by a theme switch
+        self._paused_page_timers = []
+        # Page timers refresh on their own first tick; don't run an extra heavy
+        # refresh right as the driver finishes rebinding.
+        if self._transition_pending_sync:
+            self._transition_pending_sync = False
+            self.sync_all_from_config(invalidate=True)
+
+    def _poll_transition(self) -> None:
+        """Show the busy overlay while a dGPU power transition is in flight."""
+        overlay = getattr(self, "transition_overlay", None)
+        if overlay is None:
+            return
+        state = {}
+        try:
+            state = dgpu_gate.read_transition_state()
+        except Exception:  # noqa: BLE001
+            state = {}
+
+        running = bool(state.get("running"))
+        try:
+            updated_at = float(state.get("updated_at") or 0.0)
+        except (TypeError, ValueError):
+            updated_at = 0.0
+        age = time.time() - updated_at
+        lock_held = False
+        if running and age > 60.0:
+            # A slow gate transition heartbeats every 10 s. If the record stopped
+            # moving, only a still-held transition lock proves it is alive.
+            try:
+                lock_held = dgpu_gate.is_transition_in_progress()
+            except Exception:  # noqa: BLE001
+                lock_held = False
+        stale = running and age > dgpu_gate.TRANSITION_STALE_SEC and not lock_held
+
+        if running and not stale:
+            self._set_transition_quiet(True)
+            overlay.show_running(state)
+            return
+
+        # Fallback: a transition started by a component that has not published
+        # its state (or an older writer) still holds the shared lock.
+        if not running:
+            try:
+                busy = dgpu_gate.is_transition_in_progress()
+            except Exception:  # noqa: BLE001
+                busy = False
+            if busy:
+                self._set_transition_quiet(True)
+                fallback_started = getattr(self, "_fallback_transition_started", 0.0)
+                if not fallback_started:
+                    fallback_started = time.time()
+                    self._fallback_transition_started = fallback_started
+                overlay.show_running(
+                    {
+                        "running": True,
+                        "kind": str(state.get("kind") or ""),
+                        "phase": "busy",
+                        "detail": "A dGPU power transition is in progress…",
+                        "started_at": fallback_started,
+                    }
+                )
+                return
+
+        self._fallback_transition_started = 0.0
+
+        self._set_transition_quiet(False)
+        if (
+            not running
+            and state.get("phase") == "failed"
+            and state.get("error")
+            and updated_at > getattr(self, "_transition_error_dismissed_at", 0.0)
+        ):
+            overlay.show_error(state)
+            return
+        overlay.hide_overlay()
 
     @staticmethod
     def _wrap_scrollable(page: QWidget, max_width: int = 1140) -> QScrollArea:
@@ -656,7 +803,20 @@ class MainWindow(QMainWindow):
     def _check_config_mtime(self) -> None:
         mtime = self._get_config_mtime()
         if mtime > getattr(self, "_last_config_mtime", 0.0):
-            self.sync_all_from_config(invalidate=True)
+            # Debounce: one config write can bump the mtime repeatedly (the
+            # watcher and daemon both persist while a transition settles), and
+            # a reload per write made activation feel sluggish.
+            if not getattr(self, "_config_sync_timer", None):
+                self.sync_all_from_config(invalidate=True)
+            elif not self._config_sync_timer.isActive():
+                self._config_sync_timer.start()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        overlay = getattr(self, "transition_overlay", None)
+        central = self.centralWidget()
+        if overlay is not None and central is not None and overlay.isVisible():
+            overlay.setGeometry(central.rect())
 
     def _service_is_active(self) -> bool:
         """Best-effort check of the tray daemon's systemd user service."""
@@ -703,7 +863,14 @@ class MainWindow(QMainWindow):
         Hardware capability re-probing is only forced when the config actually
         changed (``invalidate=True``); window activation must not trigger a
         USB/ACPI scan on every focus.
+
+        While a dGPU power transition is running the reload is deferred: page
+        reloads read ACPI/EC sensors synchronously and would block the Qt thread
+        until the firmware finishes waking the card.
         """
+        if getattr(self, "_transition_quiet", False):
+            self._transition_pending_sync = True
+            return
         self._last_config_mtime = self._get_config_mtime()
         if invalidate:
             invalidate_capabilities()

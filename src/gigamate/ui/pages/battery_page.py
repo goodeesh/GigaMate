@@ -15,6 +15,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from ... import dgpu_gate
 from ...battery import (
     cancel_topup,
     evaluate_calibration_state,
@@ -69,9 +70,15 @@ class BatteryPage(QWidget):
         )
 
     def _on_battery_tick(self) -> None:
-        """Timer entry point that skips work while the page is hidden."""
-        if self.isVisible():
-            self._refresh_battery_data()
+        """Timer entry point that skips work while the page is hidden or switching."""
+        if not self.isVisible():
+            return
+        try:
+            if dgpu_gate.is_transition_in_progress():
+                return
+        except Exception:  # noqa: BLE001
+            pass
+        self._refresh_battery_data()
 
     def _init_ui(self) -> None:
         layout = QVBoxLayout(self)

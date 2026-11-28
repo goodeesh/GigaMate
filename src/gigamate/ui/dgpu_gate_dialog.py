@@ -507,7 +507,9 @@ class DgpuGateConfirmDialog(QDialog):
 
         def _worker() -> None:
             try:
-                res = dgpu_gate.force_close_and_gate_off(mode=target_mode)
+                res = dgpu_gate.force_close_and_gate_off(
+                    mode=target_mode, requested_by="confirm_dialog"
+                )
             except Exception as exc:  # noqa: BLE001
                 res = {"ok": False, "error": str(exc)}
             self._results.put(res)
