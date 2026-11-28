@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Canonical FHS staging script for GigaMate native packages (deb, rpm, pacman, aur).
+# Canonical FHS staging script for GigaMate native packages (deb, rpm, pacman).
 # Usage: packaging/stage.sh <version> <install-method> <out-dir>
 set -euo pipefail
 
 usage() {
     echo "Usage: $0 <version> <install-method> <out-dir>" >&2
-    echo "  <install-method>: apt | dnf | zypper | pacman | aur" >&2
+    echo "  <install-method>: apt | dnf | zypper | pacman" >&2
 }
 
 if [[ $# -ne 3 ]]; then
@@ -30,7 +30,7 @@ if [[ ! "$VERSION" =~ ^[A-Za-z0-9._~+-]+$ ]]; then
 fi
 
 case "$INSTALL_METHOD" in
-    apt|dnf|zypper|pacman|aur) ;;
+    apt|dnf|zypper|pacman) ;;
     *)
         echo "Error: invalid <install-method>: '$INSTALL_METHOD'" >&2
         usage

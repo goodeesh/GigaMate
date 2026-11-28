@@ -41,7 +41,7 @@ If your keyboard uses the legacy vendor `0x08` protocol without HID LampArray, o
 
 ### Is upgrading from `v4.5.x` to `v5.0.0` safe? Will my settings survive?
 Yes:
-- Whether you install a native distro package (`apt`, `dnf`, `zypper`, `pacman`, or AUR) or run `./install.sh --update` (`gigamate update`), `~/.config/gigamate/config.json` is preserved and `~/.config/gigamate/profiles/` is never deleted.
+- Whether you install a native distro package (`apt`, `dnf`, `zypper`, or `pacman`) or run `./install.sh --update` (`gigamate update`), `~/.config/gigamate/config.json` is preserved and `~/.config/gigamate/profiles/` is never deleted.
 - Installing a native package over an older `install.sh` setup automatically cleans up legacy `~/.local/bin/gigamate*` launchers, user units, and `/etc/` rules so nothing shadows the packaged binaries.
 - All common preferences (`colour`, `brightness`, `startup_apply`, `idle_off_enabled`, `idle_timeout_sec`, `charge_limit`, `dgpu_undervolt_*`, `dgpu_power_mode`, `hotkey_overrides`) carry forward cleanly.
 - If `install.sh` detects a pre-LampArray keyboard or missing `WMBD(0xED)` profile table after upgrading, it prints a compatibility banner showing the exact `v4.5.3` rollback command.

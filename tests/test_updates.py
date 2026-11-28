@@ -516,7 +516,6 @@ class TestDetectInstallMethod:
         ("dnf\n", "dnf"),
         ("zypper", "zypper"),
         ("pacman", "pacman"),
-        ("AUR\n", "aur"),
     ])
     def test_marker_file_supported_methods(self, tmp_path, raw, expected):
         marker = tmp_path / "install-method"
@@ -666,7 +665,6 @@ class TestIsPackageManaged:
         ("dnf", True),
         ("zypper", True),
         ("pacman", True),
-        ("aur", True),
         ("script", False),
         ("", False),
         ("unknown", False),
@@ -702,23 +700,6 @@ class TestPackageUpgradeCommand:
             "sudo pacman -Syu gigamate gigamate-dkms"
         )
 
-    def test_aur_prefers_paru(self):
-        bins = {"paru": "/usr/bin/paru", "yay": "/usr/bin/yay"}
-        assert updates.package_upgrade_command("aur", which=bins.get) == (
-            "paru -Syu gigamate gigamate-dkms"
-        )
-
-    def test_aur_falls_back_to_yay(self):
-        bins = {"yay": "/usr/bin/yay"}
-        assert updates.package_upgrade_command("aur", which=bins.get) == (
-            "yay -Syu gigamate gigamate-dkms"
-        )
-
-    def test_aur_defaults_to_paru_when_neither_found(self):
-        assert updates.package_upgrade_command("aur", which=lambda _: None) == (
-            "paru -Syu gigamate gigamate-dkms"
-        )
-
     def test_script_and_unknown_return_none(self):
         assert updates.package_upgrade_command("script") is None
         assert updates.package_upgrade_command("unknown") is None
@@ -751,17 +732,6 @@ class TestBuildPackageTerminalUpdateCommand:
             which=lambda _: None,
             detect=lambda: None,
         ) is None
-
-    def test_aur_passes_which_for_yay_fallback(self):
-        bins = {"yay": "/usr/bin/yay", "xterm": "/usr/bin/xterm"}
-        argv = updates.build_package_terminal_update_command(
-            "aur",
-            which=bins.get,
-            detect=lambda: None,
-        )
-        assert argv is not None
-        assert argv[0] == "/usr/bin/xterm"
-        assert "yay -Syu gigamate gigamate-dkms; exec bash" == argv[-1]
 
 
 class TestCliPackageManagedUpdate:

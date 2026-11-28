@@ -77,7 +77,7 @@ GigaMate Center automatically follows your desktop's **Dark & Light color scheme
   - Restores full PCIe link width (up to Gen4 `x8` / `x16`) on wake via autoprobe pause + unbound-only SBR/LNKCTL retrain + AERO X16 `PG00._ON` timeout recovery.
 - **Sleep-Aware NVIDIA V/F Tuning:** Core V/F curve offset (`0..+255 MHz`), Boost clock cap flattening, and VRAM clock offset (`-1000..+2000 MHz`) applied only while the dGPU is awake and paused cleanly when sleeping or gated off.
 - **Opt-In USB-C PD Power Budget:** Safely overrides NVIDIA's 30 W "Undersized Power Source" cap on `>= 90 W` USB-C PD chargers with a configurable `15%–25%` system safety buffer (default `25%`), bounded CPU <-> GPU power split, closed-loop battery drain auto-trim, and stock restoration on unplug.
-- **Hardware Hotkeys & Native Multi-Distro Packages:** Built-in Fn keyboard backlight cycling (`Off` / `15%` / `50%` / `100%`) with OSD feedback, plus GPG-signed native `apt`, `dnf`, `zypper`, and `pacman` repositories (and AUR) with transparent migration from `install.sh`.
+- **Hardware Hotkeys & Native Multi-Distro Packages:** Built-in Fn keyboard backlight cycling (`Off` / `15%` / `50%` / `100%`) with OSD feedback, plus GPG-signed native `apt`, `dnf`, `zypper`, and `pacman` repositories with transparent migration from `install.sh`.
 - **Automation Hub & Wayland Idle Intelligence:**
   - **Off / Follow System / GigaMate-Driven** AC/Battery rule engine with locked system power sync in GigaMate-Driven mode and reversible TLP / KDE PowerDevil / `power-profiles-daemon` hand-off.
   - **Built-in keyboard & touchpad only** idle mode (plus `/dev/hidraw*` `input0` bypass for **Toshy** / `xwaykeyz`) so docked external keyboards don't unexpectedly trigger laptop backlight wake.
@@ -87,80 +87,63 @@ GigaMate Center automatically follows your desktop's **Dark & Light color scheme
 
 ## Installation & Upgrading
 
-GigaMate 5.0+ is distributed primarily through **GPG-signed native distro repositories** (`gigamate`, which automatically installs `gigamate-dkms` for the `gigamate_acpi` kernel module).
+GigaMate 5.0+ can be installed two ways. Both install the same components — the app, `gigamate-dkms`, udev/polkit rules, desktop entries and user services — so pick the path that matches how you want updates delivered.
 
-### Arch Linux / CachyOS / EndeavourOS
+| | **Native package (recommended)** | **`install.sh` (from source)** |
+| :-- | :-- | :-- |
+| Install | one command per distro below | one `curl \| bash` command |
+| Updates | your distro's package manager | `gigamate update` |
+| Adds a repository | yes — releases arrive with system updates | no |
 
-**Pacman repository (recommended):**
+### Option 1 — Native packages (recommended)
+
+Each command adds the GPG-signed GigaMate repository and installs `gigamate`, which pulls in `gigamate-dkms` automatically.
+
+#### Arch Linux / CachyOS / EndeavourOS
 
 ```sh
-# 1. Download and locally trust the GigaMate release signing key
-curl -fsSL https://goodeesh.github.io/GigaMate/repo/gigamate.asc -o /tmp/gigamate.asc
-sudo pacman-key --add /tmp/gigamate.asc
-FPR="$(gpg --show-keys --with-colons /tmp/gigamate.asc | awk -F: '/^fpr:/ {print $10; exit}')"
-sudo pacman-key --lsign-key "$FPR"
-rm -f /tmp/gigamate.asc
-
-# 2. Add the repository to /etc/pacman.conf
-sudo tee -a /etc/pacman.conf >/dev/null <<'EOF'
-
-[gigamate]
-Server = https://goodeesh.github.io/GigaMate/repo/arch/any
-EOF
-
-# 3. Install GigaMate (pulls in gigamate-dkms automatically)
-sudo pacman -Syu gigamate
+KEY=$(mktemp) && curl -fsSL https://goodeesh.github.io/GigaMate/repo/gigamate.asc -o "$KEY" && sudo pacman-key --add "$KEY" && FPR=$(gpg --show-keys --with-colons "$KEY" | awk -F: '/^fpr:/{print $10;exit}') && rm -f "$KEY" && sudo pacman-key --lsign-key "$FPR" && { grep -qxF '[gigamate]' /etc/pacman.conf || printf '\n[gigamate]\nSigLevel = Required DatabaseOptional\nServer = https://goodeesh.github.io/GigaMate/repo/arch/any\n' | sudo tee -a /etc/pacman.conf >/dev/null; } && sudo pacman -Syu gigamate
 ```
 
-**AUR alternative:**
+#### Debian / Ubuntu / Pop!_OS / Linux Mint
 
 ```sh
-paru -S gigamate
-# or
-yay -S gigamate
+curl -fsSL https://goodeesh.github.io/GigaMate/repo/gigamate.gpg | sudo tee /usr/share/keyrings/gigamate.gpg >/dev/null && echo "deb [arch=all signed-by=/usr/share/keyrings/gigamate.gpg] https://goodeesh.github.io/GigaMate/repo/apt stable main" | sudo tee /etc/apt/sources.list.d/gigamate.list >/dev/null && sudo apt update && sudo apt install -y gigamate
 ```
 
-### Debian / Ubuntu / Pop!_OS / Linux Mint (APT)
+#### Fedora
 
 ```sh
-curl -fsSL https://goodeesh.github.io/GigaMate/repo/gigamate.gpg | sudo tee /usr/share/keyrings/gigamate.gpg >/dev/null
-echo "deb [arch=all signed-by=/usr/share/keyrings/gigamate.gpg] https://goodeesh.github.io/GigaMate/repo/apt stable main" | sudo tee /etc/apt/sources.list.d/gigamate.list >/dev/null
-sudo apt update && sudo apt install gigamate
+sudo sh -c 'printf "[gigamate]\nname=GigaMate Repository\nbaseurl=https://goodeesh.github.io/GigaMate/repo/rpm/fedora\nenabled=1\ngpgcheck=1\nrepo_gpgcheck=1\ngpgkey=https://goodeesh.github.io/GigaMate/repo/gigamate.asc\n" > /etc/yum.repos.d/gigamate.repo' && sudo dnf install -y gigamate
 ```
 
-### Fedora (DNF)
+#### openSUSE Leap / Tumbleweed
 
 ```sh
-sudo tee /etc/yum.repos.d/gigamate.repo >/dev/null <<'EOF'
-[gigamate]
-name=GigaMate Repository
-baseurl=https://goodeesh.github.io/GigaMate/repo/rpm/fedora
-enabled=1
-gpgcheck=1
-repo_gpgcheck=1
-gpgkey=https://goodeesh.github.io/GigaMate/repo/gigamate.asc
-EOF
-
-sudo dnf install gigamate
-```
-
-### openSUSE Leap / Tumbleweed (Zypper)
-
-```sh
-sudo rpm --import https://goodeesh.github.io/GigaMate/repo/gigamate.asc
-sudo zypper addrepo -f https://goodeesh.github.io/GigaMate/repo/rpm/opensuse gigamate
-sudo zypper refresh && sudo zypper install gigamate
+sudo rpm --import https://goodeesh.github.io/GigaMate/repo/gigamate.asc && sudo zypper --non-interactive addrepo -f https://goodeesh.github.io/GigaMate/repo/rpm/opensuse gigamate && sudo zypper --non-interactive --gpg-auto-import-keys refresh && sudo zypper --non-interactive install gigamate
 ```
 
 > [!TIP]
 > **Migrating from `install.sh`?** Just install the native `gigamate` package above. The package post-install hook automatically cleans up legacy `install.sh` files (`~/.local/bin/gigamate*` including `pipx` symlinks, user systemd units, udev/polkit rules, and old DKMS entries) while **preserving `~/.config/gigamate/`** intact. On Arch/CachyOS, pass `--overwrite '/usr/lib/gigamate/*,/usr/share/polkit-1/actions/org.gigamate.*,/usr/src/gigamate_acpi-*/*'` to `pacman` on the first migration so it cleanly takes ownership of the files previously placed by `install.sh`.
 
-### Fallback / Other Distros (`install.sh`)
+### Option 2 — One-line installer (`install.sh`)
+
+For unsupported distros or source checkouts. It fetches the latest stable release tarball (verifying the published checksum), installs distro dependencies with `sudo`, installs GigaMate via `pipx`, builds the DKMS module, installs udev/polkit rules, desktop entries and the dGPU helpers, then enables and starts the user services.
+
+It does **not** add a native package repository. Updates are handled by:
+
+```sh
+gigamate update
+```
+
+Install with:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/goodeesh/GigaMate/main/install.sh | bash
+```
 
 <details>
-<summary><strong>Install via <code>install.sh</code> (for unsupported distros or source checkouts)</strong></summary>
-
-**Option A — Clone and inspect locally (recommended):**
+<summary><strong>Prefer to clone and inspect the script first?</strong></summary>
 
 ```sh
 git clone https://github.com/goodeesh/GigaMate.git
@@ -168,29 +151,15 @@ cd GigaMate
 ./install.sh
 ```
 
-**Option B — One-line installer (latest stable release):**
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/goodeesh/GigaMate/main/install.sh | bash
-```
+</details>
 
 > [!NOTE]
-> Run `./install.sh` as your **normal desktop user** (never with `sudo ./install.sh`). The script installs Python packages and systemd user units in user space, and only invokes `sudo` for system dependencies, DKMS module build, `/etc/udev/rules.d/`, and `/usr/lib/gigamate/` helpers.
-
-</details>
+> Run `install.sh` as your **normal desktop user** (never with `sudo ./install.sh`). The script installs Python packages and systemd user units in user space, and only invokes `sudo` for system dependencies, DKMS module build, `/etc/udev/rules.d/`, and `/usr/lib/gigamate/` helpers.
 
 ### Updating
 
-- **Native package installs (recommended):** Update through your distro's package manager (`sudo pacman -Syu`, `sudo apt update && sudo apt upgrade`, `sudo dnf upgrade gigamate gigamate-dkms`, `sudo zypper update gigamate gigamate-dkms`, or `paru -Syu` / `yay -Syu` for AUR). When a new release is available, the GigaMate system tray notifies you with the exact command for your install method.
-- **`install.sh` installs:** Continue using the built-in updater:
-  ```sh
-  gigamate update
-  ```
-  or from a local checkout:
-  ```sh
-  git pull
-  ./install.sh --update
-  ```
+- **Native packages:** update through your distro's package manager (`sudo pacman -Syu`, `sudo apt update && sudo apt upgrade`, `sudo dnf upgrade gigamate gigamate-dkms`, or `sudo zypper update gigamate gigamate-dkms`). When a new release is available, the GigaMate tray shows the exact command for your install method.
+- **`install.sh` installs:** run `gigamate update`, or from a local checkout `git pull && ./install.sh --update`.
 
 ### Upgrading from `v4.5.x` → `v5.0.x`
 

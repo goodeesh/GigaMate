@@ -1,6 +1,6 @@
 # GigaMate Release & Packaging Runbook
 
-Maintainer runbook for building, verifying, signing, and publishing GigaMate native packages (Arch/Pacman, AUR, Debian/Ubuntu APT, Fedora DNF, openSUSE Zypper) and GitHub Releases.
+Maintainer runbook for building, verifying, signing, and publishing GigaMate native packages (Arch/Pacman, Debian/Ubuntu APT, Fedora DNF, openSUSE Zypper) and GitHub Releases.
 
 ---
 
@@ -45,21 +45,6 @@ Configure these GitHub Actions secrets:
 3. Select branch **`gh-pages`** and folder **`/ (root)`**, then save.
 4. Once published, repositories are served at `https://goodeesh.github.io/GigaMate/repo/` (with `gigamate.asc`, `gigamate.gpg`, `apt/`, `rpm/fedora/`, `rpm/opensuse/`, and `arch/any/`).
 
-### 1.3 Optional: AUR Auto-Publish SSH Key
-
-To automatically push updated `PKGBUILD`, `.SRCINFO`, and `gigamate.install` to AUR on stable releases:
-
-1. Generate a dedicated Ed25519 key pair (no passphrase):
-   ```sh
-   ssh-keygen -t ed25519 -C "gigamate-release-bot" -f ~/.ssh/id_gigamate_aur -N ""
-   ```
-2. Add the public key (`~/.ssh/id_gigamate_aur.pub`) to your AUR account at **https://aur.archlinux.org/account/**.
-3. Add the private key (`~/.ssh/id_gigamate_aur`) to GitHub Repository Secrets as **`AUR_SSH_PRIVATE_KEY`**.
-4. *(First publish only)* Ensure the `gigamate` package base exists on `ssh://aur@aur.archlinux.org/gigamate.git`.
-
-> [!NOTE]
-> If `AUR_SSH_PRIVATE_KEY` is unset (or if the tag is a prerelease), the `publish-aur` job skips automatically without failing the workflow.
-
 ---
 
 ## 2. Dry-Run Testing Before Releasing
@@ -98,7 +83,7 @@ Before pushing a release tag, run the full build + 4-distro container verificati
   gh workflow run release.yml -f dry_run=true
   ```
 
-This executes `build-packages` and `verify-packages` (running `./packaging/test-containers.sh` across all 4 distros) while skipping `publish-release`, `publish-repos`, and `publish-aur`.
+This executes `build-packages` and `verify-packages` (running `./packaging/test-containers.sh` across all 4 distros) while skipping `publish-release` and `publish-repos`.
 
 ---
 
@@ -119,11 +104,10 @@ This executes `build-packages` and `verify-packages` (running `./packaging/test-
 
 ### What CI Does Automatically on `v*` Tags
 
-1. **`build-packages`**: Builds `.deb` (Debian/Ubuntu), `.rpm` (Fedora & openSUSE), `.pkg.tar.zst` (Arch), AUR `PKGBUILD`/`.SRCINFO`, `install.sh.sha256`, `gigamate.tar.gz.sha256`, and `SHA256SUMS`.
+1. **`build-packages`**: Builds `.deb` (Debian/Ubuntu), `.rpm` (Fedora & openSUSE), `.pkg.tar.zst` (Arch), `install.sh.sha256`, `gigamate.tar.gz.sha256`, and `SHA256SUMS`.
 2. **`verify-packages`**: Runs `./packaging/test-containers.sh` in clean containers for `ubuntu`, `fedora`, `opensuse`, and `arch` (install, migration check, CLI smoke test, and uninstall).
 3. **`publish-release`**: Creates or updates the GitHub Release for `vX.Y.Z` and uploads all packages and checksums. Tags containing `-a`, `-b`, `-rc`, `alpha`, or `beta` are automatically marked as **prereleases**.
 4. **`publish-repos`** *(stable tags only, requires `GPG_PRIVATE_KEY`)*: Signs all packages and repository metadata via `./packaging/publish-repos.sh` and deploys the static tree to the `gh-pages` branch.
-5. **`publish-aur`** *(stable tags only, requires `AUR_SSH_PRIVATE_KEY`)*: Pushes the generated `PKGBUILD`, `.SRCINFO`, and `packaging/arch/gigamate.install` to `ssh://aur@aur.archlinux.org/gigamate.git`.
 
 ---
 

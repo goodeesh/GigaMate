@@ -535,9 +535,9 @@ def test_release_workflow_structure_and_gating() -> None:
         "verify-packages",
         "publish-release",
         "publish-repos",
-        "publish-aur",
     }
     assert expected_jobs.issubset(jobs.keys()), f"Missing jobs: {expected_jobs - set(jobs.keys())}"
+    assert "publish-aur" not in jobs, "AUR publishing is not supported"
 
     # verify-packages must run all 4 distros and depend on build-packages
     verify = jobs["verify-packages"]
@@ -551,26 +551,19 @@ def test_release_workflow_structure_and_gating() -> None:
     }
 
     # All publish jobs must be gated by verify-packages
-    for pub_job in ("publish-release", "publish-repos", "publish-aur"):
+    for pub_job in ("publish-release", "publish-repos"):
         needs = jobs[pub_job]["needs"]
         needs_list = needs if isinstance(needs, list) else [needs]
         assert "verify-packages" in needs_list, f"{pub_job} must depend on verify-packages"
 
-    aur_needs = jobs["publish-aur"]["needs"]
-    assert "publish-release" in (aur_needs if isinstance(aur_needs, list) else [aur_needs])
-
-    # Secrets isolation: GPG_PRIVATE_KEY only in publish-repos, AUR_SSH_PRIVATE_KEY only in publish-aur
+    # Secrets isolation: GPG_PRIVATE_KEY only in publish-repos
     for job_name, job_cfg in jobs.items():
         job_yaml = yaml.safe_dump(job_cfg)
         if job_name == "publish-repos":
             assert "GPG_PRIVATE_KEY" in job_yaml
         else:
             assert "GPG_PRIVATE_KEY" not in job_yaml, f"GPG_PRIVATE_KEY leaked into {job_name}"
-
-        if job_name == "publish-aur":
-            assert "AUR_SSH_PRIVATE_KEY" in job_yaml
-        else:
-            assert "AUR_SSH_PRIVATE_KEY" not in job_yaml, f"AUR_SSH_PRIVATE_KEY leaked into {job_name}"
+        assert "AUR_SSH_PRIVATE_KEY" not in job_yaml, f"AUR secret leaked into {job_name}"
 
     # Preserve install.sh fallback checksum assets
     assert "install.sh.sha256" in raw

@@ -335,7 +335,7 @@ def admin_status(run: Callable = subprocess.run) -> str:
 
 UPDATE_LOG_FILE = CONFIG_DIR / "update.log"
 INSTALL_METHOD_FILE = Path("/usr/lib/gigamate/install-method")
-_PACKAGE_INSTALL_METHODS = frozenset({"apt", "dnf", "zypper", "pacman", "aur"})
+_PACKAGE_INSTALL_METHODS = frozenset({"apt", "dnf", "zypper", "pacman"})
 
 
 def detect_install_method(
@@ -344,8 +344,8 @@ def detect_install_method(
         run: Callable = subprocess.run) -> str:
     """Detect how GigaMate was installed.
 
-    Returns one of ``"apt"``, ``"dnf"``, ``"zypper"``, ``"pacman"``, ``"aur"``,
-    or ``"script"``. Checks ``marker_path`` first, then falls back to probing
+    Returns one of ``"apt"``, ``"dnf"``, ``"zypper"``, ``"pacman"``, or
+    ``"script"``. Checks ``marker_path`` first, then falls back to probing
     the system package manager owning the ``gigamate`` binary. Never raises.
     """
     try:
@@ -411,12 +411,6 @@ def package_upgrade_command(
         return "sudo zypper update gigamate gigamate-dkms"
     if method == "pacman":
         return "sudo pacman -Syu gigamate gigamate-dkms"
-    if method == "aur":
-        if which("paru"):
-            return "paru -Syu gigamate gigamate-dkms"
-        if which("yay"):
-            return "yay -Syu gigamate gigamate-dkms"
-        return "paru -Syu gigamate gigamate-dkms"
     return None
 
 

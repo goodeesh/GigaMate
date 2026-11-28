@@ -81,7 +81,7 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           set -euo pipefail
-          mkdir -p dist/deb dist/fedora dist/opensuse dist/arch dist/aur
+          mkdir -p dist/deb dist/fedora dist/opensuse dist/arch
 
           run_nfpm() {
             local cfg="$1" packager="$2" target="$3" stage_dir="$4"
@@ -136,11 +136,9 @@ jobs:
           cat dist/install.sh.sha256
           [[ -f dist/gigamate.tar.gz.sha256 ]] && cat dist/gigamate.tar.gz.sha256 || true
 
-      - name: Build Arch packages and AUR metadata in archlinux:base-devel
+      - name: Build Arch packages in archlinux:base-devel
         env:
           VERSION: ${{ steps.version.outputs.version }}
-          TAG: ${{ steps.version.outputs.tag }}
-          TARBALL_SHA256: ${{ steps.tarball.outputs.sha256 }}
         run: |
           set -euo pipefail
           ARCH_PKGVER="${VERSION//-/_}"
@@ -148,9 +146,6 @@ jobs:
             -v "${PWD}:/repo" \
             -e "VERSION=${VERSION}" \
             -e "ARCH_PKGVER=${ARCH_PKGVER}" \
-            -e "TAG=${TAG}" \
-            -e "TARBALL_SHA256=${TARBALL_SHA256}" \
-            -e "GITHUB_REPOSITORY=${GITHUB_REPOSITORY}" \
             archlinux:base-devel \
             bash -euo pipefail -c '
               useradd -m -s /bin/bash builder
@@ -183,25 +178,7 @@ jobs:
               su - builder -c "cd ${PACMAN_DIR} && PKGDEST=${PACMAN_DIR} SRCDEST=${PACMAN_DIR} PKGEXT=.pkg.tar.zst makepkg -sf --noconfirm"
               mkdir -p /repo/dist/arch
               cp -f "${PACMAN_DIR}"/gigamate-*.pkg.tar.zst /repo/dist/arch/
-
-              # 2. Render AUR PKGBUILD + .SRCINFO pointing at GitHub tag tarball
-              AUR_DIR="/tmp/build-aur"
-              mkdir -p "$AUR_DIR"
-              SOURCE_URL="https://github.com/${GITHUB_REPOSITORY}/archive/refs/tags/${TAG}.tar.gz"
-              sed \
-                -e "s|@PKGVER@|${ARCH_PKGVER}|g" \
-                -e "s|@SOURCE_URL@|${SOURCE_URL}|g" \
-                -e "s|@SOURCE_SHA256@|${TARBALL_SHA256}|g" \
-                -e "s|@SRC_SUBDIR@|${SRC_SUBDIR}|g" \
-                -e "s|@INSTALL_METHOD@|aur|g" \
-                /repo/packaging/arch/PKGBUILD.tmpl > "${AUR_DIR}/PKGBUILD"
-              cp /repo/packaging/arch/gigamate.install "${AUR_DIR}/gigamate.install"
-              chown -R builder:builder "$AUR_DIR"
-
-              su - builder -c "cd ${AUR_DIR} && makepkg --printsrcinfo" > "${AUR_DIR}/.SRCINFO"
-              mkdir -p /repo/dist/aur
-              cp -f "${AUR_DIR}/PKGBUILD" "${AUR_DIR}/.SRCINFO" /repo/dist/aur/
-              chmod -R a+rX /repo/dist/arch /repo/dist/aur
+              chmod -R a+rX /repo/dist/arch
             '
 
       - name: Generate package SHA256SUMS
@@ -358,75 +335,3 @@ jobs:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           publish_dir: ./site
           publish_branch: gh-pages
-
-  publish-aur:
-    needs: [build-packages, verify-packages, publish-release]
-    if: >-
-      startsWith(github.ref, 'refs/tags/v') &&
-      needs.build-packages.outputs.is_prerelease != 'true' &&
-      (github.event_name != 'workflow_dispatch' || inputs.dry_run != true)
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    steps:
-      - name: Check AUR_SSH_PRIVATE_KEY and prerelease status
-        id: check_aur
-        env:
-          AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
-          TAG: ${{ github.ref_name }}
-        run: |
-          set -euo pipefail
-          case "$TAG" in
-            *[-.]a*|*[-.]b*|*[-.]rc*|*alpha*|*beta*)
-              echo "::notice::Tag ${TAG} is a prerelease; skipping AUR publish."
-              echo "should_publish=false" >> "$GITHUB_OUTPUT"
-              exit 0
-              ;;
-          esac
-          if [[ -z "$AUR_SSH_PRIVATE_KEY" ]]; then
-            echo "::notice::AUR_SSH_PRIVATE_KEY secret is not configured; skipping AUR publish."
-            echo "should_publish=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          echo "should_publish=true" >> "$GITHUB_OUTPUT"
-
-      - uses: actions/checkout@v4
-        if: steps.check_aur.outputs.should_publish == 'true'
-
-      - name: Download built packages
-        if: steps.check_aur.outputs.should_publish == 'true'
-        uses: actions/download-artifact@v4
-        with:
-          name: packages
-          path: dist
-
-      - name: Push PKGBUILD and .SRCINFO to AUR
-        if: steps.check_aur.outputs.should_publish == 'true'
-        env:
-          AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
-          VERSION: ${{ needs.build-packages.outputs.version }}
-        run: |
-          set -euo pipefail
-          mkdir -p -m 700 ~/.ssh
-          (
-            umask 077
-            printf '%s\n' "$AUR_SSH_PRIVATE_KEY" > ~/.ssh/id_aur
-          )
-          ssh-keyscan -H aur.archlinux.org >> ~/.ssh/known_hosts
-          export GIT_SSH_COMMAND="ssh -i ~/.ssh/id_aur -o IdentitiesOnly=yes"
-
-          git clone ssh://aur@aur.archlinux.org/gigamate.git /tmp/aur-repo
-          cp -f dist/aur/PKGBUILD /tmp/aur-repo/PKGBUILD
-          cp -f dist/aur/.SRCINFO /tmp/aur-repo/.SRCINFO
-          cp -f packaging/arch/gigamate.install /tmp/aur-repo/gigamate.install
-
-          cd /tmp/aur-repo
-          git config user.name "GigaMate Release Bot"
-          git config user.email "goodeesh@users.noreply.github.com"
-          git add PKGBUILD .SRCINFO gigamate.install
-          if git diff --cached --quiet; then
-            echo "AUR repository already up to date for v${VERSION}"
-          else
-            git commit -m "Update to v${VERSION}"
-            git push origin HEAD:master
-          fi
