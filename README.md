@@ -1,8 +1,8 @@
-# GigaMate 5.0.0
+# GigaMate 5.0.1
 
 **Zero-profile automatic hardware discovery and control center for modern Gigabyte & AORUS laptops on Linux.**
 
-GigaMate 5.0.0 discovers your laptop's ACPI power profiles, per-profile Watt limits, 24-bit HID LampArray keyboard lighting, discrete GPU power gate, hardware hotkeys, and battery charge thresholds directly from live firmware and Linux sysfs at startup — **with zero static laptop JSON files, zero manual calibration wizards, zero `pyusb` driver detaching, and a pure-Python + PyQt6 stack (no GTK3 or AppIndicator3 dependencies)**.
+GigaMate 5.0.1 discovers your laptop's ACPI power profiles, per-profile Watt limits, 24-bit HID LampArray keyboard lighting, discrete GPU power gate, hardware hotkeys, and battery charge thresholds directly from live firmware and Linux sysfs at startup — **with zero static laptop JSON files, zero manual calibration wizards, zero `pyusb` driver detaching, and a pure-Python + PyQt6 stack (no GTK3 or AppIndicator3 dependencies)**.
 
 ---
 
@@ -58,6 +58,14 @@ GigaMate Center automatically follows your desktop's **Dark & Light color scheme
 > - **Recovery:** On rare firmware hangs, a normal reboot restores the discrete GPU cleanly. See the [dGPU Power Gate Safety FAQ](docs/FAQ.md#dgpu-power-gate-safety--troubleshooting) for details.
 
 ---
+
+## What's New in 5.0.1
+
+- **Auto-mode confirmation window opens reliably:** the standalone dGPU power-off dialog now launches with the correct module path in native installs, reports a visible failure reason instead of staying silent, and the GPU page offers the force-close action when the prompt cannot be shown.
+- **AC reconnect no longer freezes GigaMate Center:** waking the dGPU from a gated-off state takes 10-45 s (cold `PG00._ON`, PCI rescan, driver rebind). A full-window overlay now explains the switch with a live elapsed timer, blocks interaction, and reports failures until dismissed. The tray shows `Switching dGPU power…` instead of freezing.
+- **Hardware polling stands down during the switch:** dashboard telemetry, battery, GPU, automation and config-driven reloads pause while a transition owns the ACPI/EC, so the window keeps repainting instead of blocking for the whole wake.
+- **No more privileged NVML probe on wake:** wake-time probing goes through the sleep-aware gate, and the wedged-GPU `systemctl` check moved off the Qt thread with a short cache.
+- **Diagnostics:** UI-thread stalls over 250 ms are logged by component, and the overlay logs any event-loop gap so future freezes are attributable.
 
 ## What's New in 5.0.0
 
@@ -184,9 +192,9 @@ curl -fsSL https://raw.githubusercontent.com/goodeesh/GigaMate/main/install.sh |
   ./install.sh --update
   ```
 
-### Upgrading from `v4.5.x` → `v5.0.0`
+### Upgrading from `v4.5.x` → `v5.0.x`
 
-Upgrading (either by installing a native `v5.0.0` package over your existing `install.sh` setup, or via `gigamate update`) preserves `~/.config/gigamate/config.json` (your colour, brightness, charge threshold, GPU offsets, and idle settings) and leaves your old `~/.config/gigamate/profiles/` folder untouched on disk in case you ever decide to roll back.
+Upgrading (either by installing a native `v5.0.1` package over your existing `install.sh` setup, or via `gigamate update`) preserves `~/.config/gigamate/config.json` (your colour, brightness, charge threshold, GPU offsets, and idle settings) and leaves your old `~/.config/gigamate/profiles/` folder untouched on disk in case you ever decide to roll back.
 
 **What changes automatically during the upgrade:**
 1. System packages switch from GTK3/`AppIndicator3`/`pyusb` to **PyQt6** (native installs clean up legacy `install.sh` user/system files; `install.sh` upgrades migrate into an isolated `--system-site-packages` `pipx` environment).
