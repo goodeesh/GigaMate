@@ -38,6 +38,11 @@ def get_runtime_ipc_paths() -> Tuple[str, str]:
     return sock_path, lock_path
 
 
+def state_file_path() -> Path:
+    """Runtime observed-state file written by the daemon reconcile loop."""
+    return get_runtime_dir() / f"gigamate-state-{os.getuid()}.json"
+
+
 def _this_file() -> Path:
     return Path(__file__).resolve()
 

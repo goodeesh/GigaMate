@@ -19,6 +19,7 @@ Reads fresh configuration from ``config.json`` via ``load_config()`` /
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+import json
 import logging
 import os
 import shutil
@@ -44,6 +45,7 @@ from .config import (
 from . import dgpu_gate
 from .gpu import GpuState, get_gpu_state, gpu_icon_key, gpu_short_status_text
 from . import hardware
+from . import __version__ as gigamate_version
 from .hardware import apply_hardware_settings
 from .hotkeys import HotkeyListener, resolve_hotkey_specs
 from .idle import (
@@ -129,6 +131,7 @@ class GigaMateDaemon:
         self._acpi_controller: Optional[AcpiController] = None
         self._acpi_caps: Optional[AcpiCapabilities] = None
         self._acpi_retry_at: float = 0.0
+        self._discovered_profiles: Optional[Dict[int, Dict[str, str]]] = None
         self._current_acpi_profile: Optional[int] = self._config.get("acpi_profile")
 
         # Hotkey listener
@@ -147,6 +150,9 @@ class GigaMateDaemon:
 
         # AC / Battery & Follow-System automation runtime state
         self._last_ac_online: Optional[bool] = None
+        self._observed_ac_online: Optional[bool] = None
+        self._observed_gpu: Optional[GpuState] = None
+        self._last_state_text: Optional[str] = None
         self._last_seen_system_profile: Optional[str] = None
         self._profile_sync_until: float = 0.0
         self._pending_ac_profile_target: Optional[Tuple[int, bool, float]] = None
@@ -300,6 +306,7 @@ class GigaMateDaemon:
 
     def _init_acpi(self) -> None:
         ctrl = AcpiController()
+        self._discovered_profiles = None
         if ctrl.available:
             self._acpi_controller = ctrl
             self._acpi_caps = ctrl.capabilities
@@ -325,15 +332,24 @@ class GigaMateDaemon:
             return False
         self._acpi_controller = ctrl
         self._acpi_caps = ctrl.capabilities
+        self._discovered_profiles = None
         self._last_status_text = ""
         return True
 
     def get_discovered_profiles(self) -> Dict[int, Dict[str, str]]:
-        """Return discovered ACPI power profiles, falling back to cached caps."""
-        profiles = discover_acpi_profiles()
-        if not profiles and self._acpi_caps is not None:
-            profiles = getattr(self._acpi_caps, "discovered_profiles", {}) or {}
-        return profiles
+        """Discovered ACPI profiles, cached per ACPI-controller lifetime.
+
+        Parsing the WMBD(0xED) AML blob is a sysfs read + bytecode parse; the
+        firmware cannot change at runtime, so the daemon caches it (see
+        docs/ARCHITECTURE.md §4) and only invalidates on controller re-probe
+        or resume. CLI/doctor still discover fresh on purpose.
+        """
+        if self._discovered_profiles is None:
+            profiles = discover_acpi_profiles()
+            if not profiles and self._acpi_caps is not None:
+                profiles = getattr(self._acpi_caps, "discovered_profiles", {}) or {}
+            self._discovered_profiles = profiles
+        return self._discovered_profiles
 
     def _apply_on_startup(self) -> None:
         cfg = dict(self._config)
@@ -701,6 +717,9 @@ class GigaMateDaemon:
             pass
 
     def _on_resume_hook(self) -> None:
+        # Firmware may re-run its power handshake across suspend: re-read the
+        # AML profile blob once after resume instead of trusting the cache.
+        self._discovered_profiles = None
         if self._idle_dimmed:
             self._on_idle_active()
         self._init_idle()
@@ -789,21 +808,43 @@ class GigaMateDaemon:
             "latest_version": self._latest_version,
         }
 
-    def poll_tick(self, *, run_automation: bool = True) -> DaemonSnapshot:
-        """Run one periodic status + automation tick and return a fresh snapshot."""
+    def snapshot(self) -> DaemonSnapshot:
+        """Display-only read: never runs automation and never writes hardware.
+
+        Tray menu refreshes and non-automation callers use this instead of
+        poll_tick(); it cannot consume an AC edge (see the seed rule in
+        _observe) and performs no hardware writes.
+        """
+        if dgpu_gate.is_transition_in_progress():
+            self._hold_pending_ac_profile()
+            return self._transition_snapshot()
+        return self._observe()
+
+    def poll_tick(self) -> DaemonSnapshot:
+        """One periodic tick: observe, then reconcile. Takes no flags.
+
+        Every hardware/config write in the daemon happens inside _reconcile();
+        display refreshes call snapshot() and cannot change state.
+        """
         if dgpu_gate.is_transition_in_progress():
             # ACPI/EC reads block for the whole cold dGPU gate-on (~30 s) and
             # would freeze the tray's Qt thread. Report the switch instead and
             # resume normal polling when the rail settles.
             self._hold_pending_ac_profile()
             return self._transition_snapshot()
+        snap = self._observe()
+        self._reconcile()
+        return snap
 
+    def _observe(self) -> DaemonSnapshot:
+        """Read status for a snapshot. Side-effect free apart from caches."""
         started_at = time.perf_counter()
         self.sync_from_external_config()
         self._ensure_acpi_controller()
         self._maybe_retry_keyboard()
 
         gpu = get_gpu_state()
+        self._observed_gpu = gpu
         icon_key = self.tray_icon_key(gpu)
         parts = []
 
@@ -851,32 +892,11 @@ class GigaMateDaemon:
         except Exception:
             pass
 
-        # Restore idle-dimmed backlight immediately when AC comes online
-        if (
-            self._idle_dimmed
-            and ac_online is True
-            and self._last_ac_online is False
-            and self._config.get("idle_keep_on_ac", False)
-        ):
-            self._on_idle_active()
+        self._observed_ac_online = ac_online
 
-        if run_automation:
-            self._run_profile_automation(ac_online)
-
-        try:
-            self._usbc_power.tick(
-                self._config,
-                gpu=gpu,
-                active_profile=self._current_acpi_profile,
-                apply_hardware=run_automation,
-            )
-        except Exception:
-            pass
-
-        # Display-only ticks must never consume an AC edge: the automation tick
-        # is the only one allowed to advance the shadow state (first seen value
-        # seeds it so the first real transition is still detected).
-        if ac_online is not None and (run_automation or self._last_ac_online is None):
+        # Display-only reads must never consume an AC edge: only the first
+        # seen value seeds the shadow; _reconcile() is the only other writer.
+        if ac_online is not None and self._last_ac_online is None:
             self._last_ac_online = ac_online
 
         status_text = "  |  ".join(parts) if parts else "Status: N/A"
@@ -912,6 +932,80 @@ class GigaMateDaemon:
         if elapsed >= 0.25:
             logger.warning("Tray poll blocked the UI thread for %.2fs", elapsed)
         return snapshot
+
+    def _reconcile(self) -> None:
+        """The daemon's only hardware/config write path.
+
+        Consumes the observation cached by _observe(): AC-edge profile
+        automation, idle backlight restore on AC return, and the USB-C power
+        budget controller. Kept separate so display refreshes (snapshot())
+        can never mutate state.
+        """
+        ac_online = self._observed_ac_online
+
+        # Restore idle-dimmed backlight immediately when AC comes online.
+        if (
+            self._idle_dimmed
+            and ac_online is True
+            and self._last_ac_online is False
+            and self._config.get("idle_keep_on_ac", False)
+        ):
+            self._on_idle_active()
+
+        self._run_profile_automation(ac_online)
+
+        # Only automation may advance the AC shadow (the seed happens in
+        # _observe on first sight); display ticks must never consume an edge.
+        if ac_online is not None:
+            self._last_ac_online = ac_online
+
+        try:
+            self._usbc_power.tick(
+                self._config,
+                gpu=self._observed_gpu,
+                active_profile=self._current_acpi_profile,
+                apply_hardware=True,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("usbc tick failed: %s", exc)
+
+        self._publish_state()
+
+    def _publish_state(self) -> None:
+        """Best-effort observed-state snapshot for `gigamate state dump`.
+
+        Change-detected: the payload without ``wall_ts`` is compared to the
+        last written text, so a quiet daemon performs no disk writes at all;
+        ``wall_ts`` is stamped into the written file only.
+        """
+        from .paths import state_file_path
+
+        payload = {
+            "version": gigamate_version,
+            "ac_online": self._observed_ac_online,
+            "profile_applied": self._current_acpi_profile,
+            "pending_ac_profile": (
+                self._pending_ac_profile_target[0]
+                if self._pending_ac_profile_target is not None
+                else None
+            ),
+            "idle_dimmed": self._idle_dimmed,
+            "gated_off": bool(dgpu_gate.is_gated_off()),
+            "transition_running": bool(dgpu_gate.is_transition_in_progress()),
+            "usbc_fast_poll": bool(self._usbc_power.fast_poll_needed),
+        }
+        try:
+            text = json.dumps(payload, sort_keys=True)
+            if text == self._last_state_text:
+                return
+            self._last_state_text = text
+            written = dict(payload, wall_ts=time.time())
+            path = state_file_path()
+            tmp = path.with_name(f"{path.name}.tmp.{os.getpid()}")
+            tmp.write_text(json.dumps(written, sort_keys=True), encoding="utf-8")
+            os.replace(tmp, path)
+        except OSError:
+            pass
 
     def _transition_snapshot(self) -> DaemonSnapshot:
         """Cached snapshot while a dGPU transition runs — no hardware access."""
