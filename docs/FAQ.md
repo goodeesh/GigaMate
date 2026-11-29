@@ -1,4 +1,4 @@
-# GigaMate 5.0.1 — Frequently Asked Questions (FAQ)
+# GigaMate 5.1.0 — Frequently Asked Questions (FAQ)
 
 ## Contents
 
@@ -15,8 +15,8 @@
 
 ## 1. Hardware Compatibility
 
-### Which laptops are supported by GigaMate 5.0.1?
-GigaMate 5.0.1 targets modern Gigabyte and AORUS laptops whose firmware and keyboard expose standard auto-discoverable interfaces:
+### Which laptops are supported by GigaMate 5.1.0?
+GigaMate 5.1.0 targets modern Gigabyte and AORUS laptops whose firmware and keyboard expose standard auto-discoverable interfaces:
 - **Thermal & Power Profiles:** ACPI `AMW0` device exposing `WMBD(0xED)` in the DSDT (inspected safely via `gigamate_acpi`'s `wmbd_aml` sysfs attribute).
 - **Keyboard Backlighting:** USB/HID keyboards advertising **HID LampArray (`Usage Page 0x59`)** with Reports `1`, `5`, and `6` (zero `pyusb` required).
 - **Battery Charge Threshold:** Exposed via `gigamate_acpi` (`/sys/devices/platform/gigamate_acpi/charge_limit`) or standard Linux `power_supply` sysfs (`charge_control_end_threshold`).

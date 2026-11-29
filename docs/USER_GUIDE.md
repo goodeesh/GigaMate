@@ -1,6 +1,6 @@
-# GigaMate 5.0.1 — User Guide
+# GigaMate 5.1.0 — User Guide
 
-This guide walks through every page and capability of **GigaMate Center**, the **System Tray**, and key **CLI** workflows in GigaMate 5.0.1.
+This guide walks through every page and capability of **GigaMate Center**, the **System Tray**, and key **CLI** workflows in GigaMate 5.1.0.
 
 ---
 

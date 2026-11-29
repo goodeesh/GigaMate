@@ -1,8 +1,8 @@
-# GigaMate 5.0.1
+# GigaMate 5.1.0
 
 **Zero-profile automatic hardware discovery and control center for modern Gigabyte & AORUS laptops on Linux.**
 
-GigaMate 5.0.1 discovers your laptop's ACPI power profiles, per-profile Watt limits, 24-bit HID LampArray keyboard lighting, discrete GPU power gate, hardware hotkeys, and battery charge thresholds directly from live firmware and Linux sysfs at startup — **with zero static laptop JSON files, zero manual calibration wizards, zero `pyusb` driver detaching, and a pure-Python + PyQt6 stack (no GTK3 or AppIndicator3 dependencies)**.
+GigaMate 5.1.0 discovers your laptop's ACPI power profiles, per-profile Watt limits, 24-bit HID LampArray keyboard lighting, discrete GPU power gate, hardware hotkeys, and battery charge thresholds directly from live firmware and Linux sysfs at startup — **with zero static laptop JSON files, zero manual calibration wizards, zero `pyusb` driver detaching, and a pure-Python + PyQt6 stack (no GTK3 or AppIndicator3 dependencies)**.
 
 ---
 
@@ -58,6 +58,11 @@ GigaMate Center automatically follows your desktop's **Dark & Light color scheme
 > - **Recovery:** On rare firmware hangs, a normal reboot restores the discrete GPU cleanly. See the [dGPU Power Gate Safety FAQ](docs/FAQ.md#dgpu-power-gate-safety--troubleshooting) for details.
 
 ---
+
+## What's New in 5.1.0
+
+- **AC profile switching after a gated dGPU wakes up:** plugging in AC while the dGPU rail was gated off no longer leaves the laptop on the battery profile. The deferred AC profile now waits out the rail-on transition (10-45 s) instead of expiring on a fixed 20 s wall clock, and a missed switch is logged instead of failing silently.
+- **Display refreshes can no longer eat an AC edge:** tray/menu refreshes that do not run automation leave the AC state shadow untouched, so a background repaint between two polls can no longer hide a plug event from the profile automation.
 
 ## What's New in 5.0.1
 
@@ -163,7 +168,7 @@ cd GigaMate
 
 ### Upgrading from `v4.5.x` → `v5.0.x`
 
-Upgrading (either by installing a native `v5.0.1` package over your existing `install.sh` setup, or via `gigamate update`) preserves `~/.config/gigamate/config.json` (your colour, brightness, charge threshold, GPU offsets, and idle settings) and leaves your old `~/.config/gigamate/profiles/` folder untouched on disk in case you ever decide to roll back.
+Upgrading (either by installing a native `v5.1.0` package over your existing `install.sh` setup, or via `gigamate update`) preserves `~/.config/gigamate/config.json` (your colour, brightness, charge threshold, GPU offsets, and idle settings) and leaves your old `~/.config/gigamate/profiles/` folder untouched on disk in case you ever decide to roll back.
 
 **What changes automatically during the upgrade:**
 1. System packages switch from GTK3/`AppIndicator3`/`pyusb` to **PyQt6** (native installs clean up legacy `install.sh` user/system files; `install.sh` upgrades migrate into an isolated `--system-site-packages` `pipx` environment).

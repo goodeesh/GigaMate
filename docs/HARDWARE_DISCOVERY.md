@@ -1,6 +1,6 @@
-# GigaMate 5.0.1 — Zero-Profile Automatic Hardware Discovery
+# GigaMate 5.1.0 — Zero-Profile Automatic Hardware Discovery
 
-GigaMate 5.0.1 eliminates static laptop model JSON profiles (`profile_data/*.json`), manual calibration wizards, and `"experimental"` profile locks. Instead, every subsystem is discovered directly from live firmware, Linux sysfs, and HID descriptors at startup.
+GigaMate 5.1.0 eliminates static laptop model JSON profiles (`profile_data/*.json`), manual calibration wizards, and `"experimental"` profile locks. Instead, every subsystem is discovered directly from live firmware, Linux sysfs, and HID descriptors at startup.
 
 ---
 
@@ -22,7 +22,7 @@ GigaMate's kernel module (`gigamate_acpi`) exposes two key sysfs interfaces for 
 
 ## 2. Keyboard RGB (HID LampArray `0x59`)
 
-GigaMate 5.0.1 uses standard **USB/HID LampArray (`Usage Page 0x59`)** exclusively for keyboard backlighting.
+GigaMate 5.1.0 uses standard **USB/HID LampArray (`Usage Page 0x59`)** exclusively for keyboard backlighting.
 
 - **Runtime Scanning:** Scans `/sys/class/hidraw/hidraw*` for Gigabyte/AORUS keyboards (`0x0414`, `0x1044`, `0x04D9:0x8105`) advertising HID Usage Page `0x05 0x59` with LampArray Reports `1`, `5`, and `6`.
 - **Validation:** Requires `lamp_count >= 1` before enabling RGB controls.
