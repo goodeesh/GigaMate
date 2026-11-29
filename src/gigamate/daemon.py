@@ -998,12 +998,14 @@ class GigaMateDaemon:
             text = json.dumps(payload, sort_keys=True)
             if text == self._last_state_text:
                 return
-            self._last_state_text = text
             written = dict(payload, wall_ts=time.time())
             path = state_file_path()
             tmp = path.with_name(f"{path.name}.tmp.{os.getpid()}")
             tmp.write_text(json.dumps(written, sort_keys=True), encoding="utf-8")
             os.replace(tmp, path)
+            # Only after a successful write: a failed write must not suppress
+            # the next attempt for the same payload.
+            self._last_state_text = text
         except OSError:
             pass
 
