@@ -99,7 +99,7 @@ class GigaMateTrayApp(QObject):
 
         if start_daemon:
             self.daemon.start()
-            self._apply_snapshot(self.daemon.poll_tick(run_automation=False))
+            self._apply_snapshot(self.daemon.snapshot())
             self._populate_menu()
             self.tray_icon.show()
             self._status_timer.start()
@@ -119,7 +119,7 @@ class GigaMateTrayApp(QObject):
     def _on_refresh_requested(self) -> None:
         if self._quitting:
             return
-        self._apply_snapshot(self.daemon.poll_tick(run_automation=False))
+        self._apply_snapshot(self.daemon.snapshot())
 
     # ────────────────────────────────────────────
     # Menu construction (stateless, rebuilt fresh)
@@ -242,7 +242,7 @@ class GigaMateTrayApp(QObject):
     def _on_poll_tick(self) -> None:
         if self._quitting:
             return
-        snap = self.daemon.poll_tick(run_automation=True)
+        snap = self.daemon.poll_tick()
         self._apply_snapshot(snap)
         self._sync_fallback_idle_timer()
 
@@ -296,7 +296,7 @@ class GigaMateTrayApp(QObject):
 
     def _on_profile_selected(self, profile_id: int) -> None:
         if self.daemon.set_profile(profile_id):
-            self._apply_snapshot(self.daemon.poll_tick(run_automation=False))
+            self._apply_snapshot(self.daemon.snapshot())
         else:
             self._populate_menu()
 
