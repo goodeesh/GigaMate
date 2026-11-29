@@ -70,6 +70,11 @@ class FakeBatteryManager:
 class FakeGate:
     """Stands in for the dgpu_gate module surface the daemon uses."""
 
+    MODE_OPTIMUS = "optimus"
+    MODE_ECO = "eco"
+    MODE_AUTO = "auto"
+    VALID_MODES = (MODE_OPTIMUS, MODE_ECO, MODE_AUTO)
+
     def __init__(
         self,
         *,
