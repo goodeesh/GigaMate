@@ -1,19 +1,19 @@
 Architectures: all
 Codename: stable
 Components: main
-Date: Sun, 29 Nov 2026 19:28:30 +0000
+Date: Sun, 29 Nov 2026 20:30:35 +0000
 Label: GigaMate
 Origin: GigaMate
 Suite: stable
 MD5Sum:
- 1f937577d1bcdcb7956833f6e65e1114             1182 main/binary-all/Packages
- 1c72242d4b90796d764cdd591318d3a5              665 main/binary-all/Packages.gz
+ f9c0861a0b37db0fd22f4c91c37f8bd1             1182 main/binary-all/Packages
+ fb530cbe363070f66c89e59603b4ccce              664 main/binary-all/Packages.gz
 SHA1:
- 1b5bc802f75b134e106ed89f3665b137e069a431             1182 main/binary-all/Packages
- d0b9ee165ddac6630ce96bf3589f67bbaddd61a1              665 main/binary-all/Packages.gz
+ 6457a4ac65a80e02bd18071ebe87d8d301d87dc7             1182 main/binary-all/Packages
+ 7c37dfc2efb8e27db85e3b2892a9a23c56bd1423              664 main/binary-all/Packages.gz
 SHA256:
- 61c2fcb04942fba89e0723eddd50bc155e66aa4cb13ccd1b51df80a77ae9f4f4             1182 main/binary-all/Packages
- 0f5c69cbbf5f64fe7891b48ffb58bc3f47d7bc0a7a1f411da692b42df8e9cd52              665 main/binary-all/Packages.gz
+ 7f4c3e9ad0af5a71b961b3471eca92d29f3ea9a31dc22a97f8b024df17a72a62             1182 main/binary-all/Packages
+ beb8d8aa585f50a862e5418155dfe9c9f7f92720b7672ff4a6f0c72bdc901d96              664 main/binary-all/Packages.gz
 SHA512:
- 7bac9e4e51cf49d05cd36c8b4ef158d9654b899e269ef60d9c19a98bb4123da6f8e4df7406cf4b9bc87eb70a25295424fb1c1701e11f99aa482246cededc9dcf             1182 main/binary-all/Packages
- 8419aa7033b7a02f9ed0a95087ea00a13601ebd20e99fc9e3cd959ac0261c65490bb04396d405ef7e67448d08c74feec90c8d5a180226f5141e0836c2b1de411              665 main/binary-all/Packages.gz
+ e783f30ac99ece85ae6e6605464df8ee85ea6f19424948a077a5a6d056a00d28dac429920434e88ec2e2823f8f27b39783e71b341fece73c6d2ed247d39875b4             1182 main/binary-all/Packages
+ 9820617b648a85acfb33d998e51c996b2b121b62840d9bd048b734cb0bf663adef998b5ce3177daa16b2f166ab163454c8519e6e9ec6db8082d16ddbf9329243              664 main/binary-all/Packages.gz

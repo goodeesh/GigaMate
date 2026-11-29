@@ -4,35 +4,35 @@ Hash: SHA512
 Architectures: all
 Codename: stable
 Components: main
-Date: Sun, 29 Nov 2026 19:28:30 +0000
+Date: Sun, 29 Nov 2026 20:30:35 +0000
 Label: GigaMate
 Origin: GigaMate
 Suite: stable
 MD5Sum:
- 1f937577d1bcdcb7956833f6e65e1114             1182 main/binary-all/Packages
- 1c72242d4b90796d764cdd591318d3a5              665 main/binary-all/Packages.gz
+ f9c0861a0b37db0fd22f4c91c37f8bd1             1182 main/binary-all/Packages
+ fb530cbe363070f66c89e59603b4ccce              664 main/binary-all/Packages.gz
 SHA1:
- 1b5bc802f75b134e106ed89f3665b137e069a431             1182 main/binary-all/Packages
- d0b9ee165ddac6630ce96bf3589f67bbaddd61a1              665 main/binary-all/Packages.gz
+ 6457a4ac65a80e02bd18071ebe87d8d301d87dc7             1182 main/binary-all/Packages
+ 7c37dfc2efb8e27db85e3b2892a9a23c56bd1423              664 main/binary-all/Packages.gz
 SHA256:
- 61c2fcb04942fba89e0723eddd50bc155e66aa4cb13ccd1b51df80a77ae9f4f4             1182 main/binary-all/Packages
- 0f5c69cbbf5f64fe7891b48ffb58bc3f47d7bc0a7a1f411da692b42df8e9cd52              665 main/binary-all/Packages.gz
+ 7f4c3e9ad0af5a71b961b3471eca92d29f3ea9a31dc22a97f8b024df17a72a62             1182 main/binary-all/Packages
+ beb8d8aa585f50a862e5418155dfe9c9f7f92720b7672ff4a6f0c72bdc901d96              664 main/binary-all/Packages.gz
 SHA512:
- 7bac9e4e51cf49d05cd36c8b4ef158d9654b899e269ef60d9c19a98bb4123da6f8e4df7406cf4b9bc87eb70a25295424fb1c1701e11f99aa482246cededc9dcf             1182 main/binary-all/Packages
- 8419aa7033b7a02f9ed0a95087ea00a13601ebd20e99fc9e3cd959ac0261c65490bb04396d405ef7e67448d08c74feec90c8d5a180226f5141e0836c2b1de411              665 main/binary-all/Packages.gz
+ e783f30ac99ece85ae6e6605464df8ee85ea6f19424948a077a5a6d056a00d28dac429920434e88ec2e2823f8f27b39783e71b341fece73c6d2ed247d39875b4             1182 main/binary-all/Packages
+ 9820617b648a85acfb33d998e51c996b2b121b62840d9bd048b734cb0bf663adef998b5ce3177daa16b2f166ab163454c8519e6e9ec6db8082d16ddbf9329243              664 main/binary-all/Packages.gz
 -----BEGIN PGP SIGNATURE-----
 
-iQIzBAEBCgAdFiEEyoioRnflMOYYk9aLM2LTsfOVkvQFAmsMfN8ACgkQM2LTsfOV
-kvSyuw/+PQtLFj0TQEVpxuXJcG1SrIXTMLzm6nZegMnFQILvsnB/uOWcarqscHrf
-8bv5gif2thD0kN4xACJZqbbLBHYwuZd/nk673S07bHjLQp75rf2bzU8ghstnYesz
-Ee++/k3AC4iUWDsQtUh5RSAcocibSZx1p8xZgS6XLHVA8/mxLG2oN62jEpRxU1p3
-uEeKOYPROMWumX1iniqtT5VK0OCi/VcH8+VCrEUEwFXGU6+jtTQzrZLrawUhEW6n
-yOMYXgXEPqBomSPnSD+Wm3GpoDZe4AFuVJWvAXH/Q2y6Ult5yuJ8ugSERJczZMtb
-n3/khh7sVfNCNqf/y/PtlPu5dTS0IzibexVEmdZ56b8Zj0dFWv9XCi4sHNAOgyOJ
-R9lgKoKjEUeMpwerYW4/DkhcJ65lrAb18aAbUQpJSADNYYDVIPmgiFWdVQqdkGoK
-RKQ+HXe3/1Ei7StOjzpnqymL/aLv7biymvVwau1Ce+0gi3zmEFGzthVi3a5DCdD6
-puLcBM/CR3MfE/eADK08rkhFo9J9yJ7VUmKK7NBeFQvHRIFsPJFrTf6WboA7NMEl
-A4HTSk030kBwhgl3l/6aCpRza0l8K+O4uw3re5jnS8CWJe99aRKVX1jBS9Hk9WmY
-obMnqlvEtfNTYLnDbFxP0tJNohqRmVpIAE6IKglqMJJG3weJf2g=
-=YG4/
+iQIzBAEBCgAdFiEEyoioRnflMOYYk9aLM2LTsfOVkvQFAmsMi2wACgkQM2LTsfOV
+kvRUGxAAhn4mVyr22Rg6unojKNgWevbQLbwKD8cM+qAfKBmZbXzdv9+2tIShWUGw
+3MUGXoUt54fD6OgAa2fQ6qCjXtbkbKYacRvPwURndT0bvquDVrhWzzqvK0RzWQYy
+X4qQDNQMYdKQdvaL/FQkjmI65/DxGl6hky2yg7fQGtV7yYeXX3hTU/xFdaX7zXqv
+zDAsFbdqGvHy1N+5vrrdUH+exmA3rwU1JO5kXjibze1kQSv7Q5NgsyZh1FVTGM0m
+etxThdidJNGdqC2gvz0rufo8dedC4BzVfYMQMLAeEWSWAuyrz93ZOhUpPgNCqM2S
+GMIZJQKNwtvNaIYmPHxNeO3ieK7ZxjknwwiDsdYhadVCYvGcH+PE4wLJQivATvPs
+SV364RF+O4GIfgedY1e5YJfY+lajDIprAqqbUAEAdiUmvRhCI96HqJjkTzrS3Sdb
+ErrMov+hMVdq3D5Llbq6Hi7viDg9sg2AG3F0txhsbVOCFSr9uDa01Z2ZnG1ruuGW
+4Jayv0TGcIB4niI/hrQxKPKO0K3FXuHUkt5tVtkFYLukCZ8IR1hwz0VjkbkPJgtJ
+fmfPUVKITo22cAst2nlE3bBJsmgMqhzlpGg7Zj4///KqpG3D6Ue8sgTm+0qGalKI
+HmrBWiv2/wIckLZGShlcv/KetnK/t1uTW1AnAw8AnD0N3RU1L24=
+=9IqT
 -----END PGP SIGNATURE-----
