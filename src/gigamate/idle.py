@@ -350,7 +350,10 @@ class IdleMonitor:
     """Event-driven idle monitor, shaped like ``HotkeyListener``.
 
     Args:
-        on_idle: called once when ``timeout_sec`` elapses without input.
+        on_idle: called when ``timeout_sec`` elapses without input, then
+            re-asserted once per ``timeout_sec`` while input stays idle
+            (GigaMate's own profile/colour writes can relight the panel
+            without any user input).
         on_active: called once on the first input after idle.
         timeout_sec: seconds of inactivity before ``on_idle``.
         enabled: monitoring active (can be toggled at runtime).
@@ -384,6 +387,7 @@ class IdleMonitor:
         self._last_activity = time.monotonic()
         self._idle = False
         self._last_dispatch = 0.0
+        self._last_idle_dispatch = 0.0
 
     # ── properties ──
 
@@ -446,6 +450,7 @@ class IdleMonitor:
         with self._lock:
             self._last_activity = time.monotonic()
             self._idle = False
+            self._last_idle_dispatch = 0.0
         self._running = True
         self._thread = threading.Thread(
             target=self._worker,
@@ -490,12 +495,14 @@ class IdleMonitor:
         with self._lock:
             self._last_activity = time.monotonic()
             self._idle = False
+            self._last_idle_dispatch = 0.0
 
     def set_enabled(self, enabled: bool) -> None:
         self._enabled = bool(enabled)
         with self._lock:
             self._last_activity = time.monotonic()
             self._idle = False
+            self._last_idle_dispatch = 0.0
 
     def notify_activity(self) -> None:
         """Inject an activity event (used by fallback pollers / tests)."""
@@ -519,16 +526,25 @@ class IdleMonitor:
         return False
 
     def _handle_timeout(self, now: float) -> bool:
-        """Check deadline. Returns True if an on_idle dispatch is due."""
+        """Check deadline. Returns True if an on_idle dispatch is due.
+
+        While input stays idle the off state is re-asserted once per
+        ``timeout_sec``: a profile switch, colour change or any other
+        backlight write can relight the panel without user input, and
+        without this the monitor would stay latched and never fire again.
+        """
         if not self._enabled:
             return False
         with self._lock:
-            if self._idle:
+            if now - self._last_activity < self._timeout_sec:
                 return False
-            if now - self._last_activity >= self._timeout_sec:
-                self._idle = True
-                return True
-        return False
+            if self._last_idle_dispatch and (
+                now - self._last_idle_dispatch < self._timeout_sec
+            ):
+                return False
+            self._idle = True
+            self._last_idle_dispatch = now
+            return True
 
     def _dispatch(self, cb: Callable[[], None]) -> None:
         try:

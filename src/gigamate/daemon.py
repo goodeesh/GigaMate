@@ -624,8 +624,13 @@ class GigaMateDaemon:
         self._use_fallback_idle = False
 
     def _on_idle_fired(self) -> None:
-        """Temporarily turn off backlight after idle timeout (no config write)."""
-        if not self._idle_enabled or self._idle_dimmed:
+        """Turn off the backlight after idle (and re-assert while idle).
+
+        Re-runs on every idle timeout: a profile switch or any other backlight
+        write can relight the panel without user input, so the off state is
+        re-applied until real input restores the saved colour.
+        """
+        if not self._idle_enabled:
             return
         cfg = load_config()
         self._config = cfg
@@ -1100,5 +1105,12 @@ class GigaMateDaemon:
                 hardware.apply_profile(target, cfg=cfg, sync_system=sync_sys)
                 self._current_acpi_profile = target
                 self._last_config_mtime = self._get_config_mtime()
+                if self._idle_dimmed:
+                    # The profile switch repainted the panel while the idle
+                    # dim is active; keep it dark until real input restores
+                    # the (now new) profile colour.
+                    dev = self._get_keyboard()
+                    if dev is not None:
+                        set_off(dev)
             except Exception:
                 pass
