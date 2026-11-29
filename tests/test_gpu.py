@@ -1065,7 +1065,7 @@ def test_daemon_usbc_power_budget_integration(tmp_path, monkeypatch):
          patch.object(d, "_run_profile_automation"), \
          patch("gigamate.daemon.get_gpu_state", return_value=GpuState(present=False)), \
          patch("gigamate.daemon.get_battery_manager"):
-        d.poll_tick(run_automation=True)
+        d.poll_tick()
     assert called["ticks"] == 1
     d.stop()
     assert called["shutdown"] == 1

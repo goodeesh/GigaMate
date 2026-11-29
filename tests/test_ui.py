@@ -1506,7 +1506,7 @@ def test_tray_battery_topup_menu_and_actions():
 
     with patch("gigamate.daemon.get_battery_manager", return_value=mgr), \
          patch("gigamate.daemon.evaluate_calibration_state", return_value={}):
-        snap = d.poll_tick(run_automation=False)
+        snap = d.snapshot()
         assert "Batt: 85% (AC - 100% Top-Up)" in snap.status_text
 
 

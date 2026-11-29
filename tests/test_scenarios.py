@@ -43,7 +43,8 @@ CFG = {
 }
 
 
-def make_daemon(monkeypatch, *, cfg=None, ac_online=True, gate=None, clock=None):
+def make_daemon(monkeypatch, *, cfg=None, ac_online=True, gate=None, clock=None,
+                tmp_path=None):
     """Build a daemon wired to fakes; returns a simple handle object."""
     merged = dict(CFG, **(cfg or {}))
     monkeypatch.setattr(daemon_module, "load_config", lambda: dict(merged))
@@ -53,6 +54,12 @@ def make_daemon(monkeypatch, *, cfg=None, ac_online=True, gate=None, clock=None)
         "detect_power_managers",
         lambda: {"conflicts": [], "has_external_ac_switching": False},
     )
+    if tmp_path is not None:
+        import gigamate.paths as paths_mod
+
+        monkeypatch.setattr(
+            paths_mod, "state_file_path", lambda: tmp_path / "gigamate-state.json"
+        )
 
     d = daemon_module.GigaMateDaemon()
 
@@ -98,13 +105,13 @@ def test_sc01_ac_plug_while_gated_defers_then_applies(monkeypatch):
     h.d._last_ac_online = False
     h.d._current_acpi_profile = 0
 
-    h.d.poll_tick(run_automation=True)
+    h.d.poll_tick()
     assert h.applied == []
     assert h.d._pending_ac_profile_target is not None
 
     h.clock.advance(5)
     gate.allowed = True  # rail settled
-    h.d.poll_tick(run_automation=True)
+    h.d.poll_tick()
 
     assert h.applied == [2]
     assert h.d._pending_ac_profile_target is None
@@ -117,7 +124,7 @@ def test_sc02_ac_unplug_clamps_high_power_battery_profile(monkeypatch):
     h.d._last_ac_online = True
     h.d._current_acpi_profile = 2
 
-    h.d.poll_tick(run_automation=True)
+    h.d.poll_tick()
 
     assert h.applied == [0]
 
@@ -129,7 +136,7 @@ def test_sc03_profile_switch_while_dimmed_keeps_panel_dark(monkeypatch):
     h.d._current_acpi_profile = 0
     h.d._idle_dimmed = True
 
-    h.d.poll_tick(run_automation=True)
+    h.d.poll_tick()
 
     assert h.applied == [2]
     assert h.keyboard.writes, "expected the idle re-assert to write to the panel"
@@ -140,3 +147,47 @@ def test_sc03_profile_switch_while_dimmed_keeps_panel_dark(monkeypatch):
 @pytest.fixture(autouse=True)
 def _no_real_sleep(monkeypatch):
     yield
+
+
+def test_sc07_snapshot_never_mutates_automation_state(monkeypatch, tmp_path):
+    """The invariant Stage 1 exists for: display reads cannot consume an edge."""
+    h = make_daemon(monkeypatch, ac_online=True, tmp_path=tmp_path)
+    h.d._last_ac_online = True
+    h.d._current_acpi_profile = 1
+
+    h.battery.ac_online = False  # an edge happens between ticks
+    for _ in range(3):
+        h.d.snapshot()
+
+    assert h.applied == []
+    assert h.d._last_ac_online is True
+    assert h.d._pending_ac_profile_target is None
+
+    h.d.poll_tick()
+
+    assert h.d._last_ac_online is False
+    assert h.applied == [0]  # battery clamp
+
+
+def test_sc04_display_ticks_during_transition_keep_the_deferral(monkeypatch, tmp_path):
+    gate = FakeGate(gated=True, allowed=False)
+    h = make_daemon(monkeypatch, ac_online=True, gate=gate, tmp_path=tmp_path)
+    h.d._last_ac_online = False
+    h.d._current_acpi_profile = 0
+
+    h.d.poll_tick()  # AC edge while gated -> parked
+    assert h.d._pending_ac_profile_target is not None
+
+    gate.transitioning = True
+    for _ in range(10):  # 60 s of wall time inside the transition
+        h.clock.advance(6)
+        h.d.snapshot()
+
+    assert h.d._pending_ac_profile_target is not None  # held, not expired
+
+    gate.transitioning = False
+    gate.allowed = True
+    h.d.poll_tick()
+
+    assert h.applied == [2]
+    assert h.d._pending_ac_profile_target is None
