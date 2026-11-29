@@ -22,6 +22,7 @@ Usage:
 import sys
 import os
 import time
+import json
 import argparse
 from dataclasses import replace
 from typing import Optional, List
@@ -294,6 +295,54 @@ def _explain_hidraw_access(path: str, label: str = "hidraw device") -> None:
     print(f"Cannot access {label} {path}: permission denied", file=sys.stderr)
     for line in permission_lines(path):
         print(f"  {line}" if line else "", file=sys.stderr)
+
+
+def cmd_state(args) -> None:
+    """Dump desired (config) and observed (daemon runtime) state."""
+    from . import dgpu_gate
+    from .paths import state_file_path
+
+    print("== desired (config.json) ==")
+    cfg = load_config()
+    for key in (
+        "ac_profile_mode",
+        "ac_profile_id",
+        "battery_profile_id",
+        "acpi_profile",
+        "dgpu_power_mode",
+        "rgb_enabled",
+        "brightness_pct",
+        "rgb_hex",
+        "profile_rgb_enabled",
+        "idle_off_enabled",
+        "idle_timeout_sec",
+        "idle_internal_only",
+        "usbc_power_budget_enabled",
+        "charge_limit",
+        "charge_limit_enabled",
+        "sync_system_power",
+    ):
+        print(f"  {key}: {cfg.get(key)!r}")
+
+    print("== observed (daemon runtime) ==")
+    try:
+        print(json.dumps(json.loads(state_file_path().read_text()), indent=2, sort_keys=True))
+    except (OSError, ValueError) as exc:
+        print(f"  unavailable: {exc}")
+
+    print("== dGPU gate ==")
+    print(
+        json.dumps(
+            {
+                "gate": dgpu_gate.read_gate_state(),
+                "policy": dgpu_gate.read_policy_state(),
+                "transition": dgpu_gate.read_transition_state(),
+            },
+            indent=2,
+            sort_keys=True,
+            default=str,
+        )
+    )
 
 
 def cmd_status(args) -> None:
@@ -1961,6 +2010,11 @@ def _subcommand_main() -> None:
     status_parser.add_argument("--vid", type=lambda x: int(x, 16), default=None)
     status_parser.add_argument("--pid", type=lambda x: int(x, 16), default=None)
 
+    # --- state subcommand ---
+    state_parser = sub.add_parser("state", help="Show daemon reconciled state")
+    state_sub = state_parser.add_subparsers(dest="state_cmd")
+    state_sub.add_parser("dump", help="Dump desired + observed state")
+
     # --- profile subcommand ---
     # Supports:
     #   gigamate profile              → show current
@@ -2108,6 +2162,12 @@ def _subcommand_main() -> None:
         _dispatch_rgb(args)
     elif args.command == "status":
         cmd_status(args)
+    elif args.command == "state":
+        if getattr(args, "state_cmd", None) == "dump":
+            cmd_state(args)
+        else:
+            print("Usage: gigamate state dump")
+            sys.exit(2)
     elif args.command == "profile":
         _dispatch_profile(args)
     elif args.command == "detect":
