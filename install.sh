@@ -1099,13 +1099,13 @@ for w in warnings:
 
     echo
     warn "======================================================================"
-    warn "GigaMate 5.1.1 Hardware Compatibility Notice"
+    warn "GigaMate 5.1.2 Hardware Compatibility Notice"
     warn "======================================================================"
     while IFS= read -r line; do
         [ -n "$line" ] || continue
         warn "  • ${line#*:}"
     done <<< "$report"
-    warn "GigaMate 5.1.1 uses pure zero-profile automatic discovery (HID LampArray"
+    warn "GigaMate 5.1.2 uses pure zero-profile automatic discovery (HID LampArray"
     warn "and WMBD(0xED) AML) and dropped legacy 0x08 RGB & static JSON profiles."
     warn "Your existing ~/.config/gigamate settings & profiles were left intact."
     warn "To roll back safely to the final v4.x release (v4.5.3), run:"
