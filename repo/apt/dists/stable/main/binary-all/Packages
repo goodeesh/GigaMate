@@ -1,14 +1,14 @@
 Package: gigamate
-Version: 5.0.1
+Version: 5.1.0
 Architecture: all
 Maintainer: adriansc <goodeesh@users.noreply.github.com>
-Installed-Size: 1219
+Installed-Size: 1220
 Depends: python3 (>= 3.10), python3-pyqt6, python3-evdev, polkitd | policykit-1, gigamate-dkms
-Filename: pool/main/gigamate_5.0.1_all.deb
-Size: 287608
-MD5sum: 15a75216bcff7aeb3e4f8f7face53627
-SHA1: f6f96b252b61870f17e6089c3d5a5b9bb8623149
-SHA256: d59ef383507f9241b45ba46969837b72fc2fbf54d3cbaef20ab576b89295d56c
+Filename: pool/main/gigamate_5.1.0_all.deb
+Size: 288138
+MD5sum: 27dee0c3d9f4c42fa46068b03a1df54e
+SHA1: 5bc33b7766f06b3737772f6e85cf39020c9c8b90
+SHA256: 6f953400f077b6776018f94b41db9fc0bafc28ce4a2f1c09e244d0756f663092
 Section: utils
 Priority: optional
 Homepage: https://github.com/goodeesh/GigaMate
@@ -16,16 +16,16 @@ Description: Gigabyte laptop management for Linux — keyboard RGB, fan monitori
 License: MIT
 
 Package: gigamate-dkms
-Version: 5.0.1
+Version: 5.1.0
 Architecture: all
 Maintainer: adriansc <goodeesh@users.noreply.github.com>
 Installed-Size: 34
 Depends: dkms, make, gcc | clang
-Filename: pool/main/gigamate-dkms_5.0.1_all.deb
-Size: 10168
-MD5sum: 808bacb1501a3258be27d44045a23fce
-SHA1: 26a07587b1cd036d9fcac4f3e7068dda3a8308eb
-SHA256: a4de1994efa084d01318932928bbfd3c8eef6300c6ae470bc2cd1fcc635660f3
+Filename: pool/main/gigamate-dkms_5.1.0_all.deb
+Size: 10172
+MD5sum: 215be1226deed62086d4be8c91f0283e
+SHA1: 91e4e29db65621e1125262c71933cd19be7ef9f2
+SHA256: faa2923a5c1eac8b5e4d9a8d5b7b64daeb111af951ebedba3efae27703dab0d2
 Section: kernel
 Priority: optional
 Homepage: https://github.com/goodeesh/GigaMate
