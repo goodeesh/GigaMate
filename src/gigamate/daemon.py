@@ -82,6 +82,10 @@ IDLE_FALLBACK_POLL_MS = 5000  # 5 seconds (only when evdev unavailable)
 UPDATE_CHECK_INTERVAL_MS = 24 * 3600 * 1000  # daily; one tiny HTTPS req/day
 _ACPI_RETRY_SEC = 5.0
 _KEYBOARD_RETRY_SEC = 10.0
+# Settled-time budget for an AC profile deferred until a gated dGPU wakes up.
+# A cold gate-on (PG00._ON + PCI rescan + rebind) takes 10-45 s and polling
+# stands down for its whole duration, so that time must not count against it.
+_AC_PROFILE_DEFER_SEC = 20.0
 
 
 @dataclass(frozen=True)
@@ -786,6 +790,7 @@ class GigaMateDaemon:
             # ACPI/EC reads block for the whole cold dGPU gate-on (~30 s) and
             # would freeze the tray's Qt thread. Report the switch instead and
             # resume normal polling when the rail settles.
+            self._hold_pending_ac_profile()
             return self._transition_snapshot()
 
         started_at = time.perf_counter()
@@ -863,7 +868,10 @@ class GigaMateDaemon:
         except Exception:
             pass
 
-        if ac_online is not None:
+        # Display-only ticks must never consume an AC edge: the automation tick
+        # is the only one allowed to advance the shadow state (first seen value
+        # seeds it so the first real transition is still detected).
+        if ac_online is not None and (run_automation or self._last_ac_online is None):
             self._last_ac_online = ac_online
 
         status_text = "  |  ".join(parts) if parts else "Status: N/A"
@@ -938,6 +946,23 @@ class GigaMateDaemon:
             self._last_seen_system_profile = mapped
         self._profile_sync_until = time.monotonic() + grace_sec
 
+    def _hold_pending_ac_profile(self) -> None:
+        """Keep a deferred AC profile alive while a rail transition owns the EC.
+
+        The deferral budget counts settled time only: a cold gate-on can outlive
+        it, and ``poll_tick`` cannot run automation while the transition holds
+        the ACPI/EC, so the pending target would otherwise expire unseen.
+        """
+        pending = self._pending_ac_profile_target
+        if pending is None:
+            return
+        target, sync_sys, deadline = pending
+        self._pending_ac_profile_target = (
+            target,
+            sync_sys,
+            max(deadline, time.monotonic() + _AC_PROFILE_DEFER_SEC),
+        )
+
     def _run_profile_automation(self, ac_online: Optional[bool]) -> None:
         """Apply AC/Battery or Follow-System power profile automation on transitions."""
         cfg = load_config()
@@ -945,6 +970,11 @@ class GigaMateDaemon:
         ac_profile_mode = cfg.get("ac_profile_mode", "off")
         target: Optional[int] = None
         sync_sys = True
+
+        if ac_profile_mode != "switch":
+            # A deferred AC target only exists for switch mode; never apply it
+            # after the user picks Off or Follow System.
+            self._pending_ac_profile_target = None
 
         if ac_profile_mode == "switch":
             token = power_config_mtime_token()
@@ -1043,12 +1073,21 @@ class GigaMateDaemon:
                 and target in (2, 3)
                 and not dgpu_gate.high_power_profiles_allowed()
             ):
-                self._pending_ac_profile_target = (target, sync_sys, time.monotonic() + 20.0)
+                self._pending_ac_profile_target = (
+                    target,
+                    sync_sys,
+                    time.monotonic() + _AC_PROFILE_DEFER_SEC,
+                )
                 target = None
             elif target is None and pending is not None:
                 p_target, p_sync, p_deadline = pending
                 if time.monotonic() > p_deadline:
                     self._pending_ac_profile_target = None
+                    logger.info(
+                        "AC profile %s dropped: dGPU rail did not settle in %ss",
+                        p_target,
+                        _AC_PROFILE_DEFER_SEC,
+                    )
                 elif dgpu_gate.high_power_profiles_allowed():
                     self._pending_ac_profile_target = None
                     target, sync_sys = p_target, p_sync
