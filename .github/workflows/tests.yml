@@ -59,7 +59,7 @@ jobs:
           pip install ruff
           ruff check src tests --select E9,F63,F7,F82
 
-      - name: Ruff (controllers: no silent failures)
+      - name: "Ruff (controllers: no silent failures)"
         # Scoped to the new controllers package: repo-wide S110 would fail on
         # ~95 pre-existing bare `except: pass` sites. The `|| true` is removed
         # when the package is created (plan task T2a.1).
