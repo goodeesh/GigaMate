@@ -2,7 +2,7 @@
 
 Thank you for helping improve GigaMate!
 
-GigaMate 5.1.0 uses **zero-profile automatic hardware discovery** — there are no static laptop model JSON files (`profile_data/*.json`), no `gigamate calibrate` wizard, and no `"experimental"` profile locks. Contributions focus on automatic hardware discovery, the `gigamate_acpi` kernel driver, safe dGPU power gating, the Aero Instrument UI & PyQt6 tray/daemon, and tests.
+GigaMate 5.1.1 uses **zero-profile automatic hardware discovery** — there are no static laptop model JSON files (`profile_data/*.json`), no `gigamate calibrate` wizard, and no `"experimental"` profile locks. Contributions focus on automatic hardware discovery, the `gigamate_acpi` kernel driver, safe dGPU power gating, the Aero Instrument UI & PyQt6 tray/daemon, and tests.
 
 ---
 
