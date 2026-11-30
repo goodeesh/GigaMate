@@ -84,8 +84,13 @@ def test_stage_fhs_layout_and_permissions(tmp_path: Path) -> None:
     dgpu_unit = app / "usr" / "lib" / "systemd" / "user" / "gigamate-dgpu.service"
     assert _mode(tray_unit) == 0o644
     assert _mode(dgpu_unit) == 0o644
-    assert "ExecStart=/usr/bin/gigamate-tray" in tray_unit.read_text(encoding="utf-8")
+    assert "ExecStart=/usr/bin/gigamate-core" in tray_unit.read_text(encoding="utf-8")
     assert ".local/bin" not in tray_unit.read_text(encoding="utf-8")
+    core_bin = app / "usr" / "bin" / "gigamate-core"
+    assert core_bin.is_file() and _mode(core_bin) == 0o755
+    assert core_bin.read_bytes()[:4] == b"\x7fELF"
+    tray_py_unit = app / "usr" / "lib" / "systemd" / "user" / "gigamate-tray-python.service"
+    assert "ExecStart=/usr/bin/gigamate-tray" in tray_py_unit.read_text(encoding="utf-8")
     watcher_bin = app / "usr" / "bin" / "gigamate-dgpu-watch"
     assert watcher_bin.is_file() and _mode(watcher_bin) == 0o755
     assert watcher_bin.read_bytes()[:4] == b"\x7fELF"

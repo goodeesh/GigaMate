@@ -102,21 +102,30 @@ write_launcher "gigamate-dgpu-watch-python" "gigamate.dgpu_tune" "run_watcher"
 # Privileged helpers are Rust binaries (zero-dep workspace, offline build).
 RUST_TARGET="$(mktemp -d)"
 trap 'rm -rf "$RUST_TARGET"' EXIT
-( cd "$REPO_ROOT" && cargo build --release --offline \
+( cd "$REPO_ROOT" && GIGAMATE_VERSION="$VERSION" cargo build --release \
     --manifest-path rust/Cargo.toml --target-dir "$RUST_TARGET" >/dev/null )
 for helper in gigamate-dgpu-gate gigamate-dgpu-nvml gigamate-repair; do
     install -Dm0755 "$RUST_TARGET/release/$helper" "$APP/usr/lib/gigamate/$helper"
 done
-# The watcher itself is the Rust binary; /usr/bin/gigamate-dgpu-watch.
+# The watcher and the core daemon are Rust binaries; /usr/bin/gigamate-dgpu-watch
+# and /usr/bin/gigamate-core.
 install -Dm0755 "$RUST_TARGET/release/gigamate-dgpu-watch" \
     "$APP/usr/bin/gigamate-dgpu-watch"
+install -Dm0755 "$RUST_TARGET/release/gigamate-core" \
+    "$APP/usr/bin/gigamate-core"
 
 # 5. Systemd user units (rewrite ExecStart to /usr/bin/*)
 mkdir -p "$APP/usr/lib/systemd/user"
-sed 's|^ExecStart=.*|ExecStart=/usr/bin/gigamate-tray|' \
+sed 's|^ExecStart=.*|ExecStart=/usr/bin/gigamate-core|' \
     "$REPO_ROOT/data/gigamate.service" \
     > "$APP/usr/lib/systemd/user/gigamate.service"
 chmod 0644 "$APP/usr/lib/systemd/user/gigamate.service"
+
+# Python tray kept one release as a manual fallback (not enabled).
+sed 's|^ExecStart=.*|ExecStart=/usr/bin/gigamate-tray|; s|^Description=.*|Description=GigaMate — Python tray (fallback)|' \
+    "$REPO_ROOT/data/gigamate.service" \
+    > "$APP/usr/lib/systemd/user/gigamate-tray-python.service"
+chmod 0644 "$APP/usr/lib/systemd/user/gigamate-tray-python.service"
 
 sed 's|^ExecStart=.*|ExecStart=/usr/bin/gigamate-dgpu-watch|' \
     "$REPO_ROOT/data/gigamate-dgpu.service" \

@@ -5,6 +5,7 @@
 
 #![allow(dead_code)]
 
+#[derive(Clone, Debug, PartialEq)]
 pub enum JsonValue {
     Null,
     Bool(bool),
@@ -13,6 +14,49 @@ pub enum JsonValue {
     Str(String),
     Array(Vec<JsonValue>),
     Object(Vec<(String, JsonValue)>),
+}
+
+
+impl JsonValue {
+    /// Serialise with sorted object keys (Python's `json.dumps(sort_keys=True)`).
+    pub fn render(&self) -> String {
+        match self {
+            JsonValue::Null => "null".into(),
+            JsonValue::Bool(b) => b.to_string(),
+            JsonValue::Int(n) => n.to_string(),
+            JsonValue::Float(f) => format!("{f}"),
+            JsonValue::Str(s) => format!("\"{}\"", escape(s)),
+            JsonValue::Array(items) => {
+                let parts: Vec<String> = items.iter().map(|v| v.render()).collect();
+                format!("[{}]", parts.join(", "))
+            }
+            JsonValue::Object(pairs) => {
+                let mut sorted: Vec<&(String, JsonValue)> = pairs.iter().collect();
+                sorted.sort_by(|a, b| a.0.cmp(&b.0));
+                let parts: Vec<String> = sorted
+                    .iter()
+                    .map(|(k, v)| format!("\"{}\": {}", escape(k), v.render()))
+                    .collect();
+                format!("{{{}}}", parts.join(", "))
+            }
+        }
+    }
+}
+
+fn escape(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 impl JsonValue {

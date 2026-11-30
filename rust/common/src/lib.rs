@@ -83,7 +83,7 @@ pub fn read_trim(path: &str) -> Option<String> {
 /// Write `value` (plus newline) to a sysfs path.
 pub fn write_value(path: &str, value: &str) -> std::io::Result<()> {
     use std::io::Write;
-    let mut f = std::fs::OpenOptions::new().write(true).open(path)?;
+    let mut f = std::fs::OpenOptions::new().write(true).truncate(true).open(path)?;
     f.write_all(value.as_bytes())?;
     f.write_all(b"\n")?;
     f.flush()
