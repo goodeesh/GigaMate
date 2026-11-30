@@ -1,3 +1,4 @@
+mod acpi;
 mod automation;
 mod json;
 mod hid;
