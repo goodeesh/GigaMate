@@ -186,7 +186,9 @@ impl Runtime {
         self.reconcile_charge_limit();
         self.apply_hardware(false);
         let sync = cfg_bool(&self.cfg, "sync_system_power", false);
-        self.apply_profile_if_needed(sync);
+        // `_apply_on_startup` seeds from the live EC value: the firmware may
+        // have reset it while the daemon was down.
+        self.apply_profile_if_needed(sync, true);
     }
 
     fn reload_config(&mut self) {
@@ -340,8 +342,15 @@ impl Runtime {
 
     /// Apply the persisted profile once (startup / resume parity). Skips the
     /// write when the EC already reports the target, like `hardware.py`.
-    fn apply_profile_if_needed(&mut self, sync_system: bool) {
-        let Some(target) = self.cfg.get_i64("acpi_profile") else {
+    /// `prefer_live` mirrors `_apply_on_startup` (seed from the EC); resume
+    /// passes the config value, like `sleep_handler._apply_resume`.
+    fn apply_profile_if_needed(&mut self, sync_system: bool, prefer_live: bool) {
+        let target = if prefer_live {
+            self.acpi.get_profile().or_else(|| self.cfg.get_i64("acpi_profile"))
+        } else {
+            self.cfg.get_i64("acpi_profile")
+        };
+        let Some(target) = target else {
             return;
         };
         if !(0..=3).contains(&target) {
@@ -459,11 +468,10 @@ impl Runtime {
             }
         };
         let current = self.acpi.get_profile().unwrap_or(candidates[0]);
-        let next = candidates
-            .iter()
-            .copied()
-            .find(|p| *p > current)
-            .unwrap_or(candidates[0]);
+        let next = match candidates.iter().position(|p| *p == current) {
+            Some(idx) => candidates[(idx + 1) % candidates.len()],
+            None => candidates[0],
+        };
         let sync_sys = cfg_bool(&self.cfg, "sync_system_power", false)
             || cfg_str(&self.cfg, "ac_profile_mode", "off") == "switch";
         self.apply_profile(next, sync_sys, false);
@@ -1014,7 +1022,10 @@ fn main() {
                     rt.profiles = profiles::discover();
                     rt.reload_config();
                     rt.apply_hardware(true);
-                    rt.apply_profile_if_needed(cfg_bool(&rt.cfg, "sync_system_power", false));
+                    rt.apply_profile_if_needed(
+                        cfg_bool(&rt.cfg, "sync_system_power", false),
+                        false,
+                    );
                     if rt.backlight.dimmed {
                         let action = backlight::on_active(&mut rt.backlight, &rt.cfg);
                         rt.apply_backlight(action);
@@ -1030,9 +1041,13 @@ fn main() {
 
         rt.poll();
         sync_listeners(&mut rt, &mut idle_monitor, &mut hotkeys, &idle_tx, &hotkey_tx);
+        let idle_running = idle_monitor
+            .as_ref()
+            .map(|monitor| monitor.running())
+            .unwrap_or(false);
         // evdev unavailable: fall back to the session idle counter, unless the
         // user asked for internal devices only (Python made the same choice).
-        if idle_monitor.is_none()
+        if !idle_running
             && !rt.suspended
             && cfg_bool(&rt.cfg, "idle_off_enabled", false)
             && !cfg_bool(&rt.cfg, "idle_internal_only", false)
@@ -1102,13 +1117,17 @@ fn sync_listeners(
             rt.last_idle_attempt = monotonic();
         }
     }
+    let idle_running = idle_monitor
+        .as_ref()
+        .map(|monitor| monitor.running())
+        .unwrap_or(false);
     let idle_enabled = cfg_bool(&rt.cfg, "idle_off_enabled", false);
-    if !rt.suspended
-        && idle_enabled
-        && idle_monitor.is_none()
-        && monotonic() - rt.last_idle_attempt >= 30.0
+    if !rt.suspended && idle_enabled && !idle_running && monotonic() - rt.last_idle_attempt >= 30.0
     {
         rt.last_idle_attempt = monotonic();
+        if let Some(mut monitor) = idle_monitor.take() {
+            monitor.stop();
+        }
         *idle_monitor = start_idle(&rt.cfg, idle_tx.clone());
     }
 
