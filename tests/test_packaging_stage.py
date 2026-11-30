@@ -55,12 +55,13 @@ def test_stage_fhs_layout_and_permissions(tmp_path: Path) -> None:
     assert method_file.read_text(encoding="utf-8") == "pacman\n"
     assert _mode(method_file) == 0o644
 
-    # 4 executable launchers in /usr/bin/
+    # 4 executable launchers in /usr/bin/ (the watcher is the Rust binary;
+    # its Python fallback stays as gigamate-dgpu-watch-python)
     expected_launchers = {
         "gigamate": ("gigamate.cli", "main"),
         "gigamate-tray": ("gigamate.tray", "main"),
         "gigamate-center": ("gigamate.ui", "run_gui"),
-        "gigamate-dgpu-watch": ("gigamate.dgpu_tune", "run_watcher"),
+        "gigamate-dgpu-watch-python": ("gigamate.dgpu_tune", "run_watcher"),
     }
     for name, (mod, fn) in expected_launchers.items():
         launcher = app / "usr" / "bin" / name
@@ -85,7 +86,12 @@ def test_stage_fhs_layout_and_permissions(tmp_path: Path) -> None:
     assert _mode(dgpu_unit) == 0o644
     assert "ExecStart=/usr/bin/gigamate-tray" in tray_unit.read_text(encoding="utf-8")
     assert ".local/bin" not in tray_unit.read_text(encoding="utf-8")
+    watcher_bin = app / "usr" / "bin" / "gigamate-dgpu-watch"
+    assert watcher_bin.is_file() and _mode(watcher_bin) == 0o755
+    assert watcher_bin.read_bytes()[:4] == b"\x7fELF"
     assert "ExecStart=/usr/bin/gigamate-dgpu-watch" in dgpu_unit.read_text(encoding="utf-8")
+    fallback_unit = app / "usr" / "lib" / "systemd" / "user" / "gigamate-dgpu-python.service"
+    assert "ExecStart=/usr/bin/gigamate-dgpu-watch-python" in fallback_unit.read_text(encoding="utf-8")
     assert ".local/bin" not in dgpu_unit.read_text(encoding="utf-8")
 
     # Systemd user preset

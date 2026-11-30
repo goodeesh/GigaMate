@@ -1,0 +1,11 @@
+[package]
+name = "watcher"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "gigamate-dgpu-watch"
+path = "src/main.rs"
+
+[dependencies]
+gigamate-common = { path = "../common" }
