@@ -202,6 +202,9 @@ struct Runtime {
     last_idle_attempt: f64,
     last_hotkey_attempt: f64,
     last_acpi_attempt: f64,
+    last_conflict_check: f64,
+    conflicts: Vec<String>,
+    external_switching: bool,
     suspended: bool,
     usbc_state_sig: String,
     bus: Option<zbus::blocking::Connection>,
@@ -237,6 +240,9 @@ impl Runtime {
             last_idle_attempt: f64::NEG_INFINITY,
             last_hotkey_attempt: f64::NEG_INFINITY,
             last_acpi_attempt: f64::NEG_INFINITY,
+            last_conflict_check: f64::NEG_INFINITY,
+            conflicts: Vec::new(),
+            external_switching: false,
             suspended: false,
             usbc_state_sig: String::new(),
             bus: None,
@@ -619,8 +625,22 @@ impl Runtime {
         if transitioning {
             self.automation.hold_pending(monotonic(), 20.0);
         } else {
-            let (conflicts, external_ac) = ppd::conflicts();
-            let follow = if cfg_str(&self.cfg, "ac_profile_mode", "off") == "follow_system" {
+            let mode = cfg_str(&self.cfg, "ac_profile_mode", "off");
+            // Python detects external managers only in switch mode and caches
+            // the result until the power config changes. `systemctl is-active`
+            // is a fork/exec, so never run it every poll.
+            let (conflicts, external_ac) = if mode == "switch" {
+                if now - self.last_conflict_check >= 30.0 {
+                    self.last_conflict_check = now;
+                    let (found, external) = ppd::conflicts();
+                    self.conflicts = found;
+                    self.external_switching = external;
+                }
+                (self.conflicts.clone(), self.external_switching)
+            } else {
+                (Vec::new(), false)
+            };
+            let follow = if mode == "follow_system" {
                 ppd::follow_system_profile()
             } else {
                 None

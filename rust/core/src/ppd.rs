@@ -88,11 +88,22 @@ pub fn follow_system_profile() -> Option<i64> {
 
 /// External power managers that re-enable AC auto-switching (subset of the
 /// Python detector: the services that actually conflict in practice).
+/// One `systemctl is-active a b c` call, not one process per service.
 pub fn conflicts() -> (Vec<String>, bool) {
+    const UNITS: [&str; 3] = ["tlp.service", "tlp-pd.service", "auto-cpufreq.service"];
+    let out = Command::new("systemctl")
+        .arg("is-active")
+        .args(UNITS)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output();
     let mut found = Vec::new();
-    for svc in ["tlp.service", "tlp-pd.service", "auto-cpufreq.service"] {
-        if run("systemctl", &["is-active", "--quiet", svc]).is_some() {
-            found.push(svc.trim_end_matches(".service").to_string());
+    if let Ok(out) = out {
+        let text = String::from_utf8_lossy(&out.stdout);
+        for (unit, state) in UNITS.iter().zip(text.lines()) {
+            if state.trim() == "active" {
+                found.push(unit.trim_end_matches(".service").to_string());
+            }
         }
     }
     let external_ac = found.iter().any(|id| id == "tlp" || id == "tlp-pd");
