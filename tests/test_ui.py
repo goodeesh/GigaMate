@@ -2085,46 +2085,24 @@ def test_tray_backlight_full_rgb_persists_brightness_atomically(qapp):
         assert d._idle_dimmed is False
         mock_rgb.assert_called_once()
 
-        # Re-clicking an already-checked 100% menu action must still re-apply 100%
-        tray = GigaMateTrayApp(daemon=d, start_daemon=False)
-        d.set_backlight_pct(100)
-        tray._populate_menu()
-        assert tray._backlight_actions[100].isChecked() is True
+        # Re-applying the current brightness must still hit the hardware.
         mock_rgb.reset_mock()
-        tray._backlight_actions[100].trigger()
+        assert d.set_backlight_pct(35) is True
         mock_rgb.assert_called_once()
-        assert load_config()["brightness_pct"] == 100
+        assert load_config()["brightness_pct"] == 35
 
 
-def test_tray_menu_about_to_show_refreshes_dgpu_profile_sensitivity(qapp):
-    """Opening the tray menu after dGPU wakes must immediately re-enable Performance/Gaming."""
+def test_tray_has_no_context_menu(qapp):
+    """The tray menu was removed (per-tick QMenu rebuild leaked); clicks open Center."""
     from gigamate.daemon import GigaMateDaemon
+
     GigaMateTrayApp = _import_tray_app()
-
-    discovered = {
-        0: {"name": "Quiet"},
-        1: {"name": "Balanced"},
-        2: {"name": "Performance"},
-        3: {"name": "Gaming"},
-    }
-    d = GigaMateDaemon()
-    d._acpi_controller = MagicMock(available=True)
-    d.get_discovered_profiles = MagicMock(return_value=discovered)
-
-    allowed = {"val": False}
-    with patch("gigamate.daemon.dgpu_gate.high_power_profiles_allowed", side_effect=lambda: allowed["val"]):
-        tray = GigaMateTrayApp(daemon=d, start_daemon=False)
-        assert tray._profile_actions[2].isEnabled() is False
-        assert "(dGPU off)" in tray._profile_actions[2].text()
-        assert tray._profile_actions[3].isEnabled() is False
-
-        # AC plugged in -> dGPU wakes up; next menu open must refresh live!
-        allowed["val"] = True
-        tray.menu.aboutToShow.emit()
-        assert tray._profile_actions[2].isEnabled() is True
-        assert tray._profile_actions[2].text() == "Performance"
-        assert tray._profile_actions[3].isEnabled() is True
-        assert tray._profile_actions[3].text() == "Gaming"
+    tray = GigaMateTrayApp(daemon=GigaMateDaemon(), start_daemon=False)
+    assert tray.tray_icon.contextMenu() is None
+    with patch.object(tray.daemon, "open_center") as open_center:
+        tray._on_tray_activated(tray.tray_icon.ActivationReason.Context)
+        tray._on_tray_activated(tray.tray_icon.ActivationReason.Trigger)
+    assert open_center.call_count == 2
 
 
 def test_dashboard_disable_profiles_and_automation_refresh(qapp):
