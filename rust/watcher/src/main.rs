@@ -307,12 +307,14 @@ fn main() {
         // state, an RTD3-suspended one did not.
         let force_apply = was_gated && !inputs.gated;
         tuner.tick(&mut io, &desired, asleep, force_apply);
-        let tuning_json = tuner.status_json();
-        if tuning_json != last_tuning_json {
-            if let Err(exc) = world::write_atomic(&world::tuning_state_path(), &tuning_json) {
+        // Compare without the timestamp: a steady tuner must not rewrite the
+        // state file every tick (the Python writer is change-detected too).
+        let signature = tuner.status_signature();
+        if signature != last_tuning_json {
+            if let Err(exc) = world::write_atomic(&world::tuning_state_path(), &tuner.status_json()) {
                 eprintln!("{prog}: tuning state write failed: {exc}");
             }
-            last_tuning_json = tuning_json;
+            last_tuning_json = signature;
         }
         was_gated = inputs.gated;
 

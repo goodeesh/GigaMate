@@ -613,10 +613,8 @@ impl Tuner {
         }
     }
 
-    /// Exact key set of the Python state file (`write_state` snapshot). `ts`
-    /// comes from [`Io::now`] because this module has no wall clock.
-    pub fn status_json(&self) -> String {
-        let pairs: Vec<(String, Json)> = vec![
+    fn status_pairs(&self) -> Vec<(String, Json)> {
+        vec![
             ("supported".into(), opt_bool(self.status.supported)),
             ("mem_offset_api".into(), opt_bool(self.status.mem_offset_api)),
             ("device".into(), opt_str(&self.status.device)),
@@ -643,9 +641,21 @@ impl Tuner {
             ("applied_max".into(), Json::Num(self.applied_max)),
             ("applied_mem".into(), Json::Num(self.applied_mem)),
             ("idle_cleared".into(), Json::Bool(self.idle_cleared)),
-            ("ts".into(), Json::Float(self.ts)),
-        ];
+        ]
+    }
+
+    /// Exact key set of the Python state file (`write_state` snapshot), with
+    /// `ts` so consumers can tell when it was written.
+    pub fn status_json(&self) -> String {
+        let mut pairs = self.status_pairs();
+        pairs.push(("ts".into(), Json::Float(self.ts)));
         Json::Obj(pairs).render()
+    }
+
+    /// Change-detection signature: the same payload **without** `ts`, so a
+    /// steady tuner does not rewrite the state file every tick.
+    pub fn status_signature(&self) -> String {
+        Json::Obj(self.status_pairs()).render()
     }
 
     fn adopt(&mut self, desired: &Desired) {
@@ -955,6 +965,19 @@ mod tests {
         tuner.tick(&mut io, &desired(100), false, false);
         assert_eq!(count(&io, "apply"), 2);
         assert_eq!(tuner.status().applied, true);
+    }
+
+    #[test]
+    fn signature_ignores_the_timestamp() {
+        let mut io = FakeIo::new(1000.0);
+        let mut tuner = Tuner::new();
+        let d = desired(0);
+        tuner.tick(&mut io, &d, false, false);
+        let first = tuner.status_signature();
+        io.t = 1300.0;
+        tuner.tick(&mut io, &d, false, false);
+        assert_eq!(first, tuner.status_signature());
+        assert!(tuner.status_json().contains("\"ts\":"));
     }
 
     #[test]
