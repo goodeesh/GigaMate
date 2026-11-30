@@ -57,6 +57,18 @@ class GigaMateTrayApp(QObject):
         self._last_tooltip_text: Optional[str] = None
         self._quitting: bool = False
 
+        # Optional memory diagnostics: GIGAMATE_TRACEMALLOC=1 logs the top-10
+        # retained allocations every ~5 minutes so leaks can be attributed
+        # during a soak without a profiler attach.
+        self._tm_enabled = os.environ.get("GIGAMATE_TRACEMALLOC") == "1"
+        self._tm_snapshot = None
+        self._tm_ticks = 0
+        if self._tm_enabled:
+            import tracemalloc
+
+            tracemalloc.start(25)
+            self._tm_snapshot = tracemalloc.take_snapshot()
+
         self.tray_icon = QSystemTrayIcon(QIcon(APP_ICON_PATH), self)
         self.tray_icon.setToolTip("GigaMate")
         self.tray_icon.activated.connect(self._on_tray_activated)
@@ -109,6 +121,24 @@ class GigaMateTrayApp(QObject):
         snap = self.daemon.poll_tick()
         self._apply_snapshot(snap)
         self._sync_fallback_idle_timer()
+        self._maybe_log_tracemalloc()
+
+    def _maybe_log_tracemalloc(self) -> None:
+        if not self._tm_enabled or self._tm_snapshot is None:
+            return
+        import tracemalloc
+
+        self._tm_ticks += 1
+        if self._tm_ticks < 300:
+            return
+        self._tm_ticks = 0
+        snapshot = tracemalloc.take_snapshot()
+        diff = snapshot.compare_to(self._tm_snapshot, "lineno")
+        self._tm_snapshot = snapshot
+        logger.warning(
+            "tracemalloc top10: %s",
+            [(str(stat), stat.size_diff) for stat in diff[:10]],
+        )
 
     def _apply_snapshot(self, snap: DaemonSnapshot) -> None:
         if snap.icon_key != self._icon_key:

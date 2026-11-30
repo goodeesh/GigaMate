@@ -72,7 +72,7 @@ HELPER_INSTALLED = "/usr/lib/gigamate/gigamate-dgpu-nvml"
 # cadence modest to avoid churn (and avoid resetting the driver's autosuspend).
 TICK_SEC = 2.0
 TICK_IDLE_SEC = 5.0
-IDLE_POLL_SEC = 30.0
+IDLE_POLL_SEC = 60.0
 IDLE_CLEAR_SEC = 60.0
 RETRY_BACKOFF_SEC = 30.0
 IDLE_UTIL_REAPPLY = 5  # percent
