@@ -99,8 +99,13 @@ write_launcher "gigamate-center"     "gigamate.ui"        "run_gui"
 write_launcher "gigamate-dgpu-watch" "gigamate.dgpu_tune" "run_watcher"
 
 # 4. Privileged helpers in /usr/lib/gigamate/
+# Privileged helpers are Rust binaries (zero-dep workspace, offline build).
+RUST_TARGET="$(mktemp -d)"
+trap 'rm -rf "$RUST_TARGET"' EXIT
+( cd "$REPO_ROOT" && cargo build --release --offline \
+    --manifest-path rust/Cargo.toml --target-dir "$RUST_TARGET" >/dev/null )
 for helper in gigamate-dgpu-gate gigamate-dgpu-nvml gigamate-repair; do
-    install -Dm0755 "$REPO_ROOT/data/$helper" "$APP/usr/lib/gigamate/$helper"
+    install -Dm0755 "$RUST_TARGET/release/$helper" "$APP/usr/lib/gigamate/$helper"
 done
 
 # 5. Systemd user units (rewrite ExecStart to /usr/bin/*)

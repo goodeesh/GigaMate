@@ -5,3 +5,7 @@ edition = "2021"
 
 [dependencies]
 gigamate-common = { path = "../common" }
+
+[[bin]]
+name = "gigamate-dgpu-nvml"
+path = "src/main.rs"

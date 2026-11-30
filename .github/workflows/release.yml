@@ -148,6 +148,7 @@ jobs:
             -e "ARCH_PKGVER=${ARCH_PKGVER}" \
             archlinux:base-devel \
             bash -euo pipefail -c '
+              pacman -Syu --noconfirm --needed rust
               useradd -m -s /bin/bash builder
               SRC_SUBDIR="GigaMate-${VERSION}"
               TARBALL_NAME="${SRC_SUBDIR}.tar.gz"
