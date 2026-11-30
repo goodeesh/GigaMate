@@ -168,6 +168,20 @@ pub fn on_user_brightness(state: &mut BacklightState, pct: i64) -> Option<Backli
     None
 }
 
+/// `daemon._reconcile`: restore an idle-dimmed panel when AC comes back and the
+/// user asked to keep the backlight on AC.
+pub fn ac_return_needs_restore(
+    state: &BacklightState,
+    cfg: &JsonValue,
+    previous: Option<bool>,
+    current: Option<bool>,
+) -> bool {
+    previous == Some(false)
+        && current == Some(true)
+        && state.dimmed
+        && cfg.get_bool("idle_keep_on_ac").unwrap_or(false)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -241,5 +255,19 @@ mod tests {
         assert_eq!(on_user_brightness(&mut st, 50), None);
         assert!(!st.dimmed);
         assert_eq!(on_user_brightness(&mut st, 0), Some(BacklightAction::Off));
+    }
+
+    #[test]
+    fn ac_return_only_restores_keep_on_ac_edges() {
+        let keep = cfg(vec![("idle_keep_on_ac", JsonValue::Bool(true))]);
+        let no_keep = cfg(vec![]);
+        let dimmed = BacklightState { dimmed: true };
+        let lit = BacklightState::default();
+        assert!(ac_return_needs_restore(&dimmed, &keep, Some(false), Some(true)));
+        assert!(!ac_return_needs_restore(&dimmed, &no_keep, Some(false), Some(true)));
+        assert!(!ac_return_needs_restore(&lit, &keep, Some(false), Some(true)));
+        assert!(!ac_return_needs_restore(&dimmed, &keep, Some(true), Some(true)));
+        assert!(!ac_return_needs_restore(&dimmed, &keep, Some(false), Some(false)));
+        assert!(!ac_return_needs_restore(&dimmed, &keep, None, Some(true)));
     }
 }

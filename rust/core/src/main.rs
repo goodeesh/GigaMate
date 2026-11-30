@@ -503,15 +503,7 @@ impl Runtime {
             self.profiles.iter().map(|p| p.id).collect()
         };
         let disabled = disabled_profiles(&self.cfg);
-        let mut enabled: Vec<i64> = discovered
-            .iter()
-            .copied()
-            .filter(|id| !disabled.contains(id))
-            .collect();
-        // At least one profile stays active (config.enabled_acpi_profiles).
-        if enabled.is_empty() {
-            enabled = discovered;
-        }
+        let enabled = profiles::enabled_ids(&discovered, &disabled);
         if enabled.is_empty() {
             return;
         }
@@ -531,10 +523,9 @@ impl Runtime {
                 filtered
             }
         };
-        let current = self.acpi.get_profile().unwrap_or(candidates[0]);
-        let next = match candidates.iter().position(|p| *p == current) {
-            Some(idx) => candidates[(idx + 1) % candidates.len()],
-            None => candidates[0],
+        let current = self.acpi.get_profile();
+        let Some(next) = profiles::next_profile(&candidates, current) else {
+            return;
         };
         let sync_sys = cfg_bool(&self.cfg, "sync_system_power", false)
             || cfg_str(&self.cfg, "ac_profile_mode", "off") == "switch";
@@ -587,11 +578,12 @@ impl Runtime {
         }
 
         // AC return restores an idle-dimmed panel immediately (`_reconcile`).
-        if ac_online == Some(true)
-            && self.last_ac_online == Some(false)
-            && self.backlight.dimmed
-            && cfg_bool(&self.cfg, "idle_keep_on_ac", false)
-        {
+        if backlight::ac_return_needs_restore(
+            &self.backlight,
+            &self.cfg,
+            self.last_ac_online,
+            ac_online,
+        ) {
             let action = backlight::on_active(&mut self.backlight, &self.cfg);
             self.apply_backlight(action);
         }

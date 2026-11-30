@@ -124,6 +124,33 @@ pub fn description_for(profiles: &[ProfileInfo], id: i64) -> String {
         .unwrap_or_default()
 }
 
+/// `config.enabled_acpi_profiles`: drop disabled ids but never return empty
+/// while the BIOS exposes any profile.
+pub fn enabled_ids(discovered: &[i64], disabled: &[i64]) -> Vec<i64> {
+    let filtered: Vec<i64> = discovered
+        .iter()
+        .copied()
+        .filter(|id| !disabled.contains(id))
+        .collect();
+    if filtered.is_empty() {
+        discovered.to_vec()
+    } else {
+        filtered
+    }
+}
+
+/// `daemon.cycle_profile_hotkey`: next id in the candidate list, wrapping to
+/// the first. An unknown current profile restarts at the first candidate.
+pub fn next_profile(candidates: &[i64], current: Option<i64>) -> Option<i64> {
+    if candidates.is_empty() {
+        return None;
+    }
+    match current.and_then(|c| candidates.iter().position(|p| *p == c)) {
+        Some(idx) => Some(candidates[(idx + 1) % candidates.len()]),
+        None => Some(candidates[0]),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -171,6 +198,23 @@ mod tests {
         let list = discover_from_aml(&aml);
         assert_eq!(list.len(), 2);
         assert_eq!(name_for(&list, 5), "Profile 5");
+    }
+
+    #[test]
+    fn enabled_ids_keep_at_least_one() {
+        assert_eq!(enabled_ids(&[0, 1, 2, 3], &[3]), vec![0, 1, 2]);
+        assert_eq!(enabled_ids(&[0, 1], &[0, 1]), vec![0, 1]);
+        assert_eq!(enabled_ids(&[0, 1], &[5]), vec![0, 1]);
+        assert!(enabled_ids(&[], &[0]).is_empty());
+    }
+
+    #[test]
+    fn cycle_wraps_and_restarts_on_unknown_current() {
+        assert_eq!(next_profile(&[0, 1, 2], Some(1)), Some(2));
+        assert_eq!(next_profile(&[0, 1, 2], Some(2)), Some(0));
+        assert_eq!(next_profile(&[0, 1, 2], Some(9)), Some(0));
+        assert_eq!(next_profile(&[0, 1, 2], None), Some(0));
+        assert_eq!(next_profile(&[], Some(1)), None);
     }
 
     #[test]
