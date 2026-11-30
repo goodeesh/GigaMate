@@ -53,24 +53,27 @@ pub fn lock_path() -> PathBuf {
 }
 
 /// Single-instance guard: same file the Python tray uses (we replace it).
-pub fn instance_lock_acquired() -> bool {
+/// The returned `File` **must be kept alive for the process lifetime**; dropping
+/// it releases the flock and lets a second core start.
+pub fn acquire_instance_lock() -> Option<std::fs::File> {
     extern "C" {
         fn flock(fd: i32, op: i32) -> i32;
     }
     use std::os::unix::io::AsRawFd;
     let path = lock_path();
-    let Ok(_parent) = std::fs::create_dir_all(path.parent().unwrap_or(std::path::Path::new("/tmp"))) else {
-        return false;
-    };
-    let Ok(file) = std::fs::OpenOptions::new()
+    let _ = std::fs::create_dir_all(path.parent().unwrap_or(std::path::Path::new("/tmp")));
+    let file = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
         .write(true)
-        .open(&path) else {
-        return false;
-    };
+        .open(&path)
+        .ok()?;
     // LOCK_EX | LOCK_NB
-    unsafe { flock(file.as_raw_fd(), 2 | 4) == 0 }
+    if unsafe { flock(file.as_raw_fd(), 2 | 4) == 0 } {
+        Some(file)
+    } else {
+        None
+    }
 }
 
 pub struct IpcServer {

@@ -1011,13 +1011,14 @@ fn main() {
         signal(15, on_signal as *const () as usize);
         signal(2, on_signal as *const () as usize);
     }
-    if !ipc::instance_lock_acquired() {
+    // The lock file handle is owned by main for the whole process lifetime.
+    let Some(_instance_lock) = ipc::acquire_instance_lock() else {
         // Another tray/core instance owns the session: raise Center instead.
         if !ipc::activate_center() {
             spawn_center();
         }
         return;
-    }
+    };
 
     let (ipc_tx, ipc_rx): (Sender<ipc::IpcCommand>, Receiver<ipc::IpcCommand>) = channel();
     let (idle_tx, idle_rx): (Sender<idle::IdleEvent>, Receiver<idle::IdleEvent>) = channel();
