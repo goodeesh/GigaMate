@@ -485,16 +485,23 @@ impl Tuner {
 
         // Probe only if awake; otherwise reuse the cached result so a sleeping
         // dGPU is never resumed just to render status.
+        // Probe only when the cache is cold or the caller forces it (wake /
+        // apply). The Python module caches the probe forever: NVML exposes no
+        // telemetry worth polling here, and each probe is a pkexec round-trip.
         let probed = if !asleep {
-            match io.probe() {
-                Ok(result) => {
-                    self.probe_cache = Some(result.clone());
-                    Some(result)
+            if self.probe_cache.is_none() || force_apply {
+                match io.probe() {
+                    Ok(result) => {
+                        self.probe_cache = Some(result.clone());
+                        Some(result)
+                    }
+                    Err(err) => {
+                        io.log(&format!("dGPU probe failed: {err}"));
+                        self.probe_cache.clone()
+                    }
                 }
-                Err(err) => {
-                    io.log(&format!("dGPU probe failed: {err}"));
-                    self.probe_cache.clone()
-                }
+            } else {
+                self.probe_cache.clone()
             }
         } else {
             self.probe_cache.clone()
@@ -948,6 +955,23 @@ mod tests {
         tuner.tick(&mut io, &desired(100), false, false);
         assert_eq!(count(&io, "apply"), 2);
         assert_eq!(tuner.status().applied, true);
+    }
+
+    #[test]
+    fn probe_is_cached_until_forced() {
+        let mut io = FakeIo::new(1000.0);
+        let mut tuner = Tuner::new();
+        let d = desired(0); // apply disabled: pure cache test
+
+        tuner.tick(&mut io, &d, false, false);
+        assert_eq!(count(&io, "probe"), 1);
+        io.t = 1061.0;
+        tuner.tick(&mut io, &d, false, false);
+        io.t = 1122.0;
+        tuner.tick(&mut io, &d, false, false);
+        assert_eq!(count(&io, "probe"), 1, "warm cache must not spawn the helper");
+        tuner.tick(&mut io, &d, false, true);
+        assert_eq!(count(&io, "probe"), 2, "force_apply must refresh it");
     }
 
     #[test]
