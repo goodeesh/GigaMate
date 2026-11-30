@@ -20,7 +20,7 @@ mod world;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -52,11 +52,77 @@ fn monotonic() -> f64 {
 }
 
 static STOP: AtomicBool = AtomicBool::new(false);
+/// Write side of the wake pipe; `-1` until main creates it. The signal handler
+/// writes one byte so a `poll(2)` wait returns immediately on SIGTERM/SIGINT.
+static WAKE_FD: AtomicI32 = AtomicI32::new(-1);
+
+#[repr(C)]
+struct PollFd {
+    fd: i32,
+    events: i16,
+    revents: i16,
+}
+
+const POLLIN: i16 = 0x001;
+
 extern "C" {
     fn signal(sig: i32, handler: usize);
+    fn poll(fds: *mut PollFd, nfds: u64, timeout: i32) -> i32;
+    fn read(fd: i32, buf: *mut std::ffi::c_void, count: usize) -> isize;
+    fn write(fd: i32, buf: *const std::ffi::c_void, count: usize) -> isize;
+    fn pipe(fds: *mut i32) -> i32;
+    fn close(fd: i32) -> i32;
 }
+
+fn create_pipe() -> Option<(i32, i32)> {
+    let mut fds = [0i32; 2];
+    if unsafe { pipe(fds.as_mut_ptr()) } == 0 {
+        Some((fds[0], fds[1]))
+    } else {
+        None
+    }
+}
+
+fn notify(fd: i32) {
+    if fd < 0 {
+        return;
+    }
+    let byte = [1u8];
+    unsafe {
+        write(fd, byte.as_ptr() as *const _, 1);
+    }
+}
+
 extern "C" fn on_signal(_sig: i32) {
     STOP.store(true, Ordering::SeqCst);
+    notify(WAKE_FD.load(Ordering::Relaxed));
+}
+
+/// Unified event stream: listener channels are bridged into this one so the
+/// main loop can block on a single queue instead of polling every 100 ms.
+enum Event {
+    Ipc(ipc::IpcCommand),
+    Idle(idle::IdleEvent),
+    Hotkey(String),
+    Sleep(sleep::SleepEvent),
+}
+
+fn bridge<T: Send + 'static>(
+    rx: Receiver<T>,
+    tx: Sender<Event>,
+    wake_fd: i32,
+    wrap: fn(T) -> Event,
+) {
+    let _ = std::thread::Builder::new()
+        .name("gigamate-events".into())
+        .spawn(move || {
+            while let Ok(value) = rx.recv() {
+                if tx.send(wrap(value)).is_err() {
+                    break;
+                }
+                notify(wake_fd);
+            }
+        });
 }
 
 // ──────────────────────────────────────────── config helpers ──
@@ -183,12 +249,12 @@ impl Runtime {
     }
 
     fn bootstrap(&mut self) {
-        self.reconcile_charge_limit();
         self.apply_hardware(false);
         let sync = cfg_bool(&self.cfg, "sync_system_power", false);
-        // `_apply_on_startup` seeds from the live EC value: the firmware may
-        // have reset it while the daemon was down.
-        self.apply_profile_if_needed(sync, true);
+        // `daemon._current_acpi_profile` is seeded from config, and
+        // `_apply_on_startup` passes it to `apply_hardware_settings`: the
+        // persisted profile is re-applied even if the EC came up elsewhere.
+        self.apply_profile_if_needed(sync);
     }
 
     fn reload_config(&mut self) {
@@ -325,7 +391,9 @@ impl Runtime {
     /// with independent error domains (each block is best-effort).
     fn apply_hardware(&mut self, force_keyboard: bool) {
         self.reload_config();
-        self.reconcile_charge_limit();
+        // Startup/resume always re-assert the cap: the EC may have forgotten it
+        // across a power loss or suspend, and the in-process cache would skip it.
+        self.reconcile_charge_limit(true);
 
         if cfg_bool(&self.cfg, "startup_apply", false) || force_keyboard {
             let Some(keyboard) = hid::find_keyboard() else { return };
@@ -342,15 +410,8 @@ impl Runtime {
 
     /// Apply the persisted profile once (startup / resume parity). Skips the
     /// write when the EC already reports the target, like `hardware.py`.
-    /// `prefer_live` mirrors `_apply_on_startup` (seed from the EC); resume
-    /// passes the config value, like `sleep_handler._apply_resume`.
-    fn apply_profile_if_needed(&mut self, sync_system: bool, prefer_live: bool) {
-        let target = if prefer_live {
-            self.acpi.get_profile().or_else(|| self.cfg.get_i64("acpi_profile"))
-        } else {
-            self.cfg.get_i64("acpi_profile")
-        };
-        let Some(target) = target else {
+    fn apply_profile_if_needed(&mut self, sync_system: bool) {
+        let Some(target) = self.cfg.get_i64("acpi_profile") else {
             return;
         };
         if !(0..=3).contains(&target) {
@@ -370,7 +431,9 @@ impl Runtime {
     }
 
     /// Keep the EC's charge ceiling aligned with config (`hardware.py` §2).
-    fn reconcile_charge_limit(&mut self) {
+    /// `force` re-asserts the cap even when the cached target matches (startup
+    /// and resume), because the EC may have reset it while we were away.
+    fn reconcile_charge_limit(&mut self, force: bool) {
         if !battery::charge_limit_supported() {
             return;
         }
@@ -388,7 +451,7 @@ impl Runtime {
             self.last_charge_target = None;
             return;
         };
-        if self.last_charge_target == Some(target) {
+        if !force && self.last_charge_target == Some(target) {
             return;
         }
         if battery::apply_charge_limit(target) {
@@ -536,7 +599,7 @@ impl Runtime {
         }
 
         // Charge ceiling follows config even when Center/CLI wrote it.
-        self.reconcile_charge_limit();
+        self.reconcile_charge_limit(false);
 
         // Calibration once a minute.
         if now - self.last_battery_eval >= 60.0 {
@@ -552,7 +615,7 @@ impl Runtime {
                     eprintln!("gigamate-core: calibration event {event:?}");
                 }
                 // Top-up start writes 100 %, finish/timeout restores the cap.
-                self.reconcile_charge_limit();
+                self.reconcile_charge_limit(false);
             }
         }
 
@@ -933,8 +996,8 @@ impl usbc::UsbcIo for CoreUsbcIo {
 
 fn main() {
     unsafe {
-        signal(15, on_signal as usize);
-        signal(2, on_signal as usize);
+        signal(15, on_signal as *const () as usize);
+        signal(2, on_signal as *const () as usize);
     }
     if !ipc::instance_lock_acquired() {
         // Another tray/core instance owns the session: raise Center instead.
@@ -948,6 +1011,19 @@ fn main() {
     let (idle_tx, idle_rx): (Sender<idle::IdleEvent>, Receiver<idle::IdleEvent>) = channel();
     let (hotkey_tx, hotkey_rx): (Sender<String>, Receiver<String>) = channel();
     let (sleep_tx, sleep_rx): (Sender<sleep::SleepEvent>, Receiver<sleep::SleepEvent>) = channel();
+    let (event_tx, event_rx): (Sender<Event>, Receiver<Event>) = channel();
+
+    // One wake pipe: listeners bridge into `event_rx` and poke the pipe, so the
+    // main loop sleeps in poll(2) with zero idle wakeups and still reacts to
+    // hotkeys/logind immediately. The signal handler pokes the same pipe.
+    let wake = create_pipe();
+    let wake_read = wake.map(|(read, _)| read).unwrap_or(-1);
+    let wake_write = wake.map(|(_, write)| write).unwrap_or(-1);
+    WAKE_FD.store(wake_write, Ordering::SeqCst);
+    bridge(ipc_rx, event_tx.clone(), wake_write, Event::Ipc);
+    bridge(idle_rx, event_tx.clone(), wake_write, Event::Idle);
+    bridge(hotkey_rx, event_tx.clone(), wake_write, Event::Hotkey);
+    bridge(sleep_rx, event_tx, wake_write, Event::Sleep);
 
     let mut rt = Runtime::new();
     let activate: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {
@@ -965,79 +1041,7 @@ fn main() {
     eprintln!("gigamate-core: started (version {VERSION})");
 
     while !STOP.load(Ordering::SeqCst) {
-        // IPC commands
-        while let Ok(cmd) = ipc_rx.try_recv() {
-            match cmd {
-                ipc::IpcCommand::Activate => rt.open_center(),
-                ipc::IpcCommand::Quit => STOP.store(true, Ordering::SeqCst),
-                ipc::IpcCommand::Snapshot => {}
-            }
-        }
-        // Idle events
-        while let Ok(event) = idle_rx.try_recv() {
-            match event {
-                idle::IdleEvent::Idle => {
-                    let ac = battery::read_info().ac_online;
-                    let action = backlight::on_idle(&mut rt.backlight, &rt.cfg, Some(ac));
-                    rt.apply_backlight(action);
-                }
-                idle::IdleEvent::Active => {
-                    let action = backlight::on_active(&mut rt.backlight, &rt.cfg);
-                    rt.apply_backlight(action);
-                }
-            }
-        }
-        // Hotkeys
-        while let Ok(action) = hotkey_rx.try_recv() {
-            match action.as_str() {
-                hotkeys::ACTION_MODE_SWITCH => rt.cycle_profile(),
-                hotkeys::ACTION_OPEN_CENTER => rt.open_center(),
-                hotkeys::ACTION_BACKLIGHT_CYCLE => rt.cycle_backlight(),
-                _ => {}
-            }
-        }
-        // Sleep
-        while let Ok(event) = sleep_rx.try_recv() {
-            match event {
-                sleep::SleepEvent::Prepare => {
-                    rt.suspended = true;
-                    if let Some(monitor) = idle_monitor.as_mut() {
-                        monitor.stop();
-                    }
-                    idle_monitor = None;
-                    rt.idle_sig = None;
-                    rt.reload_config();
-                    // `sleep_handler._do_suspend`: managed backlight goes dark.
-                    if cfg_bool(&rt.cfg, "startup_apply", false) {
-                        rt.apply_backlight(Some(backlight::BacklightAction::Off));
-                    }
-                    let source = detect_power_source();
-                    let mut io = CoreUsbcIo { source };
-                    rt.usbc.shutdown(&mut io, &rt.cfg);
-                }
-                sleep::SleepEvent::Resume => {
-                    rt.suspended = false;
-                    // Firmware re-runs its power handshake across suspend:
-                    // re-read the AML blob and re-apply opted-in settings.
-                    rt.profiles = profiles::discover();
-                    rt.reload_config();
-                    rt.apply_hardware(true);
-                    rt.apply_profile_if_needed(
-                        cfg_bool(&rt.cfg, "sync_system_power", false),
-                        false,
-                    );
-                    if rt.backlight.dimmed {
-                        let action = backlight::on_active(&mut rt.backlight, &rt.cfg);
-                        rt.apply_backlight(action);
-                    }
-                    rt.idle_sig = None;
-                    rt.hotkey_specs = None;
-                    rt.last_idle_attempt = f64::NEG_INFINITY;
-                    rt.last_hotkey_attempt = f64::NEG_INFINITY;
-                    rt.poll();
-                }
-            }
-        }
+        drain_events(&mut rt, &event_rx, &mut idle_monitor);
 
         rt.poll();
         sync_listeners(&mut rt, &mut idle_monitor, &mut hotkeys, &idle_tx, &hotkey_tx);
@@ -1065,8 +1069,35 @@ fn main() {
             POLL_AC_SEC
         };
         let deadline = monotonic() + interval;
-        while !STOP.load(Ordering::SeqCst) && monotonic() < deadline {
-            std::thread::sleep(Duration::from_millis(200));
+        if wake_read < 0 {
+            // No pipe: degrade to a plain sleep (events are handled next tick).
+            while !STOP.load(Ordering::SeqCst) && monotonic() < deadline {
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            continue;
+        }
+        while !STOP.load(Ordering::SeqCst) {
+            let remaining = deadline - monotonic();
+            if remaining <= 0.0 {
+                break;
+            }
+            let mut pfd = PollFd {
+                fd: wake_read,
+                events: POLLIN,
+                revents: 0,
+            };
+            let timeout_ms = (remaining * 1000.0).ceil().min(i32::MAX as f64) as i32;
+            let ready = unsafe { poll(&mut pfd, 1, timeout_ms) };
+            if ready > 0 {
+                // Drain the wake bytes, then handle events at the loop top.
+                let mut buf = [0u8; 64];
+                unsafe { read(wake_read, buf.as_mut_ptr() as *mut _, buf.len()) };
+                break;
+            }
+            if ready == 0 {
+                break;
+            }
+            // EINTR: recompute the remaining time and retry.
         }
     }
 
@@ -1092,6 +1123,79 @@ fn main() {
         listener.stop();
     }
     eprintln!("gigamate-core: stopping");
+}
+
+/// Drain queued events. Returns true when at least one event was handled, so
+/// the caller can poll immediately instead of waiting out the poll interval.
+fn drain_events(
+    rt: &mut Runtime,
+    event_rx: &Receiver<Event>,
+    idle_monitor: &mut Option<idle::IdleMonitor>,
+) -> bool {
+    let mut handled = false;
+    while let Ok(event) = event_rx.try_recv() {
+        handled = true;
+        match event {
+            Event::Ipc(cmd) => match cmd {
+                ipc::IpcCommand::Activate => rt.open_center(),
+                ipc::IpcCommand::Quit => STOP.store(true, Ordering::SeqCst),
+                ipc::IpcCommand::Snapshot => {}
+            },
+            Event::Idle(event) => match event {
+                idle::IdleEvent::Idle => {
+                    let ac = battery::read_info().ac_online;
+                    let action = backlight::on_idle(&mut rt.backlight, &rt.cfg, Some(ac));
+                    rt.apply_backlight(action);
+                }
+                idle::IdleEvent::Active => {
+                    let action = backlight::on_active(&mut rt.backlight, &rt.cfg);
+                    rt.apply_backlight(action);
+                }
+            },
+            Event::Hotkey(action) => match action.as_str() {
+                hotkeys::ACTION_MODE_SWITCH => rt.cycle_profile(),
+                hotkeys::ACTION_OPEN_CENTER => rt.open_center(),
+                hotkeys::ACTION_BACKLIGHT_CYCLE => rt.cycle_backlight(),
+                _ => {}
+            },
+            Event::Sleep(event) => match event {
+                sleep::SleepEvent::Prepare => {
+                    rt.suspended = true;
+                    if let Some(monitor) = idle_monitor.as_mut() {
+                        monitor.stop();
+                    }
+                    *idle_monitor = None;
+                    rt.idle_sig = None;
+                    rt.reload_config();
+                    // `sleep_handler._do_suspend`: managed backlight goes dark.
+                    if cfg_bool(&rt.cfg, "startup_apply", false) {
+                        rt.apply_backlight(Some(backlight::BacklightAction::Off));
+                    }
+                    let source = detect_power_source();
+                    let mut io = CoreUsbcIo { source };
+                    rt.usbc.shutdown(&mut io, &rt.cfg);
+                }
+                sleep::SleepEvent::Resume => {
+                    rt.suspended = false;
+                    // Firmware re-runs its power handshake across suspend:
+                    // re-read the AML blob and re-apply opted-in settings.
+                    rt.profiles = profiles::discover();
+                    rt.reload_config();
+                    rt.apply_hardware(true);
+                    rt.apply_profile_if_needed(cfg_bool(&rt.cfg, "sync_system_power", false));
+                    if rt.backlight.dimmed {
+                        let action = backlight::on_active(&mut rt.backlight, &rt.cfg);
+                        rt.apply_backlight(action);
+                    }
+                    rt.idle_sig = None;
+                    rt.hotkey_specs = None;
+                    rt.last_idle_attempt = f64::NEG_INFINITY;
+                    rt.last_hotkey_attempt = f64::NEG_INFINITY;
+                }
+            },
+        }
+    }
+    handled
 }
 
 /// (Re)start the idle and hotkey listeners when their config changes, and
