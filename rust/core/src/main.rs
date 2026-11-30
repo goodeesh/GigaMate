@@ -377,9 +377,9 @@ impl Runtime {
         let topup = cfg_bool(&self.cfg, "charge_topup_active", false);
         let target = if topup {
             Some(100)
-        } else if cfg_bool(&self.cfg, "charge_limit_enabled", false)
-            || cfg_bool(&self.cfg, "charge_calibration_auto", false)
-        {
+        } else if cfg_bool(&self.cfg, "charge_limit_enabled", false) {
+            // Python applies the stored cap only while the limit is enabled;
+            // auto-calibration alone never raises the ceiling.
             Some(cfg_i64(&self.cfg, "charge_limit", 80).clamp(40, 100))
         } else {
             None
