@@ -9,6 +9,7 @@ mod hotkeys;
 mod idle;
 mod ipc;
 mod json;
+mod nvrm;
 mod osd;
 mod ppd;
 mod profiles;
@@ -937,9 +938,34 @@ fn detect_power_source() -> PowerSourceInfo {
         detail: {
             let mut detail = detail;
             detail.extend(gpu_caps_lines());
+            detail.extend(acpi_control_lines());
             detail
         },
     }
+}
+
+/// `acpi.ModuleBackend.has_*_control`: sysfs presence determines which trim
+/// setters the budget may use. With cTGP available the budget must not touch
+/// the fan profile (Python only falls back to QUIET when it is absent).
+fn acpi_control_lines() -> Vec<String> {
+    let base = Path::new(acpi::GIGAMATE_ACPI_SYSFS);
+    if !base.is_dir() {
+        return Vec::new();
+    }
+    let mut lines = Vec::new();
+    if ["cpu_stapm_w", "cpu_slow_ppt_w", "cpu_fast_ppt_w"]
+        .iter()
+        .all(|name| base.join(name).exists())
+    {
+        lines.push("has_cpu_ppt_ctrl=1".to_string());
+    }
+    if base.join("gpu_ctgp_offset_w").exists() {
+        lines.push("has_ctgp_ctrl=1".to_string());
+    }
+    if base.join("gpu_dynamic_boost").exists() {
+        lines.push("has_dyn_boost_ctrl=1".to_string());
+    }
+    lines
 }
 
 /// `power_limits.read_cached_gpu_caps_only`: the NVML helper's cached TGP and
@@ -987,6 +1013,36 @@ impl usbc::UsbcIo for CoreUsbcIo {
     }
     fn set_acpi_profile(&mut self, id: i64) -> bool {
         acpi::Acpi::new().set_profile(id)
+    }
+    fn set_cpu_ppt(&mut self, watts: i64) -> bool {
+        let base = Path::new(acpi::GIGAMATE_ACPI_SYSFS);
+        let watts = watts.clamp(10, 120).to_string();
+        ["cpu_stapm_w", "cpu_slow_ppt_w", "cpu_fast_ppt_w"]
+            .iter()
+            .all(|name| world::write_value(&base.join(name), &watts).is_ok())
+    }
+    fn set_ctgp_offset(&mut self, offset_w: i64) -> bool {
+        let path = Path::new(acpi::GIGAMATE_ACPI_SYSFS).join("gpu_ctgp_offset_w");
+        world::write_value(&path, &offset_w.clamp(0, 10).to_string()).is_ok()
+    }
+    fn set_dynamic_boost(&mut self, enabled: bool) -> bool {
+        let path = Path::new(acpi::GIGAMATE_ACPI_SYSFS).join("gpu_dynamic_boost");
+        world::write_value(&path, if enabled { "1" } else { "0" }).is_ok()
+    }
+    fn npcf_ctgp_offset(&mut self) -> Option<i64> {
+        let value = read_int(&Path::new(acpi::GIGAMATE_ACPI_SYSFS).join("npcf_acbt"))?;
+        Some(value / 8)
+    }
+    fn npcf_dynamic_boost(&mut self) -> Option<bool> {
+        let value = read_int(&Path::new(acpi::GIGAMATE_ACPI_SYSFS).join("npcf_dbac"))?;
+        if value == 0 || value == 1 {
+            Some(value == 0)
+        } else {
+            None
+        }
+    }
+    fn set_aux(&mut self, state: i64) -> Result<(), String> {
+        nvrm::set_aux_power_state(state)
     }
     fn cfg(&mut self) -> JsonValue {
         load_config()

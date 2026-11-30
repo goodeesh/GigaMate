@@ -59,6 +59,26 @@ pub trait UsbcIo {
     fn cfg(&mut self) -> JsonValue;
     fn now(&mut self) -> f64;
     fn log(&mut self, msg: &str);
+    // TTGP/PPT trims (Python's `acpi` setters). Defaults are no-ops so the
+    // pure state machine stays testable without hardware.
+    fn set_cpu_ppt(&mut self, _watts: i64) -> bool {
+        true
+    }
+    fn set_ctgp_offset(&mut self, _offset_w: i64) -> bool {
+        true
+    }
+    fn set_dynamic_boost(&mut self, _enabled: bool) -> bool {
+        true
+    }
+    fn npcf_ctgp_offset(&mut self) -> Option<i64> {
+        None
+    }
+    fn npcf_dynamic_boost(&mut self) -> Option<bool> {
+        None
+    }
+    fn set_aux(&mut self, _state: i64) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -521,8 +541,10 @@ impl Usbc {
         if !self.applied {
             return;
         }
+        let (kind, _, _) = io.power_source();
+        let enabled = cfg.truthy_key("usbc_power_budget_enabled");
         let live = io.acpi_profile();
-        self.restore_stock(io, cfg, live);
+        self.restore_stock(io, cfg, live, &kind, enabled);
         self.reset_applied_tracking();
     }
 
@@ -543,7 +565,14 @@ impl Usbc {
         self.reassert_done = false;
     }
 
-    fn restore_stock(&mut self, io: &mut dyn UsbcIo, cfg: &JsonValue, live_profile: Option<i64>) {
+    fn restore_stock(
+        &mut self,
+        io: &mut dyn UsbcIo,
+        cfg: &JsonValue,
+        live_profile: Option<i64>,
+        kind: &str,
+        enabled: bool,
+    ) {
         // Config mirrors the daemon's applied-profile shadow (automation and
         // user switches update it), so it wins over the profile captured at
         // engage time. Python passed the same shadow into `_restore_stock`.
@@ -555,8 +584,17 @@ impl Usbc {
             restore = live_profile;
         }
         let id = restore.filter(|p| valid_profile(*p)).unwrap_or(1);
+        // Writing the profile reloads stock EC PPT/NPCF limits (WMBD 0xED),
+        // which also clears the trims the budget applied.
         if !io.set_acpi_profile(id) {
             io.log("usbc: failed restoring stock ACPI profile");
+        }
+        if io.gpu_state().1 == "active" {
+            if kind == "barrel_ac" && self.applied_aux_state != Some(AUX_P0) {
+                let _ = io.set_aux(AUX_P0);
+            } else if !enabled && kind == "usbc_pd" {
+                let _ = io.set_aux(AUX_P1);
+            }
         }
     }
 
@@ -723,7 +761,7 @@ impl Usbc {
                 // Never act while the rail is gated; keep the applied budget
                 // tracked so the stock profile is restored once it wakes.
                 if !gated {
-                    self.restore_stock(io, &cfg, acpi);
+                    self.restore_stock(io, &cfg, acpi, &kind, enabled);
                     self.reset_applied_tracking();
                 }
             }
@@ -766,8 +804,13 @@ impl Usbc {
                     .copied()
                     .unwrap_or((target_gpu_w, target_cpu_w, AUX_P0));
 
-                // Drift: an out-of-band writer changed the profile we applied.
-                let acpi_drift = acpi.map(|p| p != PROFILE_QUIET).unwrap_or(false);
+                // Drift: an out-of-band profile switch reloads stock NPCF
+                // limits, as does anything re-enabling Dynamic Boost.
+                let expected_ctgp = (eff_gpu_w - env.gpu_min_w).max(0);
+                let dyn_drift = env.has_dyn_boost_ctrl && io.npcf_dynamic_boost() == Some(true);
+                let ctgp_drift =
+                    env.has_ctgp_ctrl && io.npcf_ctgp_offset() != Some(expected_ctgp);
+                let profile_drift = !env.has_ctgp_ctrl && acpi != Some(PROFILE_QUIET);
                 let reassert_due =
                     !self.reassert_done && attached_for >= ATTACH_REASSERT_SEC;
                 let applied_tuple =
@@ -775,7 +818,9 @@ impl Usbc {
                 let need_apply = !self.applied
                     || applied_tuple
                         != (Some(eff_gpu_w), Some(eff_cpu_w), Some(eff_aux))
-                    || acpi_drift
+                    || dyn_drift
+                    || ctgp_drift
+                    || profile_drift
                     || reassert_due;
 
                 if need_apply {
@@ -785,28 +830,56 @@ impl Usbc {
                             .or(acpi)
                             .or(Some(1));
                     }
-                    // Constrain the EC before unlocking AUX P0.  QUIET reloads
-                    // the stock PPT/NPCF limits; this port has no separate
-                    // cTGP/PPT/AUX setters, so the profile is the action.
-                    let ok = io.set_acpi_profile(PROFILE_QUIET);
-                    if ok {
-                        self.applied = true;
-                        self.applied_gpu_w = Some(eff_gpu_w);
-                        self.applied_cpu_w = Some(eff_cpu_w);
-                        self.applied_aux_state = Some(eff_aux);
-                        self.last_applied_profile = self.stock_profile;
-                        self.last_error.clear();
-                        if attached_for >= ATTACH_REASSERT_SEC {
-                            self.reassert_done = true;
+                    // Constrain EC/CPU/Dynamic-Boost before unlocking AUX P0.
+                    // With cTGP available the fan profile stays the user's;
+                    // only hardware without cTGP falls back to QUIET.
+                    let mut ok = true;
+                    if !env.has_ctgp_ctrl {
+                        if acpi != Some(PROFILE_QUIET) && !io.set_acpi_profile(PROFILE_QUIET) {
+                            ok = false;
                         }
-                        io.log(&format!(
-                            "usbc: engaged gpu {}W cpu {}W aux {}",
-                            eff_gpu_w, eff_cpu_w, eff_aux
-                        ));
+                    } else {
+                        if env.has_dyn_boost_ctrl && !io.set_dynamic_boost(false) {
+                            ok = false;
+                        }
+                        if !io.set_ctgp_offset(expected_ctgp) {
+                            ok = false;
+                        }
+                        if env.has_cpu_ppt_ctrl && !io.set_cpu_ppt(eff_cpu_w) {
+                            ok = false;
+                        }
+                    }
+                    if ok {
+                        match io.set_aux(eff_aux) {
+                            Ok(()) => {
+                                self.applied = true;
+                                self.applied_gpu_w = Some(eff_gpu_w);
+                                self.applied_cpu_w = Some(eff_cpu_w);
+                                self.applied_aux_state = Some(eff_aux);
+                                self.last_applied_profile = self.stock_profile;
+                                self.last_error.clear();
+                                if attached_for >= ATTACH_REASSERT_SEC {
+                                    self.reassert_done = true;
+                                }
+                                io.log(&format!(
+                                    "usbc: engaged gpu {}W cpu {}W aux {}",
+                                    eff_gpu_w, eff_cpu_w, eff_aux
+                                ));
+                            }
+                            Err(err) => {
+                                self.applied = false;
+                                self.last_error = err.clone();
+                                io.log(&format!("usbc: failed applying aux state: {err}"));
+                            }
+                        }
                     } else {
                         self.applied = false;
-                        self.last_error = "profile_set_failed".to_string();
-                        io.log("usbc: failed applying budget profile");
+                        self.last_error = if env.has_ctgp_ctrl {
+                            "trim_set_failed".to_string()
+                        } else {
+                            "profile_set_failed".to_string()
+                        };
+                        io.log("usbc: failed applying budget trims");
                     }
                 }
 
@@ -913,6 +986,12 @@ mod tests {
         cfg_text: String,
         calls: Vec<i64>,
         logs: Vec<String>,
+        ppt: Option<i64>,
+        ctgp: Option<i64>,
+        dyn_boost: Option<bool>,
+        aux: Option<i64>,
+        npcf_ctgp: Option<i64>,
+        npcf_db: Option<bool>,
     }
 
     impl FakeIo {
@@ -928,6 +1007,12 @@ mod tests {
                 cfg_text: CFG.to_string(),
                 calls: Vec::new(),
                 logs: Vec::new(),
+                ppt: None,
+                ctgp: None,
+                dyn_boost: None,
+                aux: None,
+                npcf_ctgp: Some(0),
+                npcf_db: Some(true),
             }
         }
     }
@@ -955,6 +1040,30 @@ mod tests {
         }
         fn log(&mut self, msg: &str) {
             self.logs.push(msg.to_string());
+        }
+        fn set_cpu_ppt(&mut self, watts: i64) -> bool {
+            self.ppt = Some(watts);
+            true
+        }
+        fn set_ctgp_offset(&mut self, offset_w: i64) -> bool {
+            self.ctgp = Some(offset_w);
+            self.npcf_ctgp = Some(offset_w);
+            true
+        }
+        fn set_dynamic_boost(&mut self, enabled: bool) -> bool {
+            self.dyn_boost = Some(enabled);
+            self.npcf_db = Some(!enabled);
+            true
+        }
+        fn npcf_ctgp_offset(&mut self) -> Option<i64> {
+            self.npcf_ctgp
+        }
+        fn npcf_dynamic_boost(&mut self) -> Option<bool> {
+            self.npcf_db
+        }
+        fn set_aux(&mut self, state: i64) -> Result<(), String> {
+            self.aux = Some(state);
+            Ok(())
         }
     }
 
@@ -991,7 +1100,13 @@ mod tests {
         assert_eq!(st.get_i64("target_gpu_w"), Some(60));
         assert_eq!(st.get_i64("target_cpu_w"), Some(15));
         assert_eq!(st.get_i64("applied_gpu_w"), Some(60));
-        assert!(io.calls.contains(&0));
+        // cTGP present: trims are written, the fan profile is left alone.
+        assert!(io.calls.is_empty());
+        assert_eq!(io.ctgp, Some(10));
+        assert_eq!(io.ppt, Some(15));
+        assert_eq!(io.dyn_boost, Some(false));
+        assert_eq!(io.aux, Some(0));
+        assert_eq!(io.profile, Some(2));
     }
 
     #[test]
