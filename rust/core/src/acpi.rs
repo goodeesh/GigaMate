@@ -17,7 +17,7 @@ use std::sync::Mutex;
 
 use crate::world::{read_trim, write_value};
 
-const GIGAMATE_ACPI_SYSFS: &str = "/sys/devices/platform/gigamate_acpi";
+pub const GIGAMATE_ACPI_SYSFS: &str = "/sys/devices/platform/gigamate_acpi";
 const PROC_ACPI_CALL: &str = "/proc/acpi/call";
 
 // FanProfile ids are 0..=3 (QUIET, BALANCED, PERFORMANCE, GAMING).

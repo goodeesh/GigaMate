@@ -14,13 +14,13 @@
 //! activity resets that cadence to hot and emits `Active` once, debounced
 //! to ~0.25 s exactly like `_handle_activity`.
 //!
-//! `stop()` only sets an atomic flag and wakes the timer. Reader threads
-//! block in `read(2)` and cannot be interrupted, so they may live until
-//! the next input event or process exit; that is the documented, accepted
-//! leak from the porting task.
+//! `stop()` wakes the reader threads through a self-pipe polled beside each
+//! device and joins them, so config reloads and suspend/resume cycles do not
+//! accumulate threads or file descriptors.
 
 use std::fs::{self, File};
 use std::io::{ErrorKind, Read};
+use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
@@ -408,9 +408,9 @@ pub struct IdleMonitor {
     shared: Arc<Shared>,
     stop: Arc<AtomicBool>,
     timer: Option<JoinHandle<()>>,
-    // Reader threads block in read(2) and cannot be interrupted; they are
-    // detached on stop() and die at the next input event or process exit.
     workers: Vec<JoinHandle<()>>,
+    /// Self-pipe that wakes the reader threads out of `poll(2)` on stop.
+    stop_pipe: Option<(i32, i32)>,
     running: bool,
 }
 
@@ -436,6 +436,7 @@ impl IdleMonitor {
         });
         let stop = shared.stop.clone();
         let mut workers = Vec::new();
+        let mut stop_pipe = None;
 
         if !cfg.disabled {
             let nodes = list_input_event_nodes(
@@ -448,6 +449,9 @@ impl IdleMonitor {
             if openable_nodes.is_empty() {
                 return None;
             }
+            let pipe = create_pipe();
+            stop_pipe = pipe;
+            let stop_fd = pipe.map(|(read, _)| read).unwrap_or(-1);
             for node in openable_nodes {
                 let shared = shared.clone();
                 let tx = tx.clone();
@@ -460,7 +464,7 @@ impl IdleMonitor {
                 );
                 if let Ok(handle) = thread::Builder::new()
                     .name(name)
-                    .spawn(move || reader_loop(path, shared, tx))
+                    .spawn(move || reader_loop(path, shared, tx, stop_fd))
                 {
                     workers.push(handle);
                 }
@@ -482,6 +486,7 @@ impl IdleMonitor {
             stop,
             timer: Some(timer),
             workers,
+            stop_pipe,
             running: true,
         })
     }
@@ -492,11 +497,29 @@ impl IdleMonitor {
         }
         self.stop.store(true, Ordering::SeqCst);
         self.shared.wake.notify_all();
+        if let Some((_, write_fd)) = self.stop_pipe {
+            let byte = [1u8];
+            unsafe {
+                write(write_fd, byte.as_ptr() as *const _, 1);
+            }
+        }
         if let Some(timer) = self.timer.take() {
             let _ = timer.join();
         }
-        // Detach blocked readers; see the module docs.
-        self.workers.clear();
+        if self.stop_pipe.is_some() {
+            for worker in self.workers.drain(..) {
+                let _ = worker.join();
+            }
+        } else {
+            // No self-pipe: readers block in read(2) and cannot be joined.
+            self.workers.clear();
+        }
+        if let Some((read_fd, write_fd)) = self.stop_pipe.take() {
+            unsafe {
+                close(read_fd);
+                close(write_fd);
+            }
+        }
         self.running = false;
     }
 
@@ -525,13 +548,70 @@ fn duration(secs: f64) -> Duration {
     }
 }
 
-fn reader_loop(path: PathBuf, shared: Arc<Shared>, tx: Sender<IdleEvent>) {
+#[repr(C)]
+struct PollFd {
+    fd: i32,
+    events: i16,
+    revents: i16,
+}
+
+const POLLIN: i16 = 0x001;
+
+extern "C" {
+    fn poll(fds: *mut PollFd, nfds: u64, timeout: i32) -> i32;
+    fn pipe(fds: *mut i32) -> i32;
+    fn write(fd: i32, buf: *const std::ffi::c_void, count: usize) -> isize;
+    fn close(fd: i32) -> i32;
+}
+
+fn create_pipe() -> Option<(i32, i32)> {
+    let mut fds = [0i32; 2];
+    if unsafe { pipe(fds.as_mut_ptr()) } == 0 {
+        Some((fds[0], fds[1]))
+    } else {
+        None
+    }
+}
+
+fn reader_loop(path: PathBuf, shared: Arc<Shared>, tx: Sender<IdleEvent>, stop_fd: i32) {
     let mut file = match File::open(&path) {
         Ok(file) => file,
         Err(_) => return,
     };
+    let file_fd = file.as_raw_fd();
     let mut buf = [0u8; 8192];
-    while !shared.stop.load(Ordering::Relaxed) {
+    loop {
+        if shared.stop.load(Ordering::Relaxed) {
+            break;
+        }
+        if stop_fd >= 0 {
+            // Wake on input or on stop, without ever blocking in read(2).
+            let mut fds = [
+                PollFd {
+                    fd: file_fd,
+                    events: POLLIN,
+                    revents: 0,
+                },
+                PollFd {
+                    fd: stop_fd,
+                    events: POLLIN,
+                    revents: 0,
+                },
+            ];
+            let ready = unsafe { poll(fds.as_mut_ptr(), 2, -1) };
+            if ready < 0 {
+                if std::io::Error::last_os_error().kind() == ErrorKind::Interrupted {
+                    continue;
+                }
+                break;
+            }
+            if fds[1].revents & POLLIN != 0 {
+                break;
+            }
+            if fds[0].revents & POLLIN == 0 {
+                continue;
+            }
+        }
         match file.read(&mut buf) {
             Ok(0) => break,
             Ok(_) => shared.handle_activity(&tx),

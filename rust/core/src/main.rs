@@ -11,12 +11,14 @@ mod ipc;
 mod json;
 mod osd;
 mod ppd;
+mod profiles;
 mod sleep;
 mod sni;
 mod updates;
 mod usbc;
 mod world;
 
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -118,13 +120,29 @@ struct Runtime {
     backlight: backlight::BacklightState,
     acpi: acpi::Acpi,
     usbc: usbc::Usbc,
+    profiles: Vec<profiles::ProfileInfo>,
     latest_version: Option<String>,
     update_checked_at: f64,
     last_usbc_poll: f64,
     last_battery_eval: f64,
     tray: Option<sni::TrayHandle>,
     last_tooltip: String,
+    last_icon: String,
+    last_state_sig: String,
+    last_charge_target: Option<i64>,
+    last_ac_online: Option<bool>,
+    idle_sig: Option<IdleSignature>,
+    hotkey_specs: Option<Vec<hotkeys::HotkeySpec>>,
+    last_idle_attempt: f64,
+    last_hotkey_attempt: f64,
+    last_acpi_attempt: f64,
+    suspended: bool,
+    usbc_state_sig: String,
+    bus: Option<zbus::blocking::Connection>,
 }
+
+/// The config values that decide whether the idle monitor must be restarted.
+type IdleSignature = (bool, u32, bool, u16, u16);
 
 impl Runtime {
     fn new() -> Self {
@@ -137,22 +155,52 @@ impl Runtime {
             backlight: backlight::BacklightState::default(),
             acpi,
             usbc: usbc::Usbc::new(),
+            profiles: profiles::discover(),
             latest_version: None,
             update_checked_at: -UPDATE_INTERVAL_SEC,
             last_usbc_poll: 0.0,
             last_battery_eval: 0.0,
             tray: None,
             last_tooltip: String::new(),
+            last_icon: "gigamate".to_string(),
+            last_state_sig: String::new(),
+            last_charge_target: None,
+            last_ac_online: None,
+            idle_sig: None,
+            hotkey_specs: None,
+            last_idle_attempt: f64::NEG_INFINITY,
+            last_hotkey_attempt: f64::NEG_INFINITY,
+            last_acpi_attempt: f64::NEG_INFINITY,
+            suspended: false,
+            usbc_state_sig: String::new(),
+            bus: None,
         };
         rt.reload_config();
+        // Startup apply: the EC may have reset to firmware defaults while the
+        // daemon was down (Python's `_apply_on_startup`).
+        rt.bootstrap();
         rt
+    }
+
+    fn bootstrap(&mut self) {
+        self.reconcile_charge_limit();
+        self.apply_hardware(false);
+        let sync = cfg_bool(&self.cfg, "sync_system_power", false);
+        self.apply_profile_if_needed(sync);
     }
 
     fn reload_config(&mut self) {
         self.cfg = load_config();
     }
 
+    fn profile_name(&self, id: i64) -> String {
+        profiles::name_for(&self.profiles, id)
+    }
+
     fn open_center(&self) {
+        if ipc::activate_center() {
+            return;
+        }
         let _ = Command::new("gigamate")
             .arg("center")
             .stdin(Stdio::null())
@@ -164,26 +212,33 @@ impl Runtime {
     fn tooltip(&self) -> String {
         let mut parts: Vec<String> = Vec::new();
         if let Some(state) = self.acpi.read_state() {
-            if let Some(t) = state.temp_cpu.or(state.temp_socket) {
+            if let Some(t) = state.temp_cpu {
                 parts.push(format!("CPU: {t} C"));
+            } else if let Some(t) = state.temp_socket {
+                parts.push(format!("Socket: {t} C"));
             }
             if let Some(f) = state.fan1_rpm {
                 parts.push(format!("Fan: {f} RPM"));
             }
-            if let Some(p) = state.profile {
-                parts.push(format!("Profile: {p}"));
+            if let Some(d) = state.duty_cpu {
+                parts.push(format!("{d}%"));
             }
+            if let Some(p) = state.profile {
+                parts.push(format!("Profile: {}", self.profile_name(p)));
+            }
+        }
+        let gpu = world::gpu_info();
+        if gpu.present {
+            parts.push(format!("dGPU: {}", gpu.short_status()));
         }
         let info = battery::read_info();
         if info.present {
-            parts.push(format!(
-                "Batt: {}% ({})",
-                info.capacity,
-                if info.ac_online { "AC" } else { "Bat" }
-            ));
-        }
-        if world::gate_gated() {
-            parts.push("dGPU: Off (gated)".into());
+            let ac = if info.ac_online { "AC" } else { "Bat" };
+            if cfg_bool(&self.cfg, "charge_topup_active", false) {
+                parts.push(format!("Batt: {}% ({ac} - 100% Top-Up)", info.capacity));
+            } else {
+                parts.push(format!("Batt: {}% ({ac})", info.capacity));
+            }
         }
         if parts.is_empty() {
             "GigaMate".into()
@@ -192,24 +247,60 @@ impl Runtime {
         }
     }
 
-    fn publish_state(&self) {
-        let ac = if battery::read_info().present {
-            Some(battery::read_info().ac_online)
+    /// `daemon.tray_icon_key`: dGPU variant plus the update badge.
+    fn icon_key(&self) -> &'static str {
+        let base = world::gpu_info().icon_key();
+        if self.latest_version.is_some() {
+            match base {
+                "gigamate" => "gigamate-update",
+                "gigamate-nvidia" => "gigamate-nvidia-update",
+                "gigamate-amd" => "gigamate-amd-update",
+                other => other,
+            }
         } else {
-            None
-        };
+            base
+        }
+    }
+
+    fn publish_state(&mut self) {
+        let info = battery::read_info();
+        let ac = if info.present { Some(info.ac_online) } else { None };
         let applied = self.acpi.get_profile().or(Some(self.automation.applied().unwrap_or(0)));
-        let obj = Json::Obj(vec![
-            ("version".into(), Json::Str(VERSION.to_string())),
-            ("wall_ts".into(), Json::Float(wall_now())),
-            ("ac_online".into(), match ac { Some(v) => Json::Bool(v), None => Json::Null }),
-            ("profile_applied".into(), match applied { Some(v) => Json::Num(v), None => Json::Null }),
-            ("pending_ac_profile".into(), Json::Null),
-            ("idle_dimmed".into(), Json::Bool(self.backlight.dimmed)),
-            ("gated_off".into(), Json::Bool(world::gate_gated())),
-            ("transition_running".into(), Json::Bool(world::transition_running())),
-            ("usbc_fast_poll".into(), Json::Bool(self.usbc.fast_poll_needed())),
-        ]);
+        let pairs = |wall: Option<f64>| {
+            let mut items = vec![("version".to_string(), Json::Str(VERSION.to_string()))];
+            if let Some(wall) = wall {
+                items.push(("wall_ts".to_string(), Json::Float(wall)));
+            }
+            items.extend([
+                (
+                    "ac_online".to_string(),
+                    match ac { Some(v) => Json::Bool(v), None => Json::Null },
+                ),
+                (
+                    "profile_applied".to_string(),
+                    match applied { Some(v) => Json::Num(v), None => Json::Null },
+                ),
+                ("pending_ac_profile".to_string(), Json::Null),
+                ("idle_dimmed".to_string(), Json::Bool(self.backlight.dimmed)),
+                ("gated_off".to_string(), Json::Bool(world::gate_gated())),
+                (
+                    "transition_running".to_string(),
+                    Json::Bool(world::transition_running()),
+                ),
+                (
+                    "usbc_fast_poll".to_string(),
+                    Json::Bool(self.usbc.fast_poll_needed()),
+                ),
+            ]);
+            items
+        };
+        // Change detection: the state file is a signal, not a heartbeat.
+        let sig = Json::Obj(pairs(None)).render();
+        if sig == self.last_state_sig {
+            return;
+        }
+        self.last_state_sig = sig;
+        let obj = Json::Obj(pairs(Some(wall_now())));
         let _ = world::write_atomic(&world::state_path(), &obj.render());
     }
 
@@ -228,6 +319,74 @@ impl Runtime {
         }
     }
 
+    /// `hardware.apply_hardware_settings`: profile, charge cap and keyboard,
+    /// with independent error domains (each block is best-effort).
+    fn apply_hardware(&mut self, force_keyboard: bool) {
+        self.reload_config();
+        self.reconcile_charge_limit();
+
+        if cfg_bool(&self.cfg, "startup_apply", false) || force_keyboard {
+            let Some(keyboard) = hid::find_keyboard() else { return };
+            if !backlight::is_enabled(&self.cfg) {
+                let _ = keyboard.set_rgb(0, 0, 0, 0);
+            } else {
+                let pct = backlight::effective_pct(&self.cfg).max(1);
+                if let Some((r, g, b)) = backlight::color_for(&backlight::effective_hex(&self.cfg)) {
+                    let _ = keyboard.set_rgb(r, g, b, pct);
+                }
+            }
+        }
+    }
+
+    /// Apply the persisted profile once (startup / resume parity). Skips the
+    /// write when the EC already reports the target, like `hardware.py`.
+    fn apply_profile_if_needed(&mut self, sync_system: bool) {
+        let Some(target) = self.cfg.get_i64("acpi_profile") else {
+            return;
+        };
+        if !(0..=3).contains(&target) {
+            return;
+        }
+        let wrote = if self.acpi.get_profile() == Some(target) {
+            false
+        } else {
+            self.acpi.set_profile(target)
+        };
+        if sync_system {
+            ppd::set_profile(ppd::name_for_fan_profile(target));
+        }
+        if wrote && sync_system {
+            self.automation.mark_synced(target, monotonic());
+        }
+    }
+
+    /// Keep the EC's charge ceiling aligned with config (`hardware.py` §2).
+    fn reconcile_charge_limit(&mut self) {
+        if !battery::charge_limit_supported() {
+            return;
+        }
+        let topup = cfg_bool(&self.cfg, "charge_topup_active", false);
+        let target = if topup {
+            Some(100)
+        } else if cfg_bool(&self.cfg, "charge_limit_enabled", false)
+            || cfg_bool(&self.cfg, "charge_calibration_auto", false)
+        {
+            Some(cfg_i64(&self.cfg, "charge_limit", 80).clamp(40, 100))
+        } else {
+            None
+        };
+        let Some(target) = target else {
+            self.last_charge_target = None;
+            return;
+        };
+        if self.last_charge_target == Some(target) {
+            return;
+        }
+        if battery::apply_charge_limit(target) {
+            self.last_charge_target = Some(target);
+        }
+    }
+
     fn apply_profile(&mut self, profile_id: i64, sync_system: bool, quiet: bool) {
         if !self.acpi.set_profile(profile_id) {
             return;
@@ -235,6 +394,7 @@ impl Runtime {
         update_config(&[("acpi_profile".into(), JsonValue::Int(profile_id))]);
         if sync_system {
             ppd::set_profile(ppd::name_for_fan_profile(profile_id));
+            self.automation.mark_synced(profile_id, monotonic());
         }
         if cfg_bool(&self.cfg, "profile_rgb_enabled", false) {
             let hex = backlight::profile_hex(&self.cfg, profile_id);
@@ -252,35 +412,61 @@ impl Runtime {
             ));
         }
         if !quiet {
-            let name = format!("Profile {profile_id}");
-            osd::show_profile(&name, "", "preferences-system-power-management");
+            let name = self.profile_name(profile_id);
+            let desc = profiles::description_for(&self.profiles, profile_id);
+            osd::show_profile(&name, &desc, "preferences-system-power-management");
         }
     }
 
     fn cycle_profile(&mut self) {
-        let enabled: Vec<i64> = [0i64, 1, 2, 3]
-            .into_iter()
-            .filter(|id| !cfg_bool(&self.cfg, "disabled_profiles_contains_dummy", false) && !disabled_profiles(&self.cfg).contains(id))
+        let discovered: Vec<i64> = if self.profiles.is_empty() {
+            let ids = self.acpi.capabilities().profile_ids;
+            if ids.is_empty() {
+                vec![0, 1, 2, 3]
+            } else {
+                ids
+            }
+        } else {
+            self.profiles.iter().map(|p| p.id).collect()
+        };
+        let disabled = disabled_profiles(&self.cfg);
+        let mut enabled: Vec<i64> = discovered
+            .iter()
+            .copied()
+            .filter(|id| !disabled.contains(id))
             .collect();
+        // At least one profile stays active (config.enabled_acpi_profiles).
+        if enabled.is_empty() {
+            enabled = discovered;
+        }
         if enabled.is_empty() {
             return;
         }
-        let high_ok = !world::gate_gated() && cfg_str(&self.cfg, "dgpu_power_mode", "optimus") != "eco";
+        let high_ok =
+            !world::gate_gated() && cfg_str(&self.cfg, "dgpu_power_mode", "optimus") != "eco";
         let candidates: Vec<i64> = if high_ok {
-            enabled.clone()
+            enabled
         } else {
-            enabled.iter().copied().filter(|p| !matches!(p, 2 | 3)).collect()
+            let filtered: Vec<i64> = enabled
+                .iter()
+                .copied()
+                .filter(|p| !matches!(p, 2 | 3))
+                .collect();
+            if filtered.is_empty() {
+                enabled
+            } else {
+                filtered
+            }
         };
-        if candidates.is_empty() {
-            return;
-        }
         let current = self.acpi.get_profile().unwrap_or(candidates[0]);
         let next = candidates
             .iter()
             .copied()
             .find(|p| *p > current)
             .unwrap_or(candidates[0]);
-        self.apply_profile(next, cfg_bool(&self.cfg, "sync_system_power", false), false);
+        let sync_sys = cfg_bool(&self.cfg, "sync_system_power", false)
+            || cfg_str(&self.cfg, "ac_profile_mode", "off") == "switch";
+        self.apply_profile(next, sync_sys, false);
     }
 
     fn cycle_backlight(&mut self) {
@@ -319,6 +505,31 @@ impl Runtime {
         // Config reload is cheap and keeps Center edits live.
         self.reload_config();
 
+        // Self-heal: the kernel module may load after the session starts.
+        if !self.acpi.available() && now - self.last_acpi_attempt >= 30.0 {
+            self.last_acpi_attempt = now;
+            self.acpi = acpi::Acpi::new();
+            if self.acpi.available() && self.profiles.is_empty() {
+                self.profiles = profiles::discover();
+            }
+        }
+
+        // AC return restores an idle-dimmed panel immediately (`_reconcile`).
+        if ac_online == Some(true)
+            && self.last_ac_online == Some(false)
+            && self.backlight.dimmed
+            && cfg_bool(&self.cfg, "idle_keep_on_ac", false)
+        {
+            let action = backlight::on_active(&mut self.backlight, &self.cfg);
+            self.apply_backlight(action);
+        }
+        if ac_online.is_some() {
+            self.last_ac_online = ac_online;
+        }
+
+        // Charge ceiling follows config even when Center/CLI wrote it.
+        self.reconcile_charge_limit();
+
         // Calibration once a minute.
         if now - self.last_battery_eval >= 60.0 {
             self.last_battery_eval = now;
@@ -332,6 +543,8 @@ impl Runtime {
                 if !matches!(event, battery::CalibrationEvent::None) {
                     eprintln!("gigamate-core: calibration event {event:?}");
                 }
+                // Top-up start writes 100 %, finish/timeout restores the cap.
+                self.reconcile_charge_limit();
             }
         }
 
@@ -346,13 +559,18 @@ impl Runtime {
             } else {
                 None
             };
+            let discovered: Vec<i64> = if self.profiles.is_empty() {
+                vec![0, 1, 2, 3]
+            } else {
+                self.profiles.iter().map(|p| p.id).collect()
+            };
             let inputs = automation::AutomationInputs {
                 cfg: self.cfg.clone(),
                 ac_online,
                 high_power_allowed: !world::gate_gated()
                     && cfg_str(&self.cfg, "dgpu_power_mode", "optimus") != "eco",
                 gate_mode: cfg_str(&self.cfg, "dgpu_power_mode", "optimus").to_string(),
-                discovered_ids: vec![0, 1, 2, 3],
+                discovered_ids: discovered,
                 follow_system_profile: follow.map(|id| match id {
                     0 => "power-saver".to_string(),
                     1 => "balanced".to_string(),
@@ -364,12 +582,13 @@ impl Runtime {
             let actions = self.automation.tick(&inputs, monotonic());
             for action in actions {
                 match action {
-                    automation::AutomationAction::Apply { profile_id, sync_system } => {
-                        self.apply_profile(profile_id, sync_system, true)
-                    }
+                    automation::AutomationAction::Apply {
+                        profile_id,
+                        sync_system,
+                    } => self.apply_profile(profile_id, sync_system, true),
                     automation::AutomationAction::Notify { title, body } => {
                         eprintln!("gigamate-core: {title}: {body}");
-                        osd::show_profile(&title, &body, "dialog-warning");
+                        osd::notify_external(&title, &body);
                     }
                 }
             }
@@ -381,18 +600,24 @@ impl Runtime {
         if now - self.last_usbc_poll >= 0.0 {
             self.last_usbc_poll = now;
             self.usbc.tick(&mut io);
+            // `usbc_power.write_state_file`: `gigamate gpu usbc-budget` reads
+            // this snapshot for its caps and live state.
+            let state = self.usbc.state().render();
+            if state != self.usbc_state_sig {
+                self.usbc_state_sig = state.clone();
+                let path = world::runtime_dir()
+                    .join(format!("gigamate-usbc-power-{}.json", world::uid()));
+                let _ = world::write_atomic(&path, &state);
+            }
         }
 
         // Tooltip + tray icon.
         let tooltip = self.tooltip();
-        if tooltip != self.last_tooltip {
+        let icon = self.icon_key();
+        if tooltip != self.last_tooltip || icon != self.last_icon {
             self.last_tooltip = tooltip.clone();
+            self.last_icon = icon.to_string();
             if let Some(tray) = &self.tray {
-                let icon = if self.latest_version.is_some() {
-                    "gigamate-update"
-                } else {
-                    "gigamate"
-                };
                 tray.set(icon, &tooltip);
             }
         }
@@ -407,6 +632,55 @@ impl Runtime {
                     self.latest_version = Some(latest);
                 }
             }
+        }
+    }
+
+    /// Poll the session idle backend when evdev could not be opened
+    /// (`daemon.poll_fallback_idle`). Mutter first, then ScreenSaver.
+    fn session_idle_ms(&mut self) -> Option<i64> {
+        if self.bus.is_none() {
+            self.bus = zbus::blocking::Connection::session().ok();
+        }
+        let conn = self.bus.as_ref()?;
+        if let Ok(proxy) = zbus::blocking::Proxy::new(
+            conn,
+            "org.gnome.Mutter.IdleMonitor",
+            "/org/gnome/Mutter/IdleMonitor/Core",
+            "org.gnome.Mutter.IdleMonitor",
+        ) {
+            if let Ok(ms) = proxy.call::<_, _, u64>("GetIdletime", &()) {
+                return Some(ms as i64);
+            }
+        }
+        for service in ["org.freedesktop.ScreenSaver", "org.kde.screensaver"] {
+            if let Ok(proxy) = zbus::blocking::Proxy::new(
+                conn,
+                service,
+                "/ScreenSaver",
+                "org.freedesktop.ScreenSaver",
+            ) {
+                if let Ok(secs) = proxy.call::<_, _, u32>("GetSessionIdleTime", &()) {
+                    return Some(secs as i64 * 1000);
+                }
+            }
+        }
+        None
+    }
+
+    fn poll_fallback_idle(&mut self) {
+        let Some(ms) = self.session_idle_ms() else {
+            return;
+        };
+        let timeout_ms = idle_config_from(&self.cfg)
+            .map(|cfg| cfg.timeout_sec as i64 * 1000)
+            .unwrap_or(60_000);
+        if ms >= timeout_ms {
+            let ac = battery::read_info().ac_online;
+            let action = backlight::on_idle(&mut self.backlight, &self.cfg, Some(ac));
+            self.apply_backlight(action);
+        } else {
+            let action = backlight::on_active(&mut self.backlight, &self.cfg);
+            self.apply_backlight(action);
         }
     }
 }
@@ -427,34 +701,190 @@ fn disabled_profiles(cfg: &JsonValue) -> Vec<i64> {
 
 // ──────────────────────────────────────────── USB-C source ──
 
+/// `usbc_power.detect_power_source` snapshot, flattened into the `key=value`
+/// lines the budget controller parses.
 struct PowerSourceInfo {
     kind: String,
     watts: i64,
     detail: Vec<String>,
 }
 
+fn read_int(path: &Path) -> Option<i64> {
+    world::read_trim(path).and_then(|v| v.parse::<i64>().ok())
+}
+
+/// `_extract_usbc_contract`: (is_pd, watts, wattage_source, current_a).
+fn extract_usbc_contract(entry: &Path) -> (bool, Option<i64>, &'static str, Option<f64>) {
+    let usb_type = world::read_trim(&entry.join("usb_type")).unwrap_or_default();
+    let is_pd = usb_type.contains("[PD]") || usb_type.contains("[PD_PPS]");
+
+    let v_max = read_int(&entry.join("voltage_max"));
+    let i_max = read_int(&entry.join("current_max"));
+    let v_now = read_int(&entry.join("voltage_now"));
+    let i_now = read_int(&entry.join("current_now"));
+
+    if let (Some(v), Some(i)) = (v_max, i_max) {
+        if v > 0 && i > 0 {
+            let watts = ((v as f64 * i as f64) / 1e12).round() as i64;
+            return (is_pd, Some(watts), "exact", Some(i as f64 / 1e6));
+        }
+    }
+    if let (Some(v), Some(i)) = (v_now, i_now) {
+        if v > 0 && i > 0 {
+            let watts = ((v as f64 * i as f64) / 1e12).round() as i64;
+            return (is_pd, Some(watts), "exact", Some(i as f64 / 1e6));
+        }
+    }
+    let curr = i_now.unwrap_or(0).max(i_max.unwrap_or(0));
+    let curr_a = if curr > 0 {
+        Some((curr as f64 / 1e6 * 100.0).round() / 100.0)
+    } else {
+        None
+    };
+    if is_pd {
+        let watts = if curr >= 4_500_000 {
+            100
+        } else if curr >= 2_800_000 {
+            60
+        } else if curr > 0 {
+            (20.0 * (curr as f64 / 1e6)).round().max(5.0) as i64
+        } else {
+            return (true, None, "unknown", None);
+        };
+        return (true, Some(watts), "pd_current_inferred", curr_a);
+    }
+    (false, None, "unknown", curr_a)
+}
+
 fn detect_power_source() -> PowerSourceInfo {
-    let mut kind = "ac".to_string();
-    let mut watts = 0i64;
-    let mut detail = Vec::new();
-    if let Ok(entries) = std::fs::read_dir("/sys/class/power_supply") {
-        for entry in entries.flatten() {
+    let dir = Path::new("/sys/class/power_supply");
+    let mut ac_online = false;
+    let mut usbc_candidates: Vec<(i64, PathBuf)> = Vec::new();
+    let mut battery: Option<PathBuf> = None;
+
+    if let Ok(mut entries) = std::fs::read_dir(dir).map(|it| it.flatten().collect::<Vec<_>>()) {
+        entries.sort_by_key(|entry| entry.file_name());
+        for entry in entries {
             let path = entry.path();
             let ty = world::read_trim(&path.join("type")).unwrap_or_default();
-            let online = world::read_trim(&path.join("online")).unwrap_or_default();
-            if ty == "USB" && online == "1" {
-                kind = "usbc_pd".into();
-                let power = world::read_trim(&path.join("power_now"))
-                    .and_then(|v| v.parse::<i64>().ok())
-                    .unwrap_or(0);
-                if power > 0 {
-                    watts = power / 1_000_000;
+            match ty.as_str() {
+                "Mains" => {
+                    if read_int(&path.join("online")) == Some(1) {
+                        ac_online = true;
+                    }
                 }
-                detail.push(format!("{}={}W", path.file_name().unwrap_or_default().to_string_lossy(), watts));
+                "USB" => {
+                    if read_int(&path.join("online")) == Some(1) {
+                        let curr = read_int(&path.join("current_now"))
+                            .unwrap_or(0)
+                            .max(read_int(&path.join("current_max")).unwrap_or(0));
+                        usbc_candidates.push((curr, path.clone()));
+                    }
+                }
+                "Battery" if battery.is_none() => {
+                    let scope = world::read_trim(&path.join("scope")).unwrap_or_default();
+                    if !scope.eq_ignore_ascii_case("device") {
+                        battery = Some(path.clone());
+                    }
+                }
+                _ => {}
             }
         }
     }
-    PowerSourceInfo { kind, watts, detail }
+
+    let usbc_online = !usbc_candidates.is_empty();
+    let mut is_pd = false;
+    let mut detected_w: Option<i64> = None;
+    let mut wattage_source = "unknown".to_string();
+    let mut negotiated_current_a: Option<f64> = None;
+    if usbc_online {
+        usbc_candidates.sort_by_key(|(curr, _)| std::cmp::Reverse(*curr));
+        let (pd, watts, src, current) = extract_usbc_contract(&usbc_candidates[0].1);
+        is_pd = pd;
+        detected_w = watts;
+        wattage_source = src.to_string();
+        negotiated_current_a = current;
+    }
+
+    let fw_usbc = read_int(&Path::new(acpi::GIGAMATE_ACPI_SYSFS).join("usbc_adapter"))
+        .filter(|v| *v == 0 || *v == 1)
+        .map(|v| v == 1);
+    let kind = if usbc_online && (is_pd || fw_usbc == Some(true)) {
+        "usbc_pd"
+    } else if ac_online && fw_usbc == Some(true) {
+        "usbc_pd"
+    } else if ac_online {
+        "barrel_ac"
+    } else {
+        "battery"
+    }
+    .to_string();
+
+    let mut detail = vec![
+        format!("ac_online={}", if ac_online { 1 } else { 0 }),
+        format!("usbc_online={}", if usbc_online { 1 } else { 0 }),
+        format!("wattage_source={wattage_source}"),
+    ];
+    if let Some(current) = negotiated_current_a {
+        detail.push(format!("negotiated_current_a={current}"));
+    }
+    if let Some(bat) = battery {
+        let status = world::read_trim(&bat.join("status")).unwrap_or_else(|| "Unknown".into());
+        let capacity = read_int(&bat.join("capacity"));
+        let power_w = read_int(&bat.join("power_now"))
+            .map(|p| (p as f64 / 1_000_000.0).abs())
+            .or_else(|| match (read_int(&bat.join("voltage_now")), read_int(&bat.join("current_now"))) {
+                (Some(v), Some(i)) => Some((v as f64 * i as f64) / 1e12),
+                _ => None,
+            })
+            .map(|p| {
+                let p = (p * 100.0).round() / 100.0;
+                if status.eq_ignore_ascii_case("discharging") { -p } else { p }
+            });
+        detail.push("bat_present=1".to_string());
+        detail.push(format!("bat_status={status}"));
+        if let Some(capacity) = capacity {
+            detail.push(format!("bat_capacity={capacity}"));
+        }
+        if let Some(power_w) = power_w {
+            detail.push(format!("bat_power_w={power_w}"));
+        }
+    } else {
+        detail.push("bat_present=0".to_string());
+    }
+
+    PowerSourceInfo {
+        kind,
+        watts: detected_w.unwrap_or(0),
+        detail: {
+            let mut detail = detail;
+            detail.extend(gpu_caps_lines());
+            detail
+        },
+    }
+}
+
+/// `power_limits.read_cached_gpu_caps_only`: the NVML helper's cached TGP and
+/// VBIOS constraint, validated like the Python reader.
+fn gpu_caps_lines() -> Vec<String> {
+    let path = world::config_dir().join("gpu_power_caps.json");
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let Some(cfg) = JsonValue::parse(&text) else {
+        return Vec::new();
+    };
+    let mut lines = Vec::new();
+    if let Some(v) = cfg.get_i64("default_tgp_w").filter(|v| (25..=175).contains(v)) {
+        lines.push(format!("default_tgp_w={v}"));
+    }
+    if let Some(v) = cfg
+        .get_i64("max_constraint_w")
+        .filter(|v| (30..=220).contains(v))
+    {
+        lines.push(format!("max_constraint_w={v}"));
+    }
+    lines
 }
 
 struct CoreUsbcIo {
@@ -466,10 +896,13 @@ impl usbc::UsbcIo for CoreUsbcIo {
         (self.source.kind.clone(), self.source.watts, self.source.detail.clone())
     }
     fn gpu_state(&mut self) -> (bool, String) {
-        (
-            world::gpu_bdf().is_some(),
-            world::gpu_runtime_status().unwrap_or_else(|| "unknown".into()),
-        )
+        let gpu = world::gpu_info();
+        let status = if gpu.status.is_empty() {
+            "unknown".to_string()
+        } else {
+            gpu.status
+        };
+        (gpu.present, status)
     }
     fn acpi_profile(&mut self) -> Option<i64> {
         acpi::Acpi::new().get_profile()
@@ -497,7 +930,9 @@ fn main() {
     }
     if !ipc::instance_lock_acquired() {
         // Another tray/core instance owns the session: raise Center instead.
-        let _ = Command::new("gigamate").arg("center").spawn();
+        if !ipc::activate_center() {
+            let _ = Command::new("gigamate").arg("center").spawn();
+        }
         return;
     }
 
@@ -508,17 +943,19 @@ fn main() {
 
     let mut rt = Runtime::new();
     let activate: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {
-        let _ = Command::new("gigamate").arg("center").spawn();
+        if !ipc::activate_center() {
+            let _ = Command::new("gigamate").arg("center").spawn();
+        }
     });
     rt.tray = sni::start("gigamate", "GigaMate starting…", activate);
     let mut ipc_server = ipc::IpcServer::start(ipc_tx, world::state_path());
-    let mut idle_monitor = start_idle(&rt.cfg, idle_tx.clone());
-    let mut hotkeys = hotkeys::HotkeyListener::start(hotkeys::specs_from_cfg(&rt.cfg), hotkey_tx.clone());
+    let mut idle_monitor: Option<idle::IdleMonitor> = None;
+    let mut hotkeys: Option<hotkeys::HotkeyListener> = None;
+    sync_listeners(&mut rt, &mut idle_monitor, &mut hotkeys, &idle_tx, &hotkey_tx);
     let sleep_listener = sleep::SleepListener::start(sleep_tx);
 
     eprintln!("gigamate-core: started (version {VERSION})");
 
-    let mut last_ac: Option<bool> = None;
     while !STOP.load(Ordering::SeqCst) {
         // IPC commands
         while let Ok(cmd) = ipc_rx.try_recv() {
@@ -555,37 +992,55 @@ fn main() {
         while let Ok(event) = sleep_rx.try_recv() {
             match event {
                 sleep::SleepEvent::Prepare => {
+                    rt.suspended = true;
                     if let Some(monitor) = idle_monitor.as_mut() {
                         monitor.stop();
                     }
                     idle_monitor = None;
+                    rt.idle_sig = None;
+                    rt.reload_config();
+                    // `sleep_handler._do_suspend`: managed backlight goes dark.
+                    if cfg_bool(&rt.cfg, "startup_apply", false) {
+                        rt.apply_backlight(Some(backlight::BacklightAction::Off));
+                    }
+                    let source = detect_power_source();
+                    let mut io = CoreUsbcIo { source };
+                    rt.usbc.shutdown(&mut io, &rt.cfg);
                 }
                 sleep::SleepEvent::Resume => {
+                    rt.suspended = false;
+                    // Firmware re-runs its power handshake across suspend:
+                    // re-read the AML blob and re-apply opted-in settings.
+                    rt.profiles = profiles::discover();
                     rt.reload_config();
+                    rt.apply_hardware(true);
+                    rt.apply_profile_if_needed(cfg_bool(&rt.cfg, "sync_system_power", false));
                     if rt.backlight.dimmed {
                         let action = backlight::on_active(&mut rt.backlight, &rt.cfg);
                         rt.apply_backlight(action);
                     }
-                    idle_monitor = start_idle(&rt.cfg, idle_tx.clone());
-                    hotkeys = hotkeys::HotkeyListener::start(
-                        hotkeys::specs_from_cfg(&rt.cfg),
-                        hotkey_tx.clone(),
-                    );
+                    rt.idle_sig = None;
+                    rt.hotkey_specs = None;
+                    rt.last_idle_attempt = f64::NEG_INFINITY;
+                    rt.last_hotkey_attempt = f64::NEG_INFINITY;
                     rt.poll();
                 }
             }
         }
 
         rt.poll();
+        sync_listeners(&mut rt, &mut idle_monitor, &mut hotkeys, &idle_tx, &hotkey_tx);
+        // evdev unavailable: fall back to the session idle counter, unless the
+        // user asked for internal devices only (Python made the same choice).
+        if idle_monitor.is_none()
+            && !rt.suspended
+            && cfg_bool(&rt.cfg, "idle_off_enabled", false)
+            && !cfg_bool(&rt.cfg, "idle_internal_only", false)
+        {
+            rt.poll_fallback_idle();
+        }
 
-        // AC edge can force an immediate extra poll (cheap) next tick.
-        let ac = if battery::read_info().present {
-            Some(battery::read_info().ac_online)
-        } else {
-            None
-        };
-        last_ac = ac.or(last_ac);
-
+        let ac = rt.last_ac_online;
         let fast = rt.usbc.fast_poll_needed();
         let interval = if fast {
             POLL_USBC_SEC
@@ -600,6 +1055,15 @@ fn main() {
         }
     }
 
+    // Shutdown hygiene: leave the panel lit and restore the stock ACPI profile.
+    if rt.backlight.dimmed {
+        let action = backlight::on_active(&mut rt.backlight, &rt.cfg);
+        rt.apply_backlight(action);
+    }
+    let source = detect_power_source();
+    let mut io = CoreUsbcIo { source };
+    rt.usbc.shutdown(&mut io, &rt.cfg);
+
     if let Some(mut server) = ipc_server.take() {
         server.stop();
     }
@@ -609,19 +1073,72 @@ fn main() {
     if let Some(listener) = sleep_listener {
         drop(listener);
     }
-    if let Some(hotkeys) = hotkeys.as_mut() {
-        hotkeys.stop();
+    if let Some(mut listener) = hotkeys.take() {
+        listener.stop();
     }
     eprintln!("gigamate-core: stopping");
 }
 
-fn start_idle(cfg: &JsonValue, tx: Sender<idle::IdleEvent>) -> Option<idle::IdleMonitor> {
-    let enabled = cfg_bool(cfg, "idle_off_enabled", false);
-    if !enabled {
-        return None;
+/// (Re)start the idle and hotkey listeners when their config changes, and
+/// retry when a device was missing at boot (`_init_idle` / `_init_hotkeys`).
+fn sync_listeners(
+    rt: &mut Runtime,
+    idle_monitor: &mut Option<idle::IdleMonitor>,
+    hotkeys: &mut Option<hotkeys::HotkeyListener>,
+    idle_tx: &Sender<idle::IdleEvent>,
+    hotkey_tx: &Sender<String>,
+) {
+    let sig = idle_signature(&rt.cfg);
+    if rt.idle_sig != Some(sig) {
+        rt.idle_sig = Some(sig);
+        if let Some(mut monitor) = idle_monitor.take() {
+            monitor.stop();
+        }
+        if rt.suspended {
+            *idle_monitor = None;
+            rt.last_idle_attempt = monotonic();
+        } else {
+            *idle_monitor = start_idle(&rt.cfg, idle_tx.clone());
+            rt.last_idle_attempt = monotonic();
+        }
     }
-    let vid = cfg
-        .get("profile_id")
+    let idle_enabled = cfg_bool(&rt.cfg, "idle_off_enabled", false);
+    if !rt.suspended
+        && idle_enabled
+        && idle_monitor.is_none()
+        && monotonic() - rt.last_idle_attempt >= 30.0
+    {
+        rt.last_idle_attempt = monotonic();
+        *idle_monitor = start_idle(&rt.cfg, idle_tx.clone());
+    }
+
+    let specs = hotkeys::specs_from_cfg(&rt.cfg);
+    if rt.hotkey_specs.as_ref() != Some(&specs) {
+        rt.hotkey_specs = Some(specs.clone());
+        if let Some(mut listener) = hotkeys.take() {
+            listener.stop();
+        }
+        *hotkeys = hotkeys::HotkeyListener::start(specs, hotkey_tx.clone());
+        rt.last_hotkey_attempt = monotonic();
+    } else if hotkeys.is_none() && monotonic() - rt.last_hotkey_attempt >= 30.0 {
+        rt.last_hotkey_attempt = monotonic();
+        *hotkeys = hotkeys::HotkeyListener::start(specs, hotkey_tx.clone());
+    }
+}
+
+fn idle_signature(cfg: &JsonValue) -> IdleSignature {
+    let vid = idle_usb_id(cfg);
+    (
+        cfg_bool(cfg, "idle_off_enabled", false),
+        cfg_i64(cfg, "idle_timeout_sec", 60).clamp(10, 1800) as u32,
+        cfg_bool(cfg, "idle_internal_only", false),
+        vid.0,
+        vid.1,
+    )
+}
+
+fn idle_usb_id(cfg: &JsonValue) -> (u16, u16) {
+    cfg.get("profile_id")
         .and_then(|v| match v {
             JsonValue::Array(items) => match items.as_slice() {
                 [JsonValue::Int(v), JsonValue::Int(p)] => Some((*v as u16, *p as u16)),
@@ -629,12 +1146,21 @@ fn start_idle(cfg: &JsonValue, tx: Sender<idle::IdleEvent>) -> Option<idle::Idle
             },
             _ => None,
         })
-        .unwrap_or((0x0414, 0x8113));
-    let idle_cfg = idle::IdleConfig {
+        .unwrap_or((0x0414, 0x8113))
+}
+
+fn idle_config_from(cfg: &JsonValue) -> Option<idle::IdleConfig> {
+    if !cfg_bool(cfg, "idle_off_enabled", false) {
+        return None;
+    }
+    Some(idle::IdleConfig {
         timeout_sec: cfg_i64(cfg, "idle_timeout_sec", 60).clamp(10, 1800) as u32,
         internal_only: cfg_bool(cfg, "idle_internal_only", false),
-        internal_usb_ids: vec![vid],
+        internal_usb_ids: vec![idle_usb_id(cfg)],
         disabled: false,
-    };
-    idle::IdleMonitor::start(idle_cfg, tx)
+    })
+}
+
+fn start_idle(cfg: &JsonValue, tx: Sender<idle::IdleEvent>) -> Option<idle::IdleMonitor> {
+    idle::IdleMonitor::start(idle_config_from(cfg)?, tx)
 }

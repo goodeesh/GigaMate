@@ -1,6 +1,8 @@
 //! Hardware hotkeys: raw HID reports on the vendor interface (port of
 //! `hotkeys.py`'s default specs + custom mapping).
 
+use std::io::{ErrorKind, Read};
+use std::os::unix::io::AsRawFd;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
@@ -97,6 +99,32 @@ pub fn match_report<'a>(
 pub struct HotkeyListener {
     stop: Arc<AtomicBool>,
     handle: Option<JoinHandle<()>>,
+    stop_pipe: Option<(i32, i32)>,
+}
+
+#[repr(C)]
+struct PollFd {
+    fd: i32,
+    events: i16,
+    revents: i16,
+}
+
+const POLLIN: i16 = 0x001;
+
+extern "C" {
+    fn poll(fds: *mut PollFd, nfds: u64, timeout: i32) -> i32;
+    fn pipe(fds: *mut i32) -> i32;
+    fn write(fd: i32, buf: *const std::ffi::c_void, count: usize) -> isize;
+    fn close(fd: i32) -> i32;
+}
+
+fn create_pipe() -> Option<(i32, i32)> {
+    let mut fds = [0i32; 2];
+    if unsafe { pipe(fds.as_mut_ptr()) } == 0 {
+        Some((fds[0], fds[1]))
+    } else {
+        None
+    }
 }
 
 impl HotkeyListener {
@@ -104,15 +132,39 @@ impl HotkeyListener {
         let node = crate::hid::find_vendor_node()?;
         let stop = Arc::new(AtomicBool::new(false));
         let stop_thread = stop.clone();
+        let stop_pipe = create_pipe();
+        let stop_fd = stop_pipe.map(|(read, _)| read).unwrap_or(-1);
         let handle = thread::Builder::new()
             .name("gigamate-hotkeys".into())
             .spawn(move || {
-                use std::io::Read;
                 let Ok(mut file) = std::fs::File::open(&node.path) else {
                     return;
                 };
+                let file_fd = file.as_raw_fd();
                 let mut buf = [0u8; 64];
-                while !stop_thread.load(Ordering::SeqCst) {
+                loop {
+                    if stop_thread.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    if stop_fd >= 0 {
+                        let mut fds = [
+                            PollFd { fd: file_fd, events: POLLIN, revents: 0 },
+                            PollFd { fd: stop_fd, events: POLLIN, revents: 0 },
+                        ];
+                        let ready = unsafe { poll(fds.as_mut_ptr(), 2, -1) };
+                        if ready < 0 {
+                            if std::io::Error::last_os_error().kind() == ErrorKind::Interrupted {
+                                continue;
+                            }
+                            break;
+                        }
+                        if fds[1].revents & POLLIN != 0 {
+                            break;
+                        }
+                        if fds[0].revents & POLLIN == 0 {
+                            continue;
+                        }
+                    }
                     match file.read(&mut buf) {
                         Ok(0) => break,
                         Ok(n) => {
@@ -122,21 +174,41 @@ impl HotkeyListener {
                                 }
                             }
                         }
-                        Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                        Err(err) if err.kind() == ErrorKind::Interrupted => continue,
                         Err(_) => break,
                     }
                 }
             })
             .ok()?;
-        Some(HotkeyListener { stop, handle: Some(handle) })
+        Some(HotkeyListener {
+            stop,
+            handle: Some(handle),
+            stop_pipe,
+        })
     }
 
     pub fn stop(&mut self) {
-        // The reader blocks in read() on the hidraw node; joining it would
-        // hang shutdown until the next keypress. Detach it and let process
-        // exit reap it (same choice as the idle readers).
         self.stop.store(true, Ordering::SeqCst);
-        let _ = self.handle.take();
+        if let Some((_, write_fd)) = self.stop_pipe {
+            let byte = [1u8];
+            unsafe {
+                write(write_fd, byte.as_ptr() as *const _, 1);
+            }
+        }
+        if self.stop_pipe.is_some() {
+            if let Some(handle) = self.handle.take() {
+                let _ = handle.join();
+            }
+        } else {
+            // No self-pipe: the reader blocks in read(2); detach it.
+            let _ = self.handle.take();
+        }
+        if let Some((read_fd, write_fd)) = self.stop_pipe.take() {
+            unsafe {
+                close(read_fd);
+                close(write_fd);
+            }
+        }
     }
 }
 

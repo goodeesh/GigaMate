@@ -24,8 +24,8 @@ def test_gigamate_acpi_exposes_npcf_and_wmbd_aml_attributes():
     assert "gigamate_is_aero_x16_ec_dsmd" in src
     assert "\\\\_SB.PCI0.SBRG.EC0.DSMD" in src
     assert "AERO X16" in src
-    assert '#define DRIVER_VERSION "5.2.0"' in src
-    assert 'PACKAGE_VERSION="5.2.0"' in dkms
+    assert '#define DRIVER_VERSION "5.2.1"' in src
+    assert 'PACKAGE_VERSION="5.2.1"' in dkms
 
 
 def test_gigamate_acpi_builds_against_running_kernel(tmp_path):

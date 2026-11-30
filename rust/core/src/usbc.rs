@@ -515,6 +515,17 @@ impl Usbc {
         fast_poll_for(&self.last)
     }
 
+    /// `usbc_power.shutdown`: restore the stock ACPI profile before the core
+    /// exits or suspends while a budget is applied.
+    pub fn shutdown(&mut self, io: &mut dyn UsbcIo, cfg: &JsonValue) {
+        if !self.applied {
+            return;
+        }
+        let live = io.acpi_profile();
+        self.restore_stock(io, cfg, live);
+        self.reset_applied_tracking();
+    }
+
     pub fn state(&self) -> JsonValue {
         self.last.to_json()
     }
@@ -533,9 +544,12 @@ impl Usbc {
     }
 
     fn restore_stock(&mut self, io: &mut dyn UsbcIo, cfg: &JsonValue, live_profile: Option<i64>) {
-        let mut restore = self.stock_profile;
+        // Config mirrors the daemon's applied-profile shadow (automation and
+        // user switches update it), so it wins over the profile captured at
+        // engage time. Python passed the same shadow into `_restore_stock`.
+        let mut restore = cfg_i64(cfg, "acpi_profile").filter(|p| valid_profile(*p));
         if restore.is_none() {
-            restore = cfg_i64(cfg, "acpi_profile");
+            restore = self.stock_profile;
         }
         if restore.is_none() {
             restore = live_profile;

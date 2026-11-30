@@ -120,6 +120,13 @@ impl AutomationState {
         self.applied
     }
 
+    /// `daemon._mark_profile_synced`: a user-initiated switch holds
+    /// follow-system for the grace window and seeds the seen profile.
+    pub fn mark_synced(&mut self, profile_id: i64, now: f64) {
+        self.applied = Some(profile_id);
+        self.sync_until = now + PROFILE_SYNC_GRACE_SEC;
+    }
+
     /// Keep a deferred AC profile alive while a rail transition owns the EC.
     pub fn hold_pending(&mut self, now: f64, grace_sec: f64) {
         if let Some((target, sync_sys, deadline)) = self.pending {

@@ -117,6 +117,21 @@ pub fn show_backlight(pct: i64, icon: &str) {
     });
 }
 
+/// `daemon._run_profile_automation`'s conflict notification: a plain
+/// `notify-send`, matching the Python tray's wording and behaviour.
+pub fn notify_external(title: &str, body: &str) {
+    let (title, body) = (title.to_string(), body.to_string());
+    spawn(move || {
+        let _ = std::process::Command::new("notify-send")
+            .arg(&title)
+            .arg(&body)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

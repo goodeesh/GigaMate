@@ -80,11 +80,11 @@ pub fn read_trim(path: &str) -> Option<String> {
     std::fs::read_to_string(path).ok().map(|s| s.trim().to_string())
 }
 
-/// Write `value` (plus newline) to a sysfs path.
+/// Write `value` (plus newline) to a sysfs/proc path in one call: sysfs
+/// `store` handlers reject a separate trailing newline.
 pub fn write_value(path: &str, value: &str) -> std::io::Result<()> {
     use std::io::Write;
     let mut f = std::fs::OpenOptions::new().write(true).truncate(true).open(path)?;
-    f.write_all(value.as_bytes())?;
-    f.write_all(b"\n")?;
+    f.write_all(format!("{value}\n").as_bytes())?;
     f.flush()
 }

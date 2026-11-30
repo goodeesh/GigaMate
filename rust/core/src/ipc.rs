@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum IpcCommand {
@@ -24,8 +25,27 @@ pub fn parse_command(line: &str) -> Option<IpcCommand> {
     }
 }
 
+/// Core-command socket. Must *not* be the Center GUI's socket: Center unlinks
+/// and binds its own path, and a second owner would steal activations and
+/// remove Center's socket on shutdown.
 pub fn socket_path() -> PathBuf {
+    crate::world::runtime_dir().join(format!("gigamate-core-{}.sock", crate::world::uid()))
+}
+
+/// Center's single-instance/activation socket (owned by the GUI).
+pub fn center_socket_path() -> PathBuf {
     crate::world::runtime_dir().join(format!("gigamate-center-{}.sock", crate::world::uid()))
+}
+
+/// `daemon.open_center`: activate an existing Center, else tell the caller to
+/// spawn one. Center does not acknowledge ACTIVATE, so a successful send is
+/// the signal.
+pub fn activate_center() -> bool {
+    let Ok(mut stream) = UnixStream::connect(center_socket_path()) else {
+        return false;
+    };
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(800)));
+    stream.write_all(b"ACTIVATE\n").is_ok()
 }
 
 pub fn lock_path() -> PathBuf {
