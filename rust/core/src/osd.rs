@@ -122,13 +122,17 @@ pub fn show_backlight(pct: i64, icon: &str) {
 pub fn notify_external(title: &str, body: &str) {
     let (title, body) = (title.to_string(), body.to_string());
     spawn(move || {
-        let _ = std::process::Command::new("notify-send")
+        if let Ok(mut child) = std::process::Command::new("notify-send")
             .arg(&title)
             .arg(&body)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
-            .spawn();
+            .spawn()
+        {
+            // Reap here: the thread is already detached from the core loop.
+            let _ = child.wait();
+        }
     });
 }
 

@@ -269,12 +269,7 @@ impl Runtime {
         if ipc::activate_center() {
             return;
         }
-        let _ = Command::new("gigamate")
-            .arg("center")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn();
+        spawn_center();
     }
 
     fn tooltip(&self) -> String {
@@ -994,6 +989,23 @@ impl usbc::UsbcIo for CoreUsbcIo {
 
 // ──────────────────────────────────────────── main ──
 
+/// Spawn Center detached and reap it off-thread: an unwaited `Child` would
+/// stay a zombie until the core exits (one per tray click).
+fn spawn_center() {
+    let mut cmd = Command::new("gigamate");
+    cmd.arg("center")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    if let Ok(mut child) = cmd.spawn() {
+        let _ = std::thread::Builder::new()
+            .name("gigamate-reap".into())
+            .spawn(move || {
+                let _ = child.wait();
+            });
+    }
+}
+
 fn main() {
     unsafe {
         signal(15, on_signal as *const () as usize);
@@ -1002,7 +1014,7 @@ fn main() {
     if !ipc::instance_lock_acquired() {
         // Another tray/core instance owns the session: raise Center instead.
         if !ipc::activate_center() {
-            let _ = Command::new("gigamate").arg("center").spawn();
+            spawn_center();
         }
         return;
     }
@@ -1028,7 +1040,7 @@ fn main() {
     let mut rt = Runtime::new();
     let activate: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {
         if !ipc::activate_center() {
-            let _ = Command::new("gigamate").arg("center").spawn();
+            spawn_center();
         }
     });
     rt.tray = sni::start("gigamate", "GigaMate starting…", activate);
