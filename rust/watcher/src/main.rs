@@ -230,7 +230,7 @@ fn main() {
             == Some("active");
     tuner.reset_legacy_mem_pin(&mut io, awake);
     let mut last_tuning_json = String::new();
-    let mut was_asleep = !awake;
+    let mut was_gated = world::gate_gated();
     eprintln!("{prog}: started (mode {}, gated={})", cfg.get_str("dgpu_power_mode").unwrap_or("?"), world::gate_gated());
 
     while !STOP.load(Ordering::SeqCst) {
@@ -298,8 +298,14 @@ fn main() {
             }
         }
 
-        let asleep = inputs.gated || inputs.rstatus.as_deref() != Some("active");
-        let force_apply = was_asleep && !asleep;
+        // Python treats only the settled "suspended" state as asleep; the
+        // transient "suspending" must not wipe the applied tuning, otherwise
+        // every autosuspend attempt triggers a forced re-apply that wakes the
+        // dGPU again (observed as a ~20 s probe+apply loop).
+        let asleep = inputs.gated || inputs.rstatus.as_deref() == Some("suspended");
+        // Force only when the rail comes back: a gated dGPU lost its NVML
+        // state, an RTD3-suspended one did not.
+        let force_apply = was_gated && !inputs.gated;
         tuner.tick(&mut io, &desired, asleep, force_apply);
         let tuning_json = tuner.status_json();
         if tuning_json != last_tuning_json {
@@ -308,7 +314,7 @@ fn main() {
             }
             last_tuning_json = tuning_json;
         }
-        was_asleep = asleep;
+        was_gated = inputs.gated;
 
         // Cap at 5 s: config edits (undervolt etc.) must apply promptly; the
         // 30 s steady tier is revisited with inotify on the config file.
