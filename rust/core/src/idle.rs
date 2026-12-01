@@ -491,6 +491,19 @@ impl IdleMonitor {
         })
     }
 
+    /// Reset the inactivity countdown without emitting an `Active` event
+    /// (called when an explicit RGB color/brightness or profile-RGB change
+    /// lights up the keyboard so it stays visible for the full timeout).
+    pub fn reset_idle_timer(&self) {
+        let now = self.shared.now();
+        let mut state = self.shared.lock();
+        state.last_activity = now;
+        state.idle = false;
+        state.hot = 0;
+        drop(state);
+        self.shared.wake.notify_all();
+    }
+
     pub fn stop(&mut self) {
         if !self.running {
             return;
@@ -556,6 +569,9 @@ struct PollFd {
 }
 
 const POLLIN: i16 = 0x001;
+const POLLERR: i16 = 0x008;
+const POLLHUP: i16 = 0x010;
+const POLLNVAL: i16 = 0x020;
 
 extern "C" {
     fn poll(fds: *mut PollFd, nfds: u64, timeout: i32) -> i32;
@@ -605,7 +621,10 @@ fn reader_loop(path: PathBuf, shared: Arc<Shared>, tx: Sender<IdleEvent>, stop_f
                 }
                 break;
             }
-            if fds[1].revents & POLLIN != 0 {
+            if fds[1].revents & (POLLIN | POLLERR | POLLHUP | POLLNVAL) != 0 {
+                break;
+            }
+            if fds[0].revents & (POLLERR | POLLHUP | POLLNVAL) != 0 {
                 break;
             }
             if fds[0].revents & POLLIN == 0 {

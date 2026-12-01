@@ -4,7 +4,7 @@ pkgname=('gigamate' 'gigamate-dkms')
 pkgver=@PKGVER@
 pkgrel=1
 pkgdesc="Gigabyte laptop management for Linux — keyboard RGB, fan monitoring, power profiles, and dGPU tuning"
-arch=('any')
+arch=('x86_64')
 makedepends=('rust')
 url='https://github.com/goodeesh/GigaMate'
 license=('MIT')
@@ -16,7 +16,7 @@ build() {
 }
 
 package_gigamate() {
-    depends=('python' 'python-pyqt6' 'python-evdev' 'polkit' 'gigamate-dkms')
+    depends=('python' 'python-pyqt6' 'polkit' 'gigamate-dkms')
     install=gigamate.install
 
     mkdir -p "$pkgdir/usr"
@@ -26,6 +26,7 @@ package_gigamate() {
 
 package_gigamate-dkms() {
     pkgdesc="GigaMate ACPI kernel driver (DKMS)"
+    arch=('any')
     depends=('dkms')
     optdepends=(
         'linux-headers: build module for default Arch kernel'

@@ -28,7 +28,7 @@ import queue
 import threading
 import time
 import logging
-from typing import Optional
+from typing import Any, Dict, Optional
 
 from PyQt6.QtCore import QSize, Qt, QTimer, pyqtSignal
 from PyQt6.QtWidgets import (
@@ -42,12 +42,32 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from ... import dgpu_gate, dgpu_tune, usbc_power
-from ...acpi import GIGAMATE_ACPI_SYSFS
-from ...battery import get_battery_manager
-from ...config import load as load_config, update_config
-from ...gpu import get_gpu_state, gpu_status_text
-from .. import icons
+from gigamate.ui import icons, ipc_client
+from ..constants import (
+    DGPU_DISCLAIMER_TEXT,
+    DGPU_DISCLAIMER_TITLE,
+    DGPU_MAX_CLOCK_HEADROOM,
+    DGPU_MAX_CLOCK_MHZ,
+    DGPU_MAX_CLOCK_SPAN,
+    DGPU_MAX_OFFSET_MHZ,
+    DGPU_MEM_OFFSET_MAX_MHZ,
+    DGPU_MEM_OFFSET_MIN_MHZ,
+    DGPU_MODE_AUTO,
+    DGPU_MODE_ECO,
+    DGPU_MODE_OPTIMUS,
+    DGPU_TRANSITION_STALE_SEC,
+    DGPU_VALID_MODES,
+    USBC_DEFAULT_BUFFER_PCT,
+    USBC_DISCLAIMER_TEXT,
+    USBC_DISCLAIMER_TITLE,
+    USBC_MAX_BUFFER_PCT,
+    USBC_MIN_BUFFER_PCT,
+    USBC_MIN_PD_WATTS,
+    UsbcBudgetEnvelope,
+    clamp_usbc_split,
+    compute_usbc_budget_envelope,
+    format_gpu_status_text,
+)
 from ..flow_layout import FlowContainer
 from ..theme import THEME
 from ..widgets import (
@@ -72,17 +92,22 @@ class GpuPage(QWidget):
     """dGPU undervolt, max-clock and memory-clock controls (apply only awake)."""
 
     navigate_requested = pyqtSignal(str)
-    _POLL_TICKS = 8  # refresh the applied state roughly every ~12 s (8 * 1.5 s)
+    _POLL_TICKS = 8  # refresh tuning bounds roughly every ~12 s (8 * 1.5 s)
+    _CAPS_TTL_SEC = 15.0
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self._accent_hex = THEME.primary
         self._woke_from_auto = False
         self._tick_count = 0
-        self._hw: dict = {}
+        self._last_snapshot: Dict[str, Any] = {}
+        self._last_caps: Dict[str, Any] = {}
+        self._caps_fetched_at: float = 0.0
+        self._cfg: Dict[str, Any] = {}
+        self._hw: Dict[str, Any] = {}
         self._observed_ceiling = 0
-        self._normal_max = dgpu_tune.MAX_CLOCK_MHZ
-        self._normal_min = max(300, dgpu_tune.MAX_CLOCK_MHZ - dgpu_tune.MAX_CLOCK_SPAN)
+        self._normal_max = DGPU_MAX_CLOCK_MHZ
+        self._normal_min = max(300, DGPU_MAX_CLOCK_MHZ - DGPU_MAX_CLOCK_SPAN)
         # Config values currently mirrored into the widgets. Sliders are only
         # repositioned when this changes (and never mid-drag), so a background
         # refresh never yanks a handle out from under the user.
@@ -91,21 +116,11 @@ class GpuPage(QWidget):
         self._mem_offset_cfg_key = None
         self._usbc_cfg_key = None
         self._usbc_buf_cfg_key = None
-        self._usbc_env: Optional[usbc_power.BudgetEnvelope] = None
+        self._usbc_env: Optional[UsbcBudgetEnvelope] = None
         self._usbc_preview_total_w: int = 100
         self._usbc_preview_mode: bool = False
-        # NVML probe cache + wake-transition tracking. Probing is an NVML open,
-        # so it is limited to reloads and wake transitions (see _recompute_normal_max).
-        self._probed: dict = {}
-        self._was_awake = False
         self._gpu_awake = False
-        self._holders_results = queue.Queue()
-        self._holders_busy = False
-        self._holders_checked_at = None
-        self._holders = []
-        self._holders_timer = QTimer(self)
-        self._holders_timer.setInterval(100)
-        self._holders_timer.timeout.connect(self._collect_holders)
+        self._holders: list[str] = []
         self._gate_supported: Optional[bool] = None
         self._gate_buttons: dict[str, QPushButton] = {}
         self._gate_results: queue.Queue = queue.Queue()
@@ -113,14 +128,6 @@ class GpuPage(QWidget):
         self._controls_enabled: bool = False
         self._mem_controls_enabled: bool = False
         self._is_gated: bool = False
-        # ``is_gpu_wedged`` runs a ``systemctl show`` query, so it is refreshed in
-        # the background and reused between ticks. On the Qt thread it used to
-        # block twice per 1.5 s tick — exactly while gate-on restarts
-        # nvidia-powerd, when that query is slowest.
-        self._wedged = False
-        self._wedged_checked_at: Optional[float] = None
-        self._wedged_busy = False
-        self._wedged_results: queue.Queue = queue.Queue()
         self._gate_timer = QTimer(self)
         self._gate_timer.setInterval(100)
         self._gate_timer.timeout.connect(self._collect_gate_result)
@@ -128,109 +135,162 @@ class GpuPage(QWidget):
         self._usbc_save_timer.setSingleShot(True)
         self._usbc_save_timer.setInterval(300)
         self._usbc_save_timer.timeout.connect(self._commit_usbc_settings)
-        self._init_ui()
 
-        # Prime the watcher state before the first timer tick so the dGPU-asleep
-        # fallback has valid data from the very first _refresh call.
-        try:
-            self._hw = dgpu_tune.read_state_file() or {}
-        except Exception:
-            pass
+        # Prime cached snapshot/capabilities before building UI so cards have
+        # initial state without touching hardware directly.
+        self._fetch_capabilities(force=True)
+        self._fetch_snapshot()
+        self._init_ui()
 
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._on_tick)
         self.timer.start(1500)
 
+    # ── IPC state helpers ──
+    def _fetch_snapshot(self) -> Dict[str, Any]:
+        try:
+            snap = ipc_client.snapshot()
+        except Exception:  # noqa: BLE001
+            snap = {}
+        if isinstance(snap, dict) and snap.get("ok"):
+            self._last_snapshot = snap
+            cfg = snap.get("config")
+            if isinstance(cfg, dict):
+                self._cfg = cfg
+            dgpu = snap.get("dgpu")
+            if isinstance(dgpu, dict):
+                tuning = dgpu.get("tuning")
+                self._hw = tuning if isinstance(tuning, dict) else {}
+            else:
+                self._hw = {}
+            return snap
+        return self._last_snapshot
+
+    def _fetch_capabilities(self, force: bool = False) -> Dict[str, Any]:
+        now = time.monotonic()
+        if (
+            not force
+            and self._last_caps
+            and (now - self._caps_fetched_at) < self._CAPS_TTL_SEC
+        ):
+            return self._last_caps
+        try:
+            caps = ipc_client.get_capabilities()
+        except Exception:  # noqa: BLE001
+            caps = {}
+        if isinstance(caps, dict) and caps.get("ok"):
+            self._last_caps = caps
+            self._caps_fetched_at = now
+        return self._last_caps
+
+    def _get_config(self) -> Dict[str, Any]:
+        if isinstance(self._cfg, dict) and self._cfg:
+            return self._cfg
+        try:
+            res = ipc_client.get_config()
+        except Exception:  # noqa: BLE001
+            res = {}
+        if isinstance(res, dict) and res.get("ok") and isinstance(res.get("config"), dict):
+            self._cfg = res["config"]
+        return self._cfg
+
+    def _patch_config(self, patch: Dict[str, Any]) -> Dict[str, Any]:
+        try:
+            res = ipc_client.patch_config(patch)
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": str(exc)}
+        if isinstance(res, dict) and res.get("ok"):
+            self._cfg = {**self._cfg, **patch}
+        return res if isinstance(res, dict) else {"ok": False, "error": "invalid_response"}
+
+    def _gpu_info(self) -> Dict[str, Any]:
+        snap = self._last_snapshot if isinstance(self._last_snapshot, dict) else {}
+        caps = self._last_caps if isinstance(self._last_caps, dict) else {}
+        dgpu = snap.get("dgpu") if isinstance(snap.get("dgpu"), dict) else {}
+        tuning = dgpu.get("tuning") if isinstance(dgpu.get("tuning"), dict) else {}
+        policy = dgpu.get("policy") if isinstance(dgpu.get("policy"), dict) else {}
+        transition = dgpu.get("transition") if isinstance(dgpu.get("transition"), dict) else {}
+
+        present = bool(dgpu.get("present", caps.get("has_dgpu", False)))
+        vendor = str(caps.get("gpu_vendor") or ("nvidia" if present else "")).lower()
+        gated = bool(dgpu.get("gated", False))
+        rstatus = dgpu.get("runtime_status")
+        if gated:
+            status = "gated_off"
+        elif isinstance(rstatus, str) and rstatus:
+            status = rstatus
+        else:
+            status = "unknown"
+        power_state = tuning.get("power_state")
+        if not isinstance(power_state, str):
+            power_state = None
+        bdf = str(dgpu.get("bdf") or "")
+        wedged = bool(policy.get("last_reason") == "gpu_wedged")
+        transition_running = bool(
+            snap.get("transition_running")
+            or dgpu.get("transition_running")
+            or transition.get("running")
+        )
+        ac_online = snap.get("ac_online")
+        if not isinstance(ac_online, bool):
+            bat = snap.get("battery") if isinstance(snap.get("battery"), dict) else {}
+            ac_online = bat.get("ac_online") if isinstance(bat.get("ac_online"), bool) else True
+
+        return {
+            "present": present,
+            "vendor": vendor,
+            "gated": gated,
+            "status": status,
+            "power_state": power_state,
+            "bdf": bdf,
+            "wedged": wedged,
+            "policy": policy,
+            "transition": transition,
+            "transition_running": transition_running,
+            "tuning": tuning,
+            "ac_online": ac_online,
+            "displays": dgpu.get("displays") if isinstance(dgpu.get("displays"), list) else [],
+        }
+
     # ── lifecycle ──
     def reload_from_config(self) -> None:
-        """Re-mirror the config into the controls (cheap; safe on activation).
-
-        Runs on window activation and on config file changes, so it must never
-        force a probe: an NVML probe is a privileged helper call, and forcing one
-        here blocked the Qt thread for seconds whenever the dGPU was waking up.
-        The page only probes through ``probe_if_awake`` (which refuses during a
-        power transition) and only when the cache is cold or the GPU just woke.
-        """
-        # Force a fresh mirror of the config into the sliders.
+        """Re-mirror config and live daemon snapshot into the controls."""
         self._uv_cfg_key = None
         self._max_cfg_key = None
         self._mem_offset_cfg_key = None
         self._usbc_cfg_key = None
         self._usbc_buf_cfg_key = None
-        # Load the watcher state file first so self._hw is populated before the
-        # first _refresh. This ensures the dGPU-asleep fallback (reading
-        # supported/device from the state file rather than from an NVML probe)
-        # is available on the very first render.
         self._gate_supported = None
+        self._fetch_capabilities(force=True)
         self._read_published()
         self._refresh(recheck_gate=True)
-        # A second cheap read picks up the wake transition with _gpu_awake set,
-        # so the one allowed post-wake probe happens here, not on a later tick.
-        self._read_published()
-        self._refresh()
 
     def _read_published(self, force_probe: bool = False) -> None:
-        """Refresh the read-only data this page shows, from the state file.
-
-        The live offset and the applied values come from the state file the
-        watcher publishes, so a refresh costs a file read and — crucially — never
-        touches NVML. NVML takes a power-management reference on the dGPU, so a
-        UI that polled it would resume a card the kernel had deliberately powered
-        down; that is exactly how this page used to stop a laptop's dGPU from
-        sleeping. Probing is therefore limited to the cases listed in
-        ``_recompute_normal_max`` and only while the dGPU is awake.
-        """
-        try:
-            state = dgpu_tune.read_state_file() or {}
-        except Exception:
-            state = {}
-        self._hw = state
-        self._recompute_normal_max(force=force_probe)
+        """Refresh the cached daemon snapshot and recompute tuning bounds."""
+        _ = force_probe
+        self._fetch_snapshot()
+        self._recompute_normal_max()
 
     def _recompute_normal_max(self, force: bool = False) -> None:
-        """Track the highest reported GPU max clock and add headroom.
-
-        ``nvmlDeviceGetMaxClockInfo`` is power-state dependent (lower when idle),
-        so we keep a high-water mark plus headroom; this makes the slider's top
-        genuinely mean "unlocked" even under load.
-
-        A probe costs an NVML open behind a privileged helper call, so it only
-        happens when it can change something: on an explicit reload, when nothing
-        is cached yet, or on a wake transition. It goes through ``probe_if_awake``
-        so it can never run while a dGPU power transition is in progress — the
-        old ``probe(force=True)`` here bypassed that gate and froze the UI for
-        the whole 10-45 s gate-on after AC was connected.
-        """
-        probed = self._probed
-        awake = self._gpu_awake
+        """Track the highest reported GPU max clock and add headroom."""
+        _ = force
         prev_range = (self._normal_min, self._normal_max)
-        want_probe = force or not probed or (awake and not self._was_awake)
-        self._was_awake = awake
-        if want_probe and awake:
-            try:
-                probed = dgpu_tune.probe_if_awake(force=True)
-            except Exception:
-                probed = dict(self._probed)
-            self._probed = probed
-        if not probed:
-            # Nothing cached and the GPU is asleep: fall back to the gated probe
-            # (cheap while suspended) so the sliders still have a sane range.
-            try:
-                probed = dgpu_tune.probe_if_awake()
-            except Exception:
-                probed = {}
-            self._probed = probed
-        ceiling = probed.get("gpu_max_clock_mhz")
-        if ceiling:
-            self._observed_ceiling = max(self._observed_ceiling, int(ceiling))
+        ceiling = (
+            self._hw.get("gpu_max_clock_mhz")
+            or self._hw.get("max_clock_mhz")
+            or 0
+        )
+        try:
+            ceiling_int = int(ceiling)
+        except (TypeError, ValueError):
+            ceiling_int = 0
+        if ceiling_int > 0:
+            self._observed_ceiling = max(self._observed_ceiling, ceiling_int)
         if self._observed_ceiling <= 0:
             self._observed_ceiling = 3000  # sensible fallback if unreadable
-        self._normal_max = self._observed_ceiling + dgpu_tune.MAX_CLOCK_HEADROOM
-        self._normal_min = max(300, self._observed_ceiling - dgpu_tune.MAX_CLOCK_SPAN)
-        if (self._normal_min, self._normal_max) != prev_range:
-            # Only touch the slider when the range really moved, and drop the
-            # mirror memo so _sync_max_controls re-applies its own (possibly
-            # widened) range instead of being skipped as "already up to date".
+        self._normal_max = self._observed_ceiling + DGPU_MAX_CLOCK_HEADROOM
+        self._normal_min = max(300, self._observed_ceiling - DGPU_MAX_CLOCK_SPAN)
+        if (self._normal_min, self._normal_max) != prev_range and hasattr(self, "max_slider"):
             self.max_slider.setRange(self._normal_min, self._normal_max)
             self._max_cfg_key = None
 
@@ -241,16 +301,14 @@ class GpuPage(QWidget):
     def _on_tick(self) -> None:
         if not self.isVisible():
             return
-        try:
-            if dgpu_gate.is_transition_in_progress():
-                return
-        except Exception:  # noqa: BLE001
-            pass
+        self._fetch_snapshot()
+        if self._gpu_info().get("transition_running"):
+            self._sync_power_gate_card(recheck_supported=False)
+            return
         self._tick_count += 1
         if self._tick_count % self._POLL_TICKS == 0:
-            # A file read only: the refresh must never wake a sleeping dGPU.
-            self._read_published()
-        self._refresh()
+            self._recompute_normal_max()
+        self._refresh(fetch=False)
 
     def set_accent(self, accent_hex: str) -> None:
         self._accent_hex = accent_hex
@@ -504,10 +562,10 @@ class GpuPage(QWidget):
         box.addLayout(buf_hdr)
 
         self.usbc_buffer_slider = M3Slider(Qt.Orientation.Horizontal, ignore_wheel=True)
-        self.usbc_buffer_slider.setRange(usbc_power.MIN_BUFFER_PCT, usbc_power.MAX_BUFFER_PCT)
+        self.usbc_buffer_slider.setRange(USBC_MIN_BUFFER_PCT, USBC_MAX_BUFFER_PCT)
         self.usbc_buffer_slider.setSingleStep(1)
         self.usbc_buffer_slider.setPageStep(5)
-        self.usbc_buffer_slider.setValue(usbc_power.DEFAULT_BUFFER_PCT)
+        self.usbc_buffer_slider.setValue(USBC_DEFAULT_BUFFER_PCT)
         self.usbc_buffer_slider.valueChanged.connect(self._on_usbc_buffer_changed)
         self.usbc_buffer_slider.sliderReleased.connect(self._commit_usbc_settings)
         box.addWidget(self.usbc_buffer_slider)
@@ -542,11 +600,12 @@ class GpuPage(QWidget):
         return self.usbc_budget_card
 
     def _on_usbc_toggled(self, checked: bool) -> None:
-        if checked and not load_config().get("usbc_power_budget_disclaimer_accepted", False):
+        cfg = self._get_config()
+        if checked and not cfg.get("usbc_power_budget_disclaimer_accepted", False):
             reply = QMessageBox.warning(
                 self,
-                usbc_power.DISCLAIMER_TITLE,
-                usbc_power.DISCLAIMER_TEXT,
+                USBC_DISCLAIMER_TITLE,
+                USBC_DISCLAIMER_TEXT,
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
                 QMessageBox.StandardButton.Cancel,
             )
@@ -555,20 +614,24 @@ class GpuPage(QWidget):
                 self.usbc_switch.setChecked(False)
                 self.usbc_switch.blockSignals(False)
                 return
-            update_config(
-                lambda c: {
-                    **c,
+            self._patch_config(
+                {
                     "usbc_power_budget_disclaimer_accepted": True,
                     "usbc_power_budget_enabled": True,
                 }
             )
         else:
-            update_config(lambda c: {**c, "usbc_power_budget_enabled": bool(checked)})
+            self._patch_config({"usbc_power_budget_enabled": bool(checked)})
+        try:
+            ipc_client.usbc_apply()
+        except Exception:  # noqa: BLE001
+            pass
+        self._fetch_snapshot()
         self._sync_usbc_budget_card()
 
     def _on_usbc_split_changed(self, value: int) -> None:
         if self._usbc_env is not None and self._usbc_env.supported:
-            gpu_w, cpu_w = usbc_power.clamp_split(value, self._usbc_env)
+            gpu_w, cpu_w = clamp_usbc_split(value, self._usbc_env)
             buf_w = self._usbc_env.buffer_w
             total_w = self._usbc_preview_total_w
         else:
@@ -588,10 +651,10 @@ class GpuPage(QWidget):
         self._usbc_save_timer.start()
 
     def _on_usbc_buffer_changed(self, value: int) -> None:
-        pct = max(usbc_power.MIN_BUFFER_PCT, min(usbc_power.MAX_BUFFER_PCT, int(value)))
+        pct = max(USBC_MIN_BUFFER_PCT, min(USBC_MAX_BUFFER_PCT, int(value)))
         tgp_w, max_w, has_ctgp, has_cpu_ppt, has_dyn_boost = self._usbc_hw_caps
         calc_w = self._usbc_preview_total_w if self._usbc_preview_total_w > 0 else None
-        env = usbc_power.compute_budget_envelope(
+        env = compute_usbc_budget_envelope(
             calc_w,
             tgp_w,
             max_w,
@@ -612,7 +675,7 @@ class GpuPage(QWidget):
                 self.usbc_split_slider.blockSignals(True)
                 self.usbc_split_slider.setRange(env.gpu_min_w, env.gpu_max_w)
                 self.usbc_split_slider.blockSignals(False)
-            gpu_w, cpu_w = usbc_power.clamp_split(self.usbc_split_slider.value(), env)
+            gpu_w, cpu_w = clamp_usbc_split(self.usbc_split_slider.value(), env)
             total_w = int(calc_w or 0)
         else:
             self.usbc_split_slider.setEnabled(False)
@@ -635,14 +698,16 @@ class GpuPage(QWidget):
             self._usbc_save_timer.stop()
         val = int(self.usbc_split_slider.value())
         if self._usbc_env is not None and self._usbc_env.supported:
-            val, _ = usbc_power.clamp_split(val, self._usbc_env)
+            val, _ = clamp_usbc_split(val, self._usbc_env)
         buf_pct = max(
-            usbc_power.MIN_BUFFER_PCT,
-            min(usbc_power.MAX_BUFFER_PCT, int(self.usbc_buffer_slider.value())),
+            USBC_MIN_BUFFER_PCT,
+            min(USBC_MAX_BUFFER_PCT, int(self.usbc_buffer_slider.value())),
         )
-        update_config(
-            lambda c: {**c, "usbc_gpu_budget_w": val, "usbc_buffer_pct": buf_pct}
-        )
+        self._patch_config({"usbc_gpu_budget_w": val, "usbc_buffer_pct": buf_pct})
+        try:
+            ipc_client.usbc_apply()
+        except Exception:  # noqa: BLE001
+            pass
         if self._usbc_env is not None and self._usbc_env.supported:
             self._usbc_cfg_key = (val, self._usbc_env.gpu_min_w, self._usbc_env.gpu_max_w)
         self._usbc_buf_cfg_key = buf_pct
@@ -650,31 +715,27 @@ class GpuPage(QWidget):
     def _commit_usbc_split(self) -> None:
         self._commit_usbc_settings()
 
-    def _sync_usbc_budget_card(self, gpu=None) -> None:
+    def _sync_usbc_budget_card(self, gpu: Optional[Dict[str, Any]] = None) -> None:
         if not hasattr(self, "usbc_budget_card"):
             return
-        gpu = gpu if gpu is not None else get_gpu_state()
-        visible = bool(gpu.present and gpu.vendor == "nvidia")
+        gpu_info = gpu if isinstance(gpu, dict) else self._gpu_info()
+        visible = bool(gpu_info.get("present") and gpu_info.get("vendor") == "nvidia")
         self.usbc_budget_card.setVisible(visible)
         if not visible:
             return
 
-        try:
-            cfg = load_config()
-        except Exception:
-            cfg = {}
-        st = usbc_power.read_state_file()
-        src = usbc_power.detect_power_source()
-        caps = usbc_power.read_cached_gpu_caps_only()
+        cfg = self._get_config()
+        snap = self._last_snapshot if isinstance(self._last_snapshot, dict) else {}
+        caps = self._last_caps if isinstance(self._last_caps, dict) else {}
+        st = snap.get("usbc") if isinstance(snap.get("usbc"), dict) else {}
+        ps = snap.get("power_source") if isinstance(snap.get("power_source"), dict) else {}
+        bat = snap.get("battery") if isinstance(snap.get("battery"), dict) else {}
 
-        tgp_w = st.get("default_tgp_w") or caps.default_tgp_w
-        max_w = st.get("max_constraint_w") or caps.max_constraint_w
-        has_cpu_ppt = all(
-            (GIGAMATE_ACPI_SYSFS / n).exists()
-            for n in ("cpu_stapm_w", "cpu_slow_ppt_w", "cpu_fast_ppt_w")
-        )
-        has_ctgp = (GIGAMATE_ACPI_SYSFS / "gpu_ctgp_offset_w").exists()
-        has_dyn_boost = (GIGAMATE_ACPI_SYSFS / "gpu_dynamic_boost").exists()
+        tgp_w = st.get("default_tgp_w")
+        max_w = st.get("max_constraint_w")
+        has_ctgp = bool(st.get("has_ctgp_ctrl", caps.get("has_ctgp_ctrl", False)))
+        has_cpu_ppt = bool(st.get("has_cpu_ppt_ctrl", False))
+        has_dyn_boost = bool(st.get("has_dyn_boost_ctrl", False))
         self._usbc_hw_caps = (tgp_w, max_w, has_ctgp, has_cpu_ppt, has_dyn_boost)
 
         enabled = bool(cfg.get("usbc_power_budget_enabled", False))
@@ -683,10 +744,10 @@ class GpuPage(QWidget):
         self.usbc_switch.blockSignals(False)
 
         saved_buf_pct = int(
-            cfg.get("usbc_buffer_pct", usbc_power.DEFAULT_BUFFER_PCT) or usbc_power.DEFAULT_BUFFER_PCT
+            cfg.get("usbc_buffer_pct", USBC_DEFAULT_BUFFER_PCT) or USBC_DEFAULT_BUFFER_PCT
         )
         saved_buf_pct = max(
-            usbc_power.MIN_BUFFER_PCT, min(usbc_power.MAX_BUFFER_PCT, saved_buf_pct)
+            USBC_MIN_BUFFER_PCT, min(USBC_MAX_BUFFER_PCT, saved_buf_pct)
         )
         if not self.usbc_buffer_slider.isSliderDown() and self._usbc_buf_cfg_key != saved_buf_pct:
             self.usbc_buffer_slider.blockSignals(True)
@@ -694,21 +755,31 @@ class GpuPage(QWidget):
             self.usbc_buffer_slider.blockSignals(False)
             self._usbc_buf_cfg_key = saved_buf_pct
 
-        is_usbc_pd = src.kind == "usbc_pd"
+        src_kind = str(st.get("power_source") or ps.get("kind") or "barrel_ac")
+        detected_w = st.get("detected_wattage_w")
+        if detected_w is None and isinstance(ps.get("watts"), (int, float)) and ps["watts"] > 0:
+            detected_w = int(ps["watts"])
+        elif detected_w is not None:
+            try:
+                detected_w = int(detected_w)
+            except (TypeError, ValueError):
+                detected_w = None
+
+        is_usbc_pd = src_kind == "usbc_pd"
         if is_usbc_pd:
-            if src.detected_wattage_w is not None:
-                if src.detected_wattage_w >= usbc_power.MIN_USBC_PD_WATTS:
-                    self.usbc_charger_pill.setText(f"Detected: {src.detected_wattage_w} W USB-C PD")
+            if detected_w is not None:
+                if detected_w >= USBC_MIN_PD_WATTS:
+                    self.usbc_charger_pill.setText(f"Detected: {detected_w} W USB-C PD")
                     self.usbc_charger_pill.set_tone("info")
                 else:
                     self.usbc_charger_pill.setText(
-                        f"Detected: {src.detected_wattage_w} W USB-C PD (<{usbc_power.MIN_USBC_PD_WATTS} W)"
+                        f"Detected: {detected_w} W USB-C PD (<{USBC_MIN_PD_WATTS} W)"
                     )
                     self.usbc_charger_pill.set_tone("warning")
             else:
                 self.usbc_charger_pill.setText("Detected: USB-C PD (unknown W)")
                 self.usbc_charger_pill.set_tone("warning")
-        elif src.kind == "barrel_ac":
+        elif src_kind == "barrel_ac":
             self.usbc_charger_pill.setText("Detected: Barrel AC")
             self.usbc_charger_pill.set_tone("neutral")
         else:
@@ -716,9 +787,9 @@ class GpuPage(QWidget):
             self.usbc_charger_pill.set_tone("neutral")
 
         preview_mode = not is_usbc_pd
-        calc_w = src.detected_wattage_w if is_usbc_pd else 100
+        calc_w = detected_w if is_usbc_pd else 100
         active_buf_pct = int(self.usbc_buffer_slider.value())
-        env = usbc_power.compute_budget_envelope(
+        env = compute_usbc_budget_envelope(
             calc_w,
             tgp_w,
             max_w,
@@ -737,7 +808,7 @@ class GpuPage(QWidget):
 
         saved_gpu_w = int(cfg.get("usbc_gpu_budget_w", env.default_gpu_w or 55) or 55)
         if env.supported:
-            target_gpu_w, _ = usbc_power.clamp_split(saved_gpu_w, env)
+            target_gpu_w, _ = clamp_usbc_split(saved_gpu_w, env)
             can_slide = env.gpu_max_w > env.gpu_min_w
             self.usbc_split_slider.setEnabled(can_slide)
             if not self.usbc_split_slider.isSliderDown():
@@ -753,7 +824,7 @@ class GpuPage(QWidget):
                     self.usbc_split_slider.setValue(target_gpu_w)
                     self.usbc_split_slider.blockSignals(False)
                     self._usbc_cfg_key = (target_gpu_w, env.gpu_min_w, env.gpu_max_w)
-            disp_gpu_w, disp_cpu_w = usbc_power.clamp_split(self.usbc_split_slider.value(), env)
+            disp_gpu_w, disp_cpu_w = clamp_usbc_split(self.usbc_split_slider.value(), env)
         else:
             self.usbc_split_slider.setEnabled(False)
             disp_gpu_w = env.gpu_min_w
@@ -767,10 +838,16 @@ class GpuPage(QWidget):
         bar_cpu_w = disp_cpu_w
         dimmed = preview_mode or not enabled
 
+        bat_present = bool(st.get("bat_present", bat.get("present", False)))
+        bat_status = str(st.get("bat_status") or bat.get("status") or "")
+        bat_power_w = st.get("bat_power_w")
+        if bat_power_w is None:
+            bat_power_w = bat.get("power_w")
         bat_note = ""
-        if src.bat_present and src.bat_power_w is not None:
-            bat_note = f"Battery: {src.bat_status} ({src.bat_power_w:+.1f} W)"
+        if bat_present and isinstance(bat_power_w, (int, float)):
+            bat_note = f"Battery: {bat_status} ({float(bat_power_w):+.1f} W)"
 
+        gated_off = bool(gpu_info.get("gated"))
         if not enabled:
             self.usbc_state_pill.setText("Off · Stock 30 W cap on USB-C")
             self.usbc_state_pill.set_tone("neutral")
@@ -801,10 +878,10 @@ class GpuPage(QWidget):
                 f"color: {THEME.on_surface_variant}; font-size: {THEME.text_caption}px; font-weight: 500; background: transparent;"
             )
         elif is_usbc_pd and not env.supported:
-            self.usbc_state_pill.setText(f"Charger < {usbc_power.MIN_USBC_PD_WATTS} W · Stock 30 W")
+            self.usbc_state_pill.setText(f"Charger < {USBC_MIN_PD_WATTS} W · Stock 30 W")
             self.usbc_state_pill.set_tone("warning")
             self.usbc_status_lbl.setText(
-                f"Detected USB-C charger is below {usbc_power.MIN_USBC_PD_WATTS} W; keeping stock 30 W cap."
+                f"Detected USB-C charger is below {USBC_MIN_PD_WATTS} W; keeping stock 30 W cap."
             )
             self.usbc_status_lbl.setStyleSheet(
                 f"color: {THEME.warning}; font-size: {THEME.text_caption}px; font-weight: 500; background: transparent;"
@@ -846,7 +923,7 @@ class GpuPage(QWidget):
             self.usbc_status_lbl.setStyleSheet(
                 f"color: {THEME.info}; font-size: {THEME.text_caption}px; font-weight: 500; background: transparent;"
             )
-        elif is_usbc_pd and gpu.gated_off:
+        elif is_usbc_pd and gated_off:
             self.usbc_state_pill.setText("Standby · dGPU Gated Off")
             self.usbc_state_pill.set_tone("gated")
             self.usbc_status_lbl.setText("Engages automatically once the dGPU powers back on.")
@@ -870,11 +947,11 @@ class GpuPage(QWidget):
                 f"color: {THEME.warning}; font-size: {THEME.text_caption}px; font-weight: 500; background: transparent;"
             )
         else:
-            src_label = "Barrel AC" if src.kind == "barrel_ac" else "Battery"
+            src_label = "Barrel AC" if src_kind == "barrel_ac" else "Battery"
             self.usbc_state_pill.setText(f"Standby · On {src_label}")
             self.usbc_state_pill.set_tone("neutral")
             self.usbc_status_lbl.setText(
-                f"Enabled for >= {usbc_power.MIN_USBC_PD_WATTS} W USB-C PD (showing 100 W preview while on {src_label})."
+                f"Enabled for >= {USBC_MIN_PD_WATTS} W USB-C PD (showing 100 W preview while on {src_label})."
             )
             self.usbc_status_lbl.setStyleSheet(
                 f"color: {THEME.on_surface_variant}; font-size: {THEME.text_caption}px; font-weight: 500; background: transparent;"
@@ -953,7 +1030,7 @@ class GpuPage(QWidget):
 
         self.uv_slider = M3Slider(Qt.Orientation.Horizontal, ignore_wheel=True)
         self.uv_slider.setMinimum(0)
-        self.uv_slider.setMaximum(dgpu_tune.MAX_OFFSET_MHZ)
+        self.uv_slider.setMaximum(DGPU_MAX_OFFSET_MHZ)
         self.uv_slider.setSingleStep(5)
         self.uv_slider.setValue(0)
         self.uv_slider.valueChanged.connect(self._on_uv_slider)
@@ -1056,7 +1133,7 @@ class GpuPage(QWidget):
         box.addLayout(mem_val_row)
 
         self.mem_slider = M3Slider(Qt.Orientation.Horizontal, ignore_wheel=True)
-        self.mem_slider.setRange(dgpu_tune.MEM_OFFSET_MIN_MHZ, dgpu_tune.MEM_OFFSET_MAX_MHZ)
+        self.mem_slider.setRange(DGPU_MEM_OFFSET_MIN_MHZ, DGPU_MEM_OFFSET_MAX_MHZ)
         self.mem_slider.setSingleStep(25)
         self.mem_slider.setPageStep(100)
         self.mem_slider.setValue(0)
@@ -1275,7 +1352,7 @@ class GpuPage(QWidget):
 
         staged = self._staged_controls()
         needs_manual_reapply = False
-        cfg = load_config()
+        cfg = self._get_config()
         st = self._hw or {}
         if not bool(cfg.get("dgpu_undervolt_auto", st.get("auto", True))) and self._gpu_awake:
             uv_cfg = int(cfg.get("dgpu_undervolt_offset_mhz", 0) or 0) if cfg.get("dgpu_undervolt_enabled", False) else 0
@@ -1319,174 +1396,132 @@ class GpuPage(QWidget):
                 "is awake and in use; it pauses when the dGPU is idle or asleep.")
 
     # ── actions ──
-    def _apply_all(self) -> None:
-        """Commit all three controls in a single apply (one config write)."""
-        offset = max(0, min(dgpu_tune.MAX_OFFSET_MHZ, int(self.uv_slider.value())))
-        cap = max(self.max_slider.minimum(),
-                  min(self.max_slider.maximum(), int(self.max_slider.value())))
-        mem = self._mem_offset()
-        # A control that is "off" must be sent as 0, not as the handle's resting
-        # position, so the request reads the same way the config will store it.
-        cap_enabled = cap < self._observed_ceiling
+    def _dispatch_tuning_rpc(self) -> None:
+        cfg = self._get_config()
+        any_enabled = (
+            (bool(cfg.get("dgpu_undervolt_enabled")) and int(cfg.get("dgpu_undervolt_offset_mhz", 0) or 0) > 0)
+            or (bool(cfg.get("dgpu_max_clock_enabled")) and int(cfg.get("dgpu_max_clock_mhz", 0) or 0) > 0)
+            or (bool(cfg.get("dgpu_mem_offset_enabled")) and int(cfg.get("dgpu_mem_offset_mhz", 0) or 0) != 0)
+        )
         try:
-            dgpu_tune.set_desired_config(
-                enabled=offset > 0, offset=offset,
-                max_enabled=cap_enabled, max_clock=cap if cap_enabled else 0,
-                mem_enabled=mem != 0, mem_offset=mem,
-            )
-        except Exception:
+            if any_enabled:
+                ipc_client.gpu_tune_apply()
+            else:
+                ipc_client.gpu_tune_reset()
+        except Exception:  # noqa: BLE001
             pass
-        # The config now matches the sliders, so re-mirror from it.
+
+    def _apply_all(self) -> None:
+        """Commit all three controls in a single apply (one config patch + one RPC)."""
+        offset = max(0, min(DGPU_MAX_OFFSET_MHZ, int(self.uv_slider.value())))
+        cap = max(
+            self.max_slider.minimum(),
+            min(self.max_slider.maximum(), int(self.max_slider.value())),
+        )
+        mem = self._mem_offset()
+        cap_enabled = cap < self._observed_ceiling
+        self._patch_config(
+            {
+                "dgpu_undervolt_enabled": offset > 0,
+                "dgpu_undervolt_offset_mhz": offset,
+                "dgpu_max_clock_enabled": cap_enabled,
+                "dgpu_max_clock_mhz": cap if cap_enabled else 0,
+                "dgpu_mem_offset_enabled": mem != 0,
+                "dgpu_mem_offset_mhz": mem,
+            }
+        )
+        self._dispatch_tuning_rpc()
         self._uv_cfg_key = None
         self._max_cfg_key = None
         self._mem_offset_cfg_key = None
         self._read_published()
-        self._refresh()
+        self._refresh(fetch=False)
 
     def _reset_uv(self) -> None:
         """Reset (stock) takes effect immediately, for this control only."""
-        try:
-            dgpu_tune.set_desired_config(enabled=False, offset=0)
-        except Exception:
-            pass
+        self._patch_config(
+            {
+                "dgpu_undervolt_enabled": False,
+                "dgpu_undervolt_offset_mhz": 0,
+            }
+        )
+        self._dispatch_tuning_rpc()
         self.uv_slider.blockSignals(True)
         self.uv_slider.setValue(0)
         self.uv_slider.blockSignals(False)
         self.uv_val.setText("+0 MHz")
         self._uv_cfg_key = None
         self._read_published()
-        self._refresh()
+        self._refresh(fetch=False)
 
     def _reset_max(self) -> None:
-        try:
-            dgpu_tune.set_desired_config(max_enabled=False, max_clock=0)
-        except Exception:
-            pass
+        self._patch_config(
+            {
+                "dgpu_max_clock_enabled": False,
+                "dgpu_max_clock_mhz": 0,
+            }
+        )
+        self._dispatch_tuning_rpc()
         self.max_slider.blockSignals(True)
         self.max_slider.setValue(self._normal_max)
         self.max_slider.blockSignals(False)
         self._update_max_readout(self.max_slider.value())
         self._max_cfg_key = None
         self._read_published()
-        self._refresh()
+        self._refresh(fetch=False)
 
     def _reset_mem(self) -> None:
-        try:
-            dgpu_tune.set_desired_config(mem_enabled=False, mem_offset=0)
-        except Exception:
-            pass
+        self._patch_config(
+            {
+                "dgpu_mem_offset_enabled": False,
+                "dgpu_mem_offset_mhz": 0,
+            }
+        )
+        self._dispatch_tuning_rpc()
         self.mem_slider.blockSignals(True)
         self.mem_slider.setValue(0)
         self.mem_slider.blockSignals(False)
         self.mem_val.setText("+0 MHz (stock)")
         self._mem_offset_cfg_key = None
         self._read_published()
-        self._refresh()
+        self._refresh(fetch=False)
 
-    def _wedged_state(self) -> bool:
-        """Cached, off-thread view of ``is_gpu_wedged`` for the GUI tick."""
-        try:
-            self._wedged = bool(self._wedged_results.get_nowait())
-            self._wedged_checked_at = time.monotonic()
-            self._wedged_busy = False
-        except queue.Empty:
-            pass
-        if self._wedged_busy:
-            return self._wedged
-        now = time.monotonic()
-        if self._wedged_checked_at is not None and now - self._wedged_checked_at < 15.0:
-            return self._wedged
-        try:
-            # Never spend a systemctl query inside a transition: the result is
-            # not actionable and the helper is restarting nvidia-powerd.
-            if dgpu_gate.is_transition_in_progress():
-                return self._wedged
-        except Exception:  # noqa: BLE001
-            pass
-        self._wedged_busy = True
-        results = self._wedged_results
-
-        def collect() -> None:
-            try:
-                value = dgpu_gate.is_gpu_wedged()
-            except Exception:  # noqa: BLE001
-                value = False
-            results.put(value)
-
-        threading.Thread(target=collect, name="gigamate-gpu-wedged", daemon=True).start()
-        return self._wedged
-
-    def _refresh_holders(self, gpu) -> None:
-        # The process/fd walk can take seconds. Never run it on the Qt thread,
-        # or for a hidden page / sleeping GPU where its result is not displayed.
-        if not self.isVisible() or gpu.vendor != "nvidia" or gpu.status != "active":
+    def _refresh_holders(self, gpu: Dict[str, Any]) -> None:
+        """Mirror dGPU holders published in the daemon snapshot without touching /proc."""
+        if not self.isVisible() or gpu.get("vendor") != "nvidia" or gpu.get("status") != "active":
             self._holders = []
-            self._holders_checked_at = None
             self.gpu_holders_lbl.setText("")
             self.gpu_holders_lbl.setVisible(False)
             return
+        policy = gpu.get("policy") if isinstance(gpu.get("policy"), dict) else {}
+        raw_holders = policy.get("holders") if isinstance(policy.get("holders"), list) else []
+        holders = [str(h) for h in raw_holders if h]
+        self._holders = holders
         self.gpu_holders_lbl.setText(
-            "Awake held by: " + ", ".join(self._holders) if self._holders else "")
-        self.gpu_holders_lbl.setVisible(bool(self._holders))
-        now = time.monotonic()
-        if self._holders_busy or (
-            self._holders_checked_at is not None
-            and now - self._holders_checked_at < 10.0
-        ):
-            return
-        self._holders_busy = True
-        self._holders_checked_at = now
-        results = self._holders_results
-        scan = dgpu_tune.wake_holders
-
-        def collect():
-            # Capture only the queue/function; never retain or access Qt widgets
-            # from the worker. A daemon worker also cannot delay GUI shutdown.
-            try:
-                holders = scan()
-            except Exception:
-                holders = []
-            results.put(holders)
-
-        threading.Thread(target=collect, name="gigamate-gpu-holders", daemon=True).start()
-        self._holders_timer.start()
-
-    def _collect_holders(self) -> None:
-        try:
-            holders = self._holders_results.get_nowait()
-        except queue.Empty:
-            return
-        self._holders_busy = False
-        self._holders_timer.stop()
-        gpu = get_gpu_state()
-        if self.isVisible() and gpu.vendor == "nvidia" and gpu.status == "active":
-            self._holders = holders
-            self._holders_checked_at = time.monotonic()
-            self.gpu_holders_lbl.setText(
-                "Awake held by: " + ", ".join(holders) if holders else "")
-            self.gpu_holders_lbl.setVisible(bool(holders))
-        else:
-            self._holders = []
-            self._holders_checked_at = None
-            self.gpu_holders_lbl.setText("")
-            self.gpu_holders_lbl.setVisible(False)
+            "Awake held by: " + ", ".join(holders) if holders else ""
+        )
+        self.gpu_holders_lbl.setVisible(bool(holders))
 
     def _on_gate_mode_clicked(self, mode: str) -> None:
         if self._gate_busy:
             return
-        if mode == dgpu_gate.MODE_ECO and not dgpu_gate.eco_allowed_on_power():
+        self._fetch_snapshot()
+        gpu = self._gpu_info()
+        ac_online = bool(gpu.get("ac_online", True))
+        if mode == DGPU_MODE_ECO and ac_online:
             self._sync_power_gate_card(recheck_supported=False)
             return
 
-        current_mode = str(load_config().get("dgpu_power_mode", dgpu_gate.MODE_OPTIMUS)).lower()
+        cfg = self._get_config()
+        current_mode = str(cfg.get("dgpu_power_mode", DGPU_MODE_OPTIMUS)).lower()
         self._woke_from_auto = (
-            mode == dgpu_gate.MODE_OPTIMUS and current_mode == dgpu_gate.MODE_AUTO
+            mode == DGPU_MODE_OPTIMUS and current_mode == DGPU_MODE_AUTO
         )
-        if mode in ("eco", "auto") and not load_config().get("dgpu_gate_disclaimer_accepted", False):
+        if mode in (DGPU_MODE_ECO, DGPU_MODE_AUTO) and not cfg.get("dgpu_gate_disclaimer_accepted", False):
             reply = QMessageBox.warning(
                 self,
-                dgpu_gate.DISCLAIMER_TITLE,
-                dgpu_gate.DISCLAIMER_TEXT,
+                DGPU_DISCLAIMER_TITLE,
+                DGPU_DISCLAIMER_TEXT,
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
                 QMessageBox.StandardButton.Cancel,
             )
@@ -1496,51 +1531,35 @@ class GpuPage(QWidget):
                     btn.setChecked(key == current_mode)
                     btn.blockSignals(False)
                 return
-            update_config(lambda c: {**c, "dgpu_gate_disclaimer_accepted": True})
-        gated_now = dgpu_gate.is_gated_off()
-        try:
-            policy = dgpu_gate.read_policy_state() or {}
-        except Exception:  # noqa: BLE001
-            policy = {}
+            self._patch_config({"dgpu_gate_disclaimer_accepted": True})
+
+        gated_now = bool(gpu.get("gated", False))
+        policy = gpu.get("policy") if isinstance(gpu.get("policy"), dict) else {}
         if mode == current_mode:
-            if (mode == "optimus" and not gated_now) or (mode == "eco" and gated_now):
+            if (mode == DGPU_MODE_OPTIMUS and not gated_now) or (mode == DGPU_MODE_ECO and gated_now):
                 if mode in self._gate_buttons:
                     self._gate_buttons[mode].setChecked(True)
                 return
-            if mode == "auto" and not policy.get("pending_off"):
-                try:
-                    ac_on = bool(get_battery_manager().is_ac_online())
-                except Exception:  # noqa: BLE001
-                    ac_on = True
-                if gated_now or ac_on:
+            if mode == DGPU_MODE_AUTO and not policy.get("pending_off"):
+                if gated_now or ac_online:
                     if mode in self._gate_buttons:
                         self._gate_buttons[mode].setChecked(True)
                     return
+
         needs_confirm = False
-        try:
-            if not dgpu_gate.is_gated_off():
-                if mode == dgpu_gate.MODE_ECO:
-                    needs_confirm = True
-                elif mode == dgpu_gate.MODE_AUTO:
-                    try:
-                        ac_online = bool(get_battery_manager().is_ac_online())
-                    except Exception:  # noqa: BLE001
-                        ac_online = True
-                    needs_confirm = not ac_online
-        except Exception:  # noqa: BLE001
-            needs_confirm = False
+        if not gated_now:
+            if mode == DGPU_MODE_ECO:
+                needs_confirm = True
+            elif mode == DGPU_MODE_AUTO:
+                needs_confirm = not ac_online
 
         if needs_confirm:
             from ..dgpu_gate_dialog import DgpuGateConfirmDialog
 
-            try:
-                prev_mode = str(load_config().get("dgpu_power_mode", dgpu_gate.MODE_OPTIMUS)).lower()
-            except Exception:
-                prev_mode = dgpu_gate.MODE_OPTIMUS
             dlg = DgpuGateConfirmDialog(
-                trigger="eco" if mode == dgpu_gate.MODE_ECO else "auto",
+                trigger="eco" if mode == DGPU_MODE_ECO else "auto",
                 target_mode=mode,
-                prev_mode=prev_mode,
+                prev_mode=current_mode,
                 parent=self,
             )
             dlg.exec()
@@ -1558,14 +1577,20 @@ class GpuPage(QWidget):
         self.gate_status_lbl.setText(f"Switching dGPU power mode to {mode}…")
 
         def _worker() -> None:
-            closable = []
             try:
-                res = dgpu_gate.set_mode(mode)
-                if not res.get("ok") and res.get("reason") == "gpu_active":
-                    closable = dgpu_gate.closable_gpu_holders()
+                patch_res = ipc_client.patch_config({"dgpu_power_mode": mode})
+                if not patch_res.get("ok"):
+                    res = patch_res
+                elif mode == DGPU_MODE_OPTIMUS and gated_now:
+                    res = ipc_client.gpu_gate_on()
+                elif mode == DGPU_MODE_OPTIMUS:
+                    ipc_client.gpu_gate_cancel()
+                    res = {"ok": True}
+                else:
+                    res = {"ok": True}
             except Exception as exc:  # noqa: BLE001
                 res = {"ok": False, "error": str(exc)}
-            self._gate_results.put((mode, res, closable, True))
+            self._gate_results.put((mode, res, [], False))
 
         threading.Thread(target=_worker, name="gigamate-gui-dgpu-gate", daemon=True).start()
         self._gate_timer.start()
@@ -1575,16 +1600,13 @@ class GpuPage(QWidget):
             return
         from ..dgpu_gate_dialog import DgpuGateConfirmDialog
 
-        try:
-            cfg = load_config()
-            mode = str(cfg.get("dgpu_power_mode", dgpu_gate.MODE_ECO)).lower()
-            if mode not in (dgpu_gate.MODE_ECO, dgpu_gate.MODE_AUTO):
-                mode = dgpu_gate.MODE_ECO
-        except Exception:
-            mode = dgpu_gate.MODE_ECO
+        cfg = self._get_config()
+        mode = str(cfg.get("dgpu_power_mode", DGPU_MODE_ECO)).lower()
+        if mode not in (DGPU_MODE_ECO, DGPU_MODE_AUTO):
+            mode = DGPU_MODE_ECO
 
         dlg = DgpuGateConfirmDialog(
-            trigger="eco" if mode == dgpu_gate.MODE_ECO else "auto",
+            trigger="eco" if mode == DGPU_MODE_ECO else "auto",
             target_mode=mode,
             prev_mode=mode,
             parent=self,
@@ -1603,20 +1625,21 @@ class GpuPage(QWidget):
             mode, res = item
             closable, prompt_allowed = [], False
         self._gate_busy = False
-        self._controls_enabled: bool = False
-        self._mem_controls_enabled: bool = False
-        self._is_gated: bool = False
+        self._controls_enabled = False
+        self._mem_controls_enabled = False
+        self._is_gated = False
         self._gate_timer.stop()
         for btn in self._gate_buttons.values():
             btn.setEnabled(True)
         if hasattr(self, "gate_force_close_btn"):
             self.gate_force_close_btn.setEnabled(True)
+        self._fetch_snapshot()
         self._sync_power_gate_card(recheck_supported=False, override_result=(mode, res))
-        self._refresh(recheck_gate=False)
+        self._refresh(recheck_gate=False, fetch=False)
 
         if (
             prompt_allowed
-            and mode in (dgpu_gate.MODE_ECO, dgpu_gate.MODE_AUTO)
+            and mode in (DGPU_MODE_ECO, DGPU_MODE_AUTO)
             and not res.get("ok")
             and res.get("reason") == "gpu_active"
             and closable
@@ -1624,7 +1647,7 @@ class GpuPage(QWidget):
             from ..dgpu_gate_dialog import DgpuGateConfirmDialog
 
             dlg = DgpuGateConfirmDialog(
-                trigger="eco" if mode == dgpu_gate.MODE_ECO else "auto",
+                trigger="eco" if mode == DGPU_MODE_ECO else "auto",
                 target_mode=mode,
                 prev_mode=mode,
                 parent=self,
@@ -1640,10 +1663,8 @@ class GpuPage(QWidget):
         if not hasattr(self, "power_gate_card"):
             return
         if recheck_supported or self._gate_supported is None:
-            try:
-                self._gate_supported = bool(dgpu_gate.is_supported())
-            except Exception:
-                self._gate_supported = False
+            caps = self._fetch_capabilities(force=recheck_supported)
+            self._gate_supported = bool(caps.get("dgpu_gate_supported", False))
 
         self.power_gate_card.setVisible(bool(self._gate_supported))
         if not self._gate_supported:
@@ -1656,13 +1677,10 @@ class GpuPage(QWidget):
             "Optimus is the safe default; reboot recovers if wake ever fails."
         )
         self.gate_exp_badge.setVisible(True)
-        try:
-            cfg = load_config()
-            mode = str(cfg.get("dgpu_power_mode", dgpu_gate.MODE_OPTIMUS)).lower()
-            if mode not in dgpu_gate.VALID_MODES:
-                mode = dgpu_gate.MODE_OPTIMUS
-        except Exception:
-            mode = dgpu_gate.MODE_OPTIMUS
+        cfg = self._get_config()
+        mode = str(cfg.get("dgpu_power_mode", DGPU_MODE_OPTIMUS)).lower()
+        if mode not in DGPU_VALID_MODES:
+            mode = DGPU_MODE_OPTIMUS
 
         if not self._gate_busy:
             for key, btn in self._gate_buttons.items():
@@ -1673,22 +1691,13 @@ class GpuPage(QWidget):
         if self._gate_busy:
             return
 
-        gpu = get_gpu_state()
-        gated = bool(gpu.gated_off or gpu.status == "gated_off")
-        wedged = False
-        if not gated:
-            wedged = self._wedged_state()
-        policy = {}
-        try:
-            policy = dgpu_gate.read_policy_state()
-        except Exception:
-            policy = {}
+        gpu = self._gpu_info()
+        gated = bool(gpu.get("gated") or gpu.get("status") == "gated_off")
+        wedged = False if gated else bool(gpu.get("wedged", False))
+        policy = gpu.get("policy") if isinstance(gpu.get("policy"), dict) else {}
+        ac_online = bool(gpu.get("ac_online", True))
 
-        try:
-            ac_online = bool(get_battery_manager().is_ac_online())
-        except Exception:  # noqa: BLE001
-            ac_online = True
-        eco_btn = self._gate_buttons.get(dgpu_gate.MODE_ECO)
+        eco_btn = self._gate_buttons.get(DGPU_MODE_ECO)
         if isinstance(eco_btn, M3SegmentButton):
             eco_btn.setText("dGPU Off · Battery Only (~0 W)")
             eco_btn.setLocked(
@@ -1718,17 +1727,12 @@ class GpuPage(QWidget):
             self.gate_rail_pill.set_tone("neutral")
             self.gate_rail_pill.setText(f"Rail: ON · {pwr_txt}")
 
-        try:
-            cfg_res = dgpu_gate.get_gate_config()
-            eval_be = dgpu_gate.acpi_eval_backend()
-            if cfg_res is not None:
-                gc, _m = cfg_res
-                self.gate_info_lbl.setText(
-                    f"Target: {gc.path}.{gc.method} (via {eval_be})  ·  "
-                    "Optimus: runtime D3cold  ·  ECO: rail off  ·  Auto: prompt on unplug, restore on AC"
-                )
-        except Exception:  # noqa: BLE001
-            pass
+        gate_cfg = cfg.get("dgpu_gate") if isinstance(cfg.get("dgpu_gate"), dict) else None
+        if gate_cfg and gate_cfg.get("path") and gate_cfg.get("method"):
+            self.gate_info_lbl.setText(
+                f"Target: {gate_cfg['path']}.{gate_cfg['method']}  ·  "
+                "Optimus: runtime D3cold  ·  ECO: rail off  ·  Auto: prompt on unplug, restore on AC"
+            )
 
         if override_result is not None:
             _m, res = override_result
@@ -1740,30 +1744,28 @@ class GpuPage(QWidget):
                 self.gate_status_lbl.setText(str(res.get("error") or "Mode transition failed."))
                 if hasattr(self, "gate_force_close_btn"):
                     self.gate_force_close_btn.setVisible(
-                        res.get("reason") == "gpu_active" and not gated and mode in ("eco", "auto")
+                        res.get("reason") == "gpu_active"
+                        and not gated
+                        and mode in (DGPU_MODE_ECO, DGPU_MODE_AUTO)
                     )
                 return
 
         if hasattr(self, "gate_force_close_btn"):
             show_force = (
                 not gated
-                and mode in ("eco", "auto")
+                and mode in (DGPU_MODE_ECO, DGPU_MODE_AUTO)
                 and bool(policy.get("pending_off"))
                 and policy.get("last_reason")
                 in ("gpu_active", "awaiting_confirmation", "dialog_failed")
             )
             self.gate_force_close_btn.setVisible(show_force)
 
-        transition = {}
-        try:
-            transition = dgpu_gate.read_transition_state()
-        except Exception:  # noqa: BLE001
-            transition = {}
+        transition = gpu.get("transition") if isinstance(gpu.get("transition"), dict) else {}
         try:
             transition_age = time.time() - float(transition.get("updated_at") or 0.0)
         except (TypeError, ValueError):
-            transition_age = dgpu_gate.TRANSITION_STALE_SEC * 4
-        if transition.get("running") and transition_age < dgpu_gate.TRANSITION_STALE_SEC * 4:
+            transition_age = DGPU_TRANSITION_STALE_SEC * 4
+        if transition.get("running") and transition_age < DGPU_TRANSITION_STALE_SEC * 4:
             self.gate_status_lbl.setStyleSheet(
                 f"color: {THEME.warning}; font-size: {THEME.text_caption}px; font-weight: 600; background: transparent;"
             )
@@ -1793,13 +1795,13 @@ class GpuPage(QWidget):
             self.gate_status_lbl.setText(
                 "GPU needs a reboot — NVIDIA driver reset required; dGPU power gating paused."
             )
-        elif policy.get("pending_off") and mode in ("eco", "auto"):
+        elif policy.get("pending_off") and mode in (DGPU_MODE_ECO, DGPU_MODE_AUTO):
             self.gate_status_lbl.setStyleSheet(
                 f"color: {THEME.warning}; font-size: {THEME.text_caption}px; font-weight: 500; background: transparent;"
             )
             msg = policy.get("last_error") or "Waiting for dGPU to suspend before cutting power."
             self.gate_status_lbl.setText(f"Pending ({mode}): {msg}")
-        elif mode == "optimus":
+        elif mode == DGPU_MODE_OPTIMUS:
             if self._woke_from_auto:
                 self.gate_status_lbl.setStyleSheet(
                     f"color: {THEME.success}; font-size: {THEME.text_caption}px; font-weight: 500; background: transparent;"
@@ -1812,7 +1814,7 @@ class GpuPage(QWidget):
                     f"color: {THEME.on_surface_variant}; font-size: {THEME.text_caption}px; font-weight: 500; background: transparent;"
                 )
                 self.gate_status_lbl.setText("Optimus active — kernel runtime PM manages D3cold.")
-        elif mode == "auto":
+        elif mode == DGPU_MODE_AUTO:
             self.gate_status_lbl.setStyleSheet(
                 f"color: {THEME.success}; font-size: {THEME.text_caption}px; font-weight: 500; background: transparent;"
             )
@@ -1824,29 +1826,33 @@ class GpuPage(QWidget):
             self.gate_status_lbl.setText("ECO active.")
 
     # ── refresh ──
-    def _refresh(self, recheck_gate: bool = False) -> None:
+    def _refresh(self, recheck_gate: bool = False, fetch: bool = True) -> None:
         started_at = time.perf_counter()
-        try:
-            cfg = load_config()
-        except Exception:
-            cfg = {}
+        if fetch:
+            self._fetch_snapshot()
+        if recheck_gate:
+            self._fetch_capabilities(force=True)
+        else:
+            self._fetch_capabilities(force=False)
+        cfg = self._get_config()
         if hasattr(self, "auto_gate_link_pill"):
-            auto_on = str(cfg.get("dgpu_power_mode", dgpu_gate.MODE_OPTIMUS)).lower() == dgpu_gate.MODE_AUTO
+            auto_on = str(cfg.get("dgpu_power_mode", DGPU_MODE_OPTIMUS)).lower() == DGPU_MODE_AUTO
             self.auto_gate_link_pill.setText(f"Battery Auto-Gate: {'ON' if auto_on else 'OFF'} ↗")
         if hasattr(self, "boot_apply_link_pill"):
             boot_on = bool(cfg.get("dgpu_undervolt_auto", True))
             self.boot_apply_link_pill.setText(f"Boot Apply: {'ON' if boot_on else 'OFF'} ↗")
         self._update_vf_curve()
-        gpu = get_gpu_state()
+        gpu = self._gpu_info()
         self._sync_power_gate_card(recheck_supported=recheck_gate)
-        gated = bool(gpu.gated_off or gpu.status == "gated_off")
-        wedged = False
-        if not gated:
-            wedged = self._wedged_state()
-        # Free sysfs read; every NVML decision on this page keys off it.
-        self._gpu_awake = bool(gpu.present and not gated and gpu.status == "active")
+        gated = bool(gpu.get("gated") or gpu.get("status") == "gated_off")
+        wedged = False if gated else bool(gpu.get("wedged", False))
+        present = bool(gpu.get("present", False))
+        vendor = str(gpu.get("vendor") or "")
+        status = str(gpu.get("status") or "unknown")
+        power_state = gpu.get("power_state")
+        self._gpu_awake = bool(present and not gated and status == "active")
         self._sync_usbc_budget_card(gpu=gpu)
-        if not gpu.present:
+        if not present:
             self.gpu_state_lbl.setText("Not present (iGPU only)")
             self.gpu_state_lbl.setStyleSheet(
                 f"color: {THEME.on_surface_muted}; font-size: {THEME.text_card_title}px; font-weight: 700; background: transparent;"
@@ -1859,12 +1865,8 @@ class GpuPage(QWidget):
             self.gpu_state_lbl.setStyleSheet(
                 f"color: {THEME.gated}; font-size: {THEME.text_card_title}px; font-weight: 700; background: transparent;"
             )
-            vendor_name = (gpu.vendor or "NVIDIA").upper()
-            bdf = ""
-            try:
-                bdf = str(dgpu_gate.read_gate_state().get("bdf") or "")
-            except Exception:
-                bdf = ""
+            vendor_name = (vendor or "NVIDIA").upper()
+            bdf = str(gpu.get("bdf") or "")
             meta = f"{vendor_name} · {bdf} removed (~0 W)" if bdf else f"{vendor_name} · PCI removed (~0 W)"
             self.gpu_meta_lbl.setText(meta)
             self.gpu_meta_lbl.setVisible(True)
@@ -1875,11 +1877,11 @@ class GpuPage(QWidget):
             self.gpu_state_lbl.setStyleSheet(
                 f"color: {THEME.error}; font-size: {THEME.text_card_title}px; font-weight: 700; background: transparent;"
             )
-            vendor_name = (gpu.vendor or "NVIDIA").upper()
-            bdf = str(self._hw.get("device") or "")
+            vendor_name = (vendor or "NVIDIA").upper()
+            dev = str(self._hw.get("device") or "")
             meta = (
-                f"{vendor_name} · {bdf} — driver reset required"
-                if bdf
+                f"{vendor_name} · {dev} — driver reset required"
+                if dev
                 else f"{vendor_name} — driver reset required"
             )
             self.gpu_meta_lbl.setText(meta)
@@ -1887,27 +1889,29 @@ class GpuPage(QWidget):
             self.gpu_holders_lbl.setText("")
             self.gpu_holders_lbl.setVisible(False)
         else:
-            self.gpu_state_lbl.setText(gpu_status_text(gpu))
-            if gpu.status == "suspended":
+            self.gpu_state_lbl.setText(
+                format_gpu_status_text(present, gated, status, power_state)
+            )
+            if status == "suspended":
                 color = THEME.success
-            elif gpu.status == "active":
+            elif status == "active":
                 color = THEME.warning
             else:
                 color = THEME.on_surface
             self.gpu_state_lbl.setStyleSheet(
                 f"color: {color}; font-size: {THEME.text_card_title}px; font-weight: 700; background: transparent;"
             )
-            vendor_name = (gpu.vendor or "Discrete").upper()
-            bdf = str(self._hw.get("device") or "")
-            self.gpu_meta_lbl.setText(f"{vendor_name} · {bdf}" if bdf else f"{vendor_name} GPU")
+            vendor_name = (vendor or "Discrete").upper()
+            dev = str(self._hw.get("device") or "")
+            self.gpu_meta_lbl.setText(f"{vendor_name} · {dev}" if dev else f"{vendor_name} GPU")
             self.gpu_meta_lbl.setVisible(True)
             self._refresh_holders(gpu)
 
+        caps = self._last_caps if isinstance(self._last_caps, dict) else {}
         supported = False
         show_saved = False
         if gated:
-            probed_for_display = self._probed or self._hw or {}
-            show_saved = (gpu.vendor in (None, "nvidia"))
+            show_saved = vendor in ("", "nvidia")
             self.uv_support_lbl.setStyleSheet(
                 f"color: {THEME.gated}; font-size: {THEME.text_overline}px; font-weight: 500; background: transparent;"
             )
@@ -1919,40 +1923,23 @@ class GpuPage(QWidget):
             self.uv_support_lbl.setStyleSheet(
                 f"color: {THEME.on_surface_variant}; font-size: {THEME.text_overline}px; background: transparent;"
             )
-            # Cached-or-nothing probe: reading it never spawns a helper and never
-            # runs a systemctl query while the dGPU sleeps or switches.
-            probed = self._probed
-            if not probed:
-                try:
-                    probed = dgpu_tune.cached_probe()
-                except Exception:
-                    probed = {}
-            if probed:
-                self._probed = probed
-
-            # When the probe cache is cold (first open while dGPU is asleep), fall
-            # back to the watcher's state file which already knows if tuning is
-            # supported. This lets the UI show and edit the configured values without
-            # touching NVML (which would wake the dGPU).
-            if not probed:
-                hw_supported = bool(self._hw.get("supported"))
-                hw_device = self._hw.get("device", "NVIDIA GPU")
-                supported = hw_supported and gpu.vendor == "nvidia"
-                probed_for_display = {"supported": hw_supported, "device": hw_device}
+            hw_supported = self._hw.get("supported")
+            if hw_supported is not None:
+                supported = bool(hw_supported) and vendor == "nvidia"
             else:
-                supported = bool(probed.get("supported"))
-                probed_for_display = probed
+                supported = bool(caps.get("has_nvml", False)) and vendor == "nvidia"
 
-            if gpu.vendor != "nvidia":
+            if vendor != "nvidia":
                 self.uv_support_lbl.setText("Tuning is only available for NVIDIA dGPUs.")
                 supported = False
             elif supported:
-                device_name = probed_for_display.get("device") or "NVIDIA GPU"
+                device_name = self._hw.get("device") or caps.get("gpu_name") or "NVIDIA GPU"
                 asleep_suffix = " · asleep (D3cold)" if not self._gpu_awake else ""
                 self.uv_support_lbl.setText(f"Supported on {device_name}{asleep_suffix}")
             else:
+                err_txt = self._hw.get("last_error") or "unavailable"
                 self.uv_support_lbl.setText(
-                    "Not supported by this GPU/driver: " + str(probed_for_display.get("error") or "unavailable")
+                    f"Not supported by this GPU/driver: {err_txt}"
                 )
             show_saved = supported
 
@@ -1965,7 +1952,7 @@ class GpuPage(QWidget):
         if show_saved:
             self._sync_uv_controls(gated=gated)
             self._sync_max_controls(gated=gated)
-            self._sync_mem_controls(probed_for_display, gated=gated)
+            self._sync_mem_controls(self._hw, gated=gated)
         else:
             self._mem_controls_enabled = False
             self.mem_slider.setEnabled(False)
@@ -1976,12 +1963,10 @@ class GpuPage(QWidget):
         self._update_apply_hint(gated=gated)
         elapsed = time.perf_counter() - started_at
         if elapsed >= 0.25:
-            # A GUI-thread refresh this slow is what makes the window look hung
-            # (it used to happen for seconds while the dGPU was waking up).
             logger.warning("GPU page refresh blocked the UI thread for %.2fs", elapsed)
 
     def _sync_uv_controls(self, gated: bool = False) -> None:
-        cfg = load_config()
+        cfg = self._get_config()
         enabled = bool(cfg.get("dgpu_undervolt_enabled", False))
         offset = int(cfg.get("dgpu_undervolt_offset_mhz", 0) or 0)
         hw_off = self._hw.get("offset_mhz")
@@ -2026,7 +2011,7 @@ class GpuPage(QWidget):
         self.uv_status_lbl.setText(state)
 
     def _sync_max_controls(self, gated: bool = False) -> None:
-        cfg = load_config()
+        cfg = self._get_config()
         enabled = bool(cfg.get("dgpu_max_clock_enabled", False))
         wanted = int(cfg.get("dgpu_max_clock_mhz", 0) or 0)
         st = self._hw or {}
@@ -2087,52 +2072,38 @@ class GpuPage(QWidget):
         probed_for_display: Optional[dict] = None,
         gated: bool = False,
     ) -> None:
-        cfg = load_config()
+        cfg = self._get_config()
         enabled = bool(cfg.get("dgpu_mem_offset_enabled", False))
         wanted = int(cfg.get("dgpu_mem_offset_mhz", 0) or 0)
         st = self._hw or {}
         applied = st.get("applied_mem") or 0
         idle_cleared = bool(st.get("idle_cleared"))
         auto = bool(cfg.get("dgpu_undervolt_auto", st.get("auto", True)))
-        # Read the helper version from the probe cache: asking for it must never
-        # open NVML on a card the kernel has powered down. An unknown version is
-        # not treated as stale — we simply have nothing to say.
-        try:
-            version = dgpu_tune.cached_helper_version()
-        except Exception:
-            version = None
-        stale_helper = (version is not None
-                        and version < dgpu_tune.REQUIRED_HELPER_VERSION)
 
-        # When probe cache is cold (dGPU asleep, no NVML probe run yet), fall
-        # back to the watcher state file which carries mem_offset_api from the
-        # last time the GPU was awake.
-        effective_probed = probed_for_display if probed_for_display is not None else self._probed
-        offset_api = (
-            bool(effective_probed.get("mem_offset_api"))
-            or bool(st.get("mem_offset_api"))
-        )
-        # If neither probe nor state file have it yet, assume supported when the
-        # watcher state explicitly says the GPU is supported (or when gated off with saved config).
-        if not offset_api and (
-            (bool(st.get("supported")) and (gated or not self._gpu_awake))
-            or (gated and enabled and wanted != 0)
-        ):
-            offset_api = True
+        effective_probed = probed_for_display if isinstance(probed_for_display, dict) else st
+        raw_mem_api = effective_probed.get("mem_offset_api")
+        if raw_mem_api is None:
+            raw_mem_api = st.get("mem_offset_api")
+        if raw_mem_api is not None:
+            offset_api = bool(raw_mem_api)
+        else:
+            offset_api = bool(
+                self._controls_enabled
+                or (bool(st.get("supported")) and (gated or not self._gpu_awake))
+                or (gated and enabled and wanted != 0)
+            )
 
-        mem_supported = offset_api and not stale_helper
-        if stale_helper:
+        mem_supported = offset_api
+        if not offset_api:
             self.mem_support_lbl.setText(
-                "The installed helper is too old for the memory-clock offset — "
-                "re-run ./install.sh to update it.")
-        elif not offset_api:
-            self.mem_support_lbl.setText(
-                "This GPU/driver does not support the memory-clock offset API.")
+                "This GPU/driver does not support the memory-clock offset API."
+            )
         else:
             self.mem_support_lbl.setText(
-                f"Signed offset {dgpu_tune.MEM_OFFSET_MIN_MHZ:+d}.."
-                f"{dgpu_tune.MEM_OFFSET_MAX_MHZ:+d} MHz "
-                "(+ overclocks, − underclocks, 0 = stock).")
+                f"Signed offset {DGPU_MEM_OFFSET_MIN_MHZ:+d}.."
+                f"{DGPU_MEM_OFFSET_MAX_MHZ:+d} MHz "
+                "(+ overclocks, − underclocks, 0 = stock)."
+            )
 
         self._mem_controls_enabled = bool(mem_supported and not gated)
         self.mem_slider.setEnabled(self._mem_controls_enabled)

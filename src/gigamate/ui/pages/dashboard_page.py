@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import time
 import logging
-from typing import Optional
+from typing import Any, Dict, List, Optional
 from PyQt6.QtCore import Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QIcon, QPainter, QPixmap
 from PyQt6.QtWidgets import (
@@ -20,22 +20,20 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from ... import dgpu_gate, hardware
-from ...acpi import AcpiController, FanState
-from ...capabilities import detect_system_capabilities
-from ...config import (
+from .. import icons, ipc_client
+from ..constants import (
+    DGPU_DISCLAIMER_TEXT,
+    DGPU_DISCLAIMER_TITLE,
+    DGPU_MODE_AUTO,
+    DGPU_MODE_ECO,
+    DGPU_MODE_OPTIMUS,
     effective_brightness_pct,
     effective_rgb_hex,
     enabled_acpi_profiles,
     is_rgb_enabled,
-    load as load_config,
     pct_to_legacy_brightness,
     profile_rgb_for,
-    update_config,
 )
-from ...gpu import GpuState, get_gpu_state
-from ...power_limits import SystemPowerLimits, _is_on_battery, discover_acpi_profiles, discover_power_limits
-from .. import icons
 from ..theme import PROFILE_ACCENTS, THEME
 from ..widgets import (
     ArcGaugeWidget,
@@ -63,12 +61,16 @@ class DashboardPage(QWidget):
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
-        self.acpi_ctrl = AcpiController()
         self._profile_buttons: dict = {}
         self._cached_profile: Optional[int] = None
         self._accent_hex: str = THEME.primary
         self._last_emitted_profile: Optional[int] = None
         self._cpu_history: list[float] = []
+        self._last_snapshot: Dict[str, Any] = {}
+        self._last_caps: Dict[str, Any] = {}
+        self._caps_fetched_at: float = 0.0
+        self._compare_row_labels: Dict[int, List[tuple]] = {}
+        self._last_matrix_active_key: Optional[tuple] = None
         self._init_ui()
 
         # Telemetry update timer (every 1.5s); only refreshes while visible.
@@ -90,22 +92,21 @@ class DashboardPage(QWidget):
                 "Dashboard telemetry blocked the UI thread for %.2fs", elapsed
             )
 
-    @staticmethod
-    def _dgpu_transition_active() -> bool:
-        """Whether a dGPU power transition currently owns the ACPI/EC.
-
-        Sensor reads are synchronous EC transactions; during a cold gate-on they
-        can block for tens of seconds, so polling must stand down entirely.
-        """
-        try:
-            return bool(dgpu_gate.is_transition_in_progress())
-        except Exception:  # noqa: BLE001
+    def _dgpu_transition_active(self, snap: Optional[Dict[str, Any]] = None) -> bool:
+        """Whether a dGPU power transition is currently reported active by gigamate-core."""
+        source = snap if isinstance(snap, dict) else self._last_snapshot
+        if not isinstance(source, dict):
             return False
+        if source.get("transition_running"):
+            return True
+        dgpu = source.get("dgpu")
+        if isinstance(dgpu, dict) and dgpu.get("transition_running"):
+            return True
+        return False
 
     def reload_from_config(self) -> None:
         """Public page-lifecycle hook: refresh telemetry, profiles, and quick cards."""
-        if self._dgpu_transition_active():
-            return
+        self._caps_fetched_at = 0.0
         self._refresh_telemetry()
 
     def set_accent(self, accent_hex: str) -> None:
@@ -120,23 +121,52 @@ class DashboardPage(QWidget):
                 f"padding: 2px 10px; font-size: 11px; font-weight: 700;"
             )
 
-    def _discovered_profiles(self) -> dict:
-        """Discover ACPI power profiles from sysfs, falling back to controller capabilities."""
-        try:
-            profs = discover_acpi_profiles()
-            if profs:
-                return profs
-        except Exception:
-            pass
-        if getattr(self, "acpi_ctrl", None) is not None and self.acpi_ctrl.available:
-            return dict(getattr(self.acpi_ctrl.capabilities, "discovered_profiles", {}) or {})
+    def _get_capabilities(self, force: bool = False) -> Dict[str, Any]:
+        """Fetch hardware capabilities from gigamate-core with a 10 s cache."""
+        now = time.monotonic()
+        if not force and self._last_caps and (now - self._caps_fetched_at) < 10.0:
+            return self._last_caps
+        res = ipc_client.get_capabilities()
+        if res.get("ok"):
+            self._last_caps = res
+            self._caps_fetched_at = now
+        return self._last_caps
+
+    def _discovered_profiles(
+        self,
+        snap: Optional[Dict[str, Any]] = None,
+        caps: Optional[Dict[str, Any]] = None,
+    ) -> Dict[int, Dict[str, Any]]:
+        """Extract discovered ACPI power profiles from snapshot or capabilities."""
+        sources: List[Any] = []
+        if isinstance(snap, dict):
+            sources.append(snap.get("profiles"))
+        if isinstance(caps, dict):
+            sources.append(caps.get("acpi_profiles"))
+        elif self._last_caps:
+            sources.append(self._last_caps.get("acpi_profiles"))
+
+        for raw in sources:
+            if isinstance(raw, list) and raw:
+                out: Dict[int, Dict[str, Any]] = {}
+                for item in raw:
+                    if isinstance(item, dict) and "id" in item:
+                        try:
+                            pid = int(item["id"])
+                        except (TypeError, ValueError):
+                            continue
+                        out[pid] = item
+                if out:
+                    return out
         return {}
 
-    def _config(self) -> dict:
-        try:
-            return load_config()
-        except Exception:
-            return {}
+    def _config(self, snap: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        if isinstance(snap, dict) and snap.get("ok") and isinstance(snap.get("config"), dict):
+            return snap["config"]
+        res = ipc_client.get_config()
+        if res.get("ok") and isinstance(res.get("config"), dict):
+            return res["config"]
+        return {}
 
     def _init_ui(self) -> None:
         layout = QVBoxLayout(self)
@@ -550,33 +580,33 @@ class DashboardPage(QWidget):
         rl.addWidget(v_lbl)
         return row, v_lbl, t_lbl
 
-    def _ensure_acpi_controller(self) -> None:
-        """Re-probe for an ACPI backend at most once every 10 s when absent."""
-        if self.acpi_ctrl.available:
-            return
-        now = time.monotonic()
-        if now - getattr(self, "_acpi_retry_at", 0.0) < 10.0:
-            return
-        self._acpi_retry_at = now
-        self.acpi_ctrl = AcpiController()
-
     def _select_profile(self, profile_id: int) -> None:
-        """Switch ACPI profile and sync system/GPU power per user preference."""
-        self._ensure_acpi_controller()
-        if profile_id in (2, 3) and not dgpu_gate.high_power_profiles_allowed():
+        """Switch ACPI profile via gigamate-core IPC."""
+        high_ok = bool(self._last_snapshot.get("high_power_allowed", True))
+        if profile_id in (2, 3) and not high_ok:
             self._refresh_telemetry()
             return
 
-        hardware.apply_profile(profile_id, cfg=self._config(), sync_system=True, acpi=self.acpi_ctrl)
+        res = ipc_client.set_profile(profile_id, quiet=True)
+        if not res.get("ok"):
+            self._refresh_telemetry()
+            return
 
-        btn = self._profile_buttons.get(profile_id)
-        if btn is not None:
-            btn.setChecked(True)
-        self._apply_profile_rgb_dots(self._config())
+        top = self.window()
+        if top is not None:
+            top.setUpdatesEnabled(False)
+        try:
+            btn = self._profile_buttons.get(profile_id)
+            if btn is not None:
+                btn.setChecked(True)
+            self._apply_profile_rgb_dots(self._config())
 
-        self.profile_accent_changed.emit(profile_id)
-        self._last_emitted_profile = profile_id
-        self._refresh_telemetry()
+            self.profile_accent_changed.emit(profile_id)
+            self._last_emitted_profile = profile_id
+            self._refresh_telemetry()
+        finally:
+            if top is not None:
+                top.setUpdatesEnabled(True)
 
     def _apply_profile_rgb_dots(self, cfg: dict) -> None:
         """Apply profile RGB dot icons (called after setChecked so _sync_icon doesn't overwrite)."""
@@ -596,11 +626,18 @@ class DashboardPage(QWidget):
             else:
                 btn.setIcon(QIcon())
 
-    def _rebuild_profile_buttons(self, profiles: dict, usable: bool) -> None:
+    def _rebuild_profile_buttons(
+        self,
+        profiles: dict,
+        usable: bool,
+        *,
+        cfg: Optional[Dict[str, Any]] = None,
+        high_ok: bool = True,
+    ) -> None:
         """(Re)build the profile buttons from discovered & enabled ACPI profiles."""
-        cfg = self._config()
+        cfg_dict = cfg if isinstance(cfg, dict) else self._config()
         all_profiles = dict(profiles or {})
-        enabled_profiles = enabled_acpi_profiles(all_profiles, cfg)
+        enabled_profiles = enabled_acpi_profiles(all_profiles, cfg_dict)
         ids = sorted(int(k) for k in enabled_profiles.keys())
         self.prof_bar.setVisible(bool(ids))
 
@@ -622,8 +659,7 @@ class DashboardPage(QWidget):
                 self._profile_buttons[pid] = btn
                 self._btn_ids.append(pid)
 
-        high_ok = dgpu_gate.high_power_profiles_allowed()
-        show_rgb_dot = bool(cfg.get("profile_rgb_enabled", False))
+        show_rgb_dot = bool(cfg_dict.get("profile_rgb_enabled", False))
         for pid, btn in self._profile_buttons.items():
             base_label = self._profile_base_labels.get(
                 pid,
@@ -638,7 +674,7 @@ class DashboardPage(QWidget):
                 pm.fill(Qt.GlobalColor.transparent)
                 p = QPainter(pm)
                 p.setRenderHint(QPainter.RenderHint.Antialiasing)
-                p.setBrush(QColor(profile_rgb_for(cfg, pid)))
+                p.setBrush(QColor(profile_rgb_for(cfg_dict, pid)))
                 p.setPen(Qt.PenStyle.NoPen)
                 p.drawEllipse(1, 1, 8, 8)
                 p.end()
@@ -663,21 +699,64 @@ class DashboardPage(QWidget):
         if hasattr(self, "dgpu_profile_lock_notice"):
             self.dgpu_profile_lock_notice.setVisible(bool(usable and not high_ok))
 
+    def _apply_offline_state(self) -> None:
+        """Render a safe, non-crashing state when gigamate-core is unreachable."""
+        self.cpu_tile.setVisible(False)
+        self.fans_card.setVisible(False)
+        self.power_card.setVisible(False)
+        self._battery_notice_row.setVisible(False)
+        self.power_battery_notice.setVisible(False)
+        self.power_limits_container.setVisible(False)
+        self.dgpu_profile_lock_notice.setVisible(False)
+
+        self.acpi_warning_box.setVisible(True)
+        self.acpi_warning_box.set_tone("warning", "warning")
+        self.wb_title.setText("GigaMate Daemon Offline")
+        self.wb_desc.setText(
+            "Unable to reach gigamate-core. Start or restart the gigamate-core service "
+            "to restore live telemetry and hardware controls."
+        )
+        for btn in self._profile_buttons.values():
+            btn.setEnabled(False)
+        self.active_profile_pill.setText("—")
+
+        self.gpu_status_val.setText("Daemon Offline")
+        self.gpu_status_val.setStyleSheet(
+            f"color: {THEME.on_surface_muted}; font-size: 16px; font-weight: 700; background: transparent;"
+        )
+        self.btn_gpu_on.setEnabled(False)
+        self.btn_gpu_off.setEnabled(False)
+        self.bat_pct_lbl.setText("--%")
+        self.bat_health_lbl.setText("Health --")
+        self.bat_cap_lbl.setText("Cap: --")
+
     def _refresh_telemetry(self) -> None:
         """Update sensor numbers, profile highlight, and quick hardware cards."""
+        snap = ipc_client.snapshot()
+        if not snap.get("ok"):
+            self._apply_offline_state()
+            return
+
+        self._last_snapshot = snap
+        if self._dgpu_transition_active(snap):
+            return
+
+        cfg = snap.get("config") if isinstance(snap.get("config"), dict) else {}
+        caps = self._get_capabilities()
+        acpi_available = bool(snap.get("acpi_available", False))
+        high_ok = bool(snap.get("high_power_allowed", True))
+        profiles = self._discovered_profiles(snap, caps)
+
         current_prof_id: Optional[int] = None
         usable = False
-        self._ensure_acpi_controller()
 
-        if self.acpi_ctrl.available:
+        if acpi_available:
             self.telemetry_grid.setVisible(True)
             self.cpu_tile.setVisible(True)
             self.fans_card.setVisible(True)
 
-            caps = self.acpi_ctrl.capabilities
-            profiles = self._discovered_profiles()
             usable = bool(profiles)
-            self._rebuild_profile_buttons(profiles, usable)
+            self._rebuild_profile_buttons(profiles, usable, cfg=cfg, high_ok=high_ok)
             if profiles:
                 self.acpi_warning_box.setVisible(False)
             else:
@@ -688,10 +767,16 @@ class DashboardPage(QWidget):
                     "BIOS does not expose WMBD(0xED) power profiles — sensors and fans remain active."
                 )
 
-            if not caps.has_fan_rpm:
+            has_fan_rpm = bool(caps.get("has_fan_rpm", True)) if caps else True
+            try:
+                fan_count = int(caps.get("fan_count", 2)) if caps and caps.get("fan_count") is not None else 2
+            except (TypeError, ValueError):
+                fan_count = 2
+
+            if not has_fan_rpm:
                 self.fan1_tile.setVisible(False)
                 self.fan2_tile.setVisible(False)
-            elif caps.fan_count == 1:
+            elif fan_count == 1:
                 self.fan1_tile.setVisible(True)
                 self.fan2_tile.setVisible(False)
                 self.fan1_title_lbl.setText("System Fan Speed")
@@ -701,21 +786,34 @@ class DashboardPage(QWidget):
                 self.fan1_title_lbl.setText("CPU Fan")
                 self.fan2_title_lbl.setText("GPU Fan")
 
-            current_prof_id = self.acpi_ctrl.get_profile()
-            state: FanState = self.acpi_ctrl.read_state() or FanState()
+            raw_prof = snap.get("acpi_profile")
+            if raw_prof is not None and not isinstance(raw_prof, bool):
+                try:
+                    current_prof_id = int(raw_prof)
+                except (TypeError, ValueError):
+                    current_prof_id = None
+
+            fans = snap.get("fans") if isinstance(snap.get("fans"), dict) else {}
+            temp_cpu = fans.get("temp_cpu")
+            fan1_rpm = fans.get("fan1_rpm")
+            fan2_rpm = fans.get("fan2_rpm")
+            duty_total = fans.get("duty_total")
+            if duty_total is None:
+                duty_total = fans.get("duty_cpu")
 
             # CPU Temp
-            if state.temp_cpu is not None:
-                self.cpu_temp_val.setText(f"Package {state.temp_cpu}°C")
-                self.cpu_gauge.set_value(float(state.temp_cpu))
-                self._cpu_history.append(float(state.temp_cpu))
+            if temp_cpu is not None and not isinstance(temp_cpu, bool):
+                temp_val = int(temp_cpu)
+                self.cpu_temp_val.setText(f"Package {temp_val}°C")
+                self.cpu_gauge.set_value(float(temp_val))
+                self._cpu_history.append(float(temp_val))
                 if len(self._cpu_history) > 30:
                     self._cpu_history = self._cpu_history[-30:]
                 self.cpu_sparkline.set_data(self._cpu_history)
-                if state.temp_cpu >= 85:
+                if temp_val >= 85:
                     self.cpu_status_pill.setText("Warm")
                     self.cpu_status_pill.set_tone("error")
-                elif state.temp_cpu >= 65:
+                elif temp_val >= 65:
                     self.cpu_status_pill.setText("Active")
                     self.cpu_status_pill.set_tone("warning")
                 else:
@@ -723,8 +821,8 @@ class DashboardPage(QWidget):
                     self.cpu_status_pill.set_tone("success")
                 self.cpu_temp_sub.setText(
                     "Idle / light load"
-                    if state.temp_cpu < 65
-                    else ("High thermal load" if state.temp_cpu >= 85 else "Active thermal load")
+                    if temp_val < 65
+                    else ("High thermal load" if temp_val >= 85 else "Active thermal load")
                 )
             else:
                 self.cpu_temp_val.setText("--")
@@ -734,28 +832,28 @@ class DashboardPage(QWidget):
                 self.cpu_temp_sub.setText("Monitoring")
 
             # Fans
-            if state.fan1_rpm is None:
+            if fan1_rpm is None:
                 self.fan1_rpm_val.setText("--")
             else:
-                self.fan1_rpm_val.setText(f"{state.fan1_rpm} RPM")
+                self.fan1_rpm_val.setText(f"{fan1_rpm} RPM")
 
-            if state.fan2_rpm is None:
+            if fan2_rpm is None:
                 self.fan2_rpm_val.setText("--")
             else:
-                self.fan2_rpm_val.setText(f"{state.fan2_rpm} RPM")
+                self.fan2_rpm_val.setText(f"{fan2_rpm} RPM")
 
-            if state.duty_total is not None:
-                self.fan_duty_val.setText(f"{state.duty_total}%")
+            if duty_total is not None:
+                self.fan_duty_val.setText(f"{duty_total}%")
             else:
                 self.fan_duty_val.setText("--")
-            self.fan_spin_icon.set_rpm(state.fan1_rpm, color=self._accent_hex)
+            self.fan_spin_icon.set_rpm(fan1_rpm, color=self._accent_hex)
         else:
             self.cpu_tile.setVisible(False)
             self.fans_card.setVisible(False)
 
-            sys_caps = detect_system_capabilities()
+            is_gigabyte = bool(caps.get("is_gigabyte_laptop", False))
             self.acpi_warning_box.setVisible(True)
-            if sys_caps.is_gigabyte_laptop:
+            if is_gigabyte:
                 self.acpi_warning_box.set_tone("warning", "warning")
                 self.wb_title.setText("ACPI Kernel Driver (gigamate_acpi) Not Loaded")
                 self.wb_desc.setText(
@@ -774,12 +872,15 @@ class DashboardPage(QWidget):
                 btn.setEnabled(False)
 
         # Update profile buttons & active pill
-        if current_prof_id is None:
-            current_prof_id = self._config().get("acpi_profile")
+        if current_prof_id is None and cfg.get("acpi_profile") is not None:
+            try:
+                current_prof_id = int(cfg["acpi_profile"])
+            except (TypeError, ValueError):
+                current_prof_id = None
 
         for pid, btn in self._profile_buttons.items():
             btn.setChecked(current_prof_id == pid)
-        self._apply_profile_rgb_dots(self._config())
+        self._apply_profile_rgb_dots(cfg)
 
         if current_prof_id is not None:
             prof_name = self._profile_base_labels.get(current_prof_id, f"Profile {current_prof_id}")
@@ -791,46 +892,57 @@ class DashboardPage(QWidget):
             self.active_profile_pill.setText("—")
 
         # GPU State & Quick Card
-        gpu = get_gpu_state()
-        self._refresh_gpu_quick_card(gpu)
+        dgpu = snap.get("dgpu") if isinstance(snap.get("dgpu"), dict) else {}
+        ac_online = snap.get("ac_online")
+        self._refresh_gpu_quick_card(dgpu, cfg, ac_online)
 
         # Power Envelope & Limits
         self._update_power_limits_ui(
             active_prof_id=current_prof_id,
-            usable=usable and self.acpi_ctrl.available,
-            gpu=gpu,
+            usable=usable and acpi_available,
+            dgpu=dgpu,
+            cfg=cfg,
+            discovered=profiles,
         )
 
         # Battery & Keyboard Quick Cards
-        self._refresh_battery_quick_card()
-        self._refresh_keyboard_quick_card()
+        self._refresh_battery_quick_card(snap, caps, cfg)
+        self._refresh_keyboard_quick_card(snap, caps, cfg)
 
-    def _refresh_gpu_quick_card(self, gpu: GpuState) -> None:
-        cfg = self._config()
-        auto_on = str(cfg.get("dgpu_power_mode", "optimus")).lower() == dgpu_gate.MODE_AUTO
+    def _refresh_gpu_quick_card(
+        self,
+        dgpu: Dict[str, Any],
+        cfg: Dict[str, Any],
+        ac_online: Optional[bool],
+    ) -> None:
+        auto_on = str(cfg.get("dgpu_power_mode", DGPU_MODE_OPTIMUS)).lower() == DGPU_MODE_AUTO
         self.gpu_auto_link_pill.setText(f"Auto: {'ON' if auto_on else 'OFF'} ↗")
 
-        if not gpu.present:
+        if not dgpu.get("present"):
             self.gpu_status_val.setText("Not Present (iGPU)")
+            self.gpu_status_val.setStyleSheet(
+                f"color: {THEME.on_surface_muted}; font-size: 16px; font-weight: 700; background: transparent;"
+            )
             self.btn_gpu_on.setEnabled(False)
             self.btn_gpu_off.setEnabled(False)
             return
 
-        on_ac = not _is_on_battery()
-        gated = bool(gpu.gated_off or gpu.status == "gated_off")
+        on_ac = bool(ac_online) if ac_online is not None else True
+        gated = bool(dgpu.get("gated", False))
+        runtime_status = str(dgpu.get("runtime_status") or "").lower()
 
         if gated:
             self.gpu_status_val.setText("Off (0 W · Gated)")
             self.gpu_status_val.setStyleSheet(
                 f"color: {THEME.gated}; font-size: 16px; font-weight: 700; background: transparent;"
             )
-        elif gpu.status == "suspended" or gpu.power_state in ("D3hot", "D3cold"):
-            self.gpu_status_val.setText(f"Asleep ({gpu.power_state or 'D3cold'})")
+        elif runtime_status == "suspended":
+            self.gpu_status_val.setText("Asleep (D3cold)")
             self.gpu_status_val.setStyleSheet(
                 f"color: {THEME.success}; font-size: 16px; font-weight: 700; background: transparent;"
             )
         else:
-            self.gpu_status_val.setText(f"Active ({gpu.power_state or 'D0'})")
+            self.gpu_status_val.setText("Active (D0)")
             self.gpu_status_val.setStyleSheet(
                 f"color: {THEME.warning}; font-size: 16px; font-weight: 700; background: transparent;"
             )
@@ -851,79 +963,108 @@ class DashboardPage(QWidget):
             self.btn_gpu_off.setToolTip("")
 
     def _on_dgpu_toggle(self, power_off: bool) -> None:
-        cfg = self._config()
+        snap = ipc_client.snapshot()
+        cfg = snap.get("config") if snap.get("ok") and isinstance(snap.get("config"), dict) else self._config()
         if power_off:
-            if not dgpu_gate.eco_allowed_on_power():
+            if snap.get("ok") and snap.get("ac_online") is True:
                 self._refresh_telemetry()
                 return
             if not cfg.get("dgpu_gate_disclaimer_accepted"):
                 reply = QMessageBox.warning(
                     self,
-                    dgpu_gate.DISCLAIMER_TITLE,
-                    dgpu_gate.DISCLAIMER_TEXT,
+                    DGPU_DISCLAIMER_TITLE,
+                    DGPU_DISCLAIMER_TEXT,
                     QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
                     QMessageBox.StandardButton.Cancel,
                 )
                 if reply != QMessageBox.StandardButton.Yes:
                     self._refresh_telemetry()
                     return
-                update_config(lambda c: {**c, "dgpu_gate_disclaimer_accepted": True})
+                ipc_client.patch_config({"dgpu_gate_disclaimer_accepted": True})
 
-            from ..dgpu_gate_dialog import DgpuGateConfirmDialog
-            dlg = DgpuGateConfirmDialog(
-                trigger="eco",
-                target_mode=dgpu_gate.MODE_ECO,
-                prev_mode=str(cfg.get("dgpu_power_mode", "optimus")),
-                parent=self,
-            )
-            dlg.exec()
+            prev_mode = str(cfg.get("dgpu_power_mode", DGPU_MODE_OPTIMUS))
+            ipc_client.patch_config({"dgpu_power_mode": DGPU_MODE_ECO})
+            res = ipc_client.gpu_gate_off(force=False)
+            if not res.get("ok"):
+                ipc_client.patch_config({"dgpu_power_mode": prev_mode})
+                err = str(res.get("error") or "Failed to power off discrete GPU.")
+                QMessageBox.warning(self, "dGPU Power Gate", err)
         else:
-            dgpu_gate.set_mode(dgpu_gate.MODE_OPTIMUS, apply_now=True)
+            ipc_client.patch_config({"dgpu_power_mode": DGPU_MODE_OPTIMUS})
+            res = ipc_client.gpu_gate_on()
+            if not res.get("ok") and res.get("error"):
+                QMessageBox.warning(self, "dGPU Power Gate", str(res["error"]))
         self._refresh_telemetry()
 
-    def _refresh_battery_quick_card(self) -> None:
-        caps = detect_system_capabilities()
-        if not caps.battery_present:
+    def _refresh_battery_quick_card(
+        self,
+        snap: Optional[Dict[str, Any]] = None,
+        caps: Optional[Dict[str, Any]] = None,
+        cfg: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        snap_d = snap if isinstance(snap, dict) else self._last_snapshot
+        caps_d = caps if isinstance(caps, dict) else self._last_caps
+        cfg_d = cfg if isinstance(cfg, dict) else self._config(snap_d)
+
+        bat = snap_d.get("battery") if isinstance(snap_d.get("battery"), dict) else {}
+        battery_present = bool(bat.get("present", caps_d.get("battery_present", False)))
+        if not battery_present:
             self.battery_quick_card.setVisible(False)
             return
         self.battery_quick_card.setVisible(True)
         try:
-            from ...battery import get_battery_manager
-            cfg = self._config()
-            mgr = get_battery_manager()
-            info = mgr.get_battery_info()
-            pct = info.capacity if info.capacity is not None else 0
-            self.bat_pct_lbl.setText(f"{pct}%")
-            self.bat_bar.setValue(max(0, min(100, int(pct))))
-            health = f"{info.health_percent:.0f}%" if info.health_percent is not None else "--"
+            pct = bat.get("capacity")
+            if pct is not None:
+                pct_int = max(0, min(100, int(pct)))
+                self.bat_pct_lbl.setText(f"{pct_int}%")
+                self.bat_bar.setValue(pct_int)
+            else:
+                self.bat_pct_lbl.setText("--%")
+                self.bat_bar.setValue(0)
+            health_pct = bat.get("health_percent")
+            health = f"{float(health_pct):.0f}%" if health_pct is not None else "--"
             self.bat_health_lbl.setText(f"Health {health}")
-            cap = mgr.get_charge_limit() or int(cfg.get("charge_limit", 80))
-            self.bat_cap_lbl.setText(f"Cap: {cap}%")
-            topup = bool(cfg.get("charge_topup_active", False))
+            cap = bat.get("limit") if bat.get("limit") is not None else cfg_d.get("charge_limit", 80)
+            self.bat_cap_lbl.setText(f"Cap: {int(cap)}%")
+            topup = bool(bat.get("topup_active", cfg_d.get("charge_topup_active", False)))
             self.btn_bat_topup.setText("Cancel" if topup else "100% Once")
         except Exception:
             self.bat_pct_lbl.setText("--%")
 
     def _on_bat_topup_clicked(self) -> None:
-        from ...battery import cancel_topup, get_battery_manager, start_topup
         cfg = self._config()
-        mgr = get_battery_manager()
         if cfg.get("charge_topup_active"):
-            cancel_topup(mgr, restore_limit=True)
+            ipc_client.cancel_topup()
         else:
-            start_topup(mgr)
-        self._refresh_battery_quick_card()
+            ipc_client.start_topup()
+        self._refresh_telemetry()
 
-    def _refresh_keyboard_quick_card(self) -> None:
-        caps = detect_system_capabilities()
-        if not caps.keyboard_detected:
+    def _refresh_keyboard_quick_card(
+        self,
+        snap: Optional[Dict[str, Any]] = None,
+        caps: Optional[Dict[str, Any]] = None,
+        cfg: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        snap_d = snap if isinstance(snap, dict) else self._last_snapshot
+        caps_d = caps if isinstance(caps, dict) else self._last_caps
+        cfg_d = cfg if isinstance(cfg, dict) else self._config(snap_d)
+
+        if caps_d and not (caps_d.get("keyboard_detected") or caps_d.get("has_rgb")):
             self.keyboard_quick_card.setVisible(False)
             return
         self.keyboard_quick_card.setVisible(True)
-        cfg = self._config()
-        hex_col = effective_rgb_hex(cfg)
-        bright = max(5, int(cfg.get("brightness_pct") or effective_brightness_pct(cfg) or 100))
-        enabled = is_rgb_enabled(cfg)
+
+        rgb = snap_d.get("rgb") if isinstance(snap_d.get("rgb"), dict) else {}
+        hex_col = str(rgb.get("hex") or effective_rgb_hex(cfg_d))
+        raw_bright = rgb.get("pct")
+        if raw_bright is None:
+            raw_bright = cfg_d.get("brightness_pct") or effective_brightness_pct(cfg_d) or 100
+        try:
+            bright = max(5, min(100, int(raw_bright)))
+        except (TypeError, ValueError):
+            bright = 100
+        enabled = bool(rgb.get("on")) if "on" in rgb else is_rgb_enabled(cfg_d)
+
         self.kb_icon_lbl.setPixmap(icons.render_icon_pixmap("keyboard", color=hex_col, size=22))
         self.kb_readout_lbl.setText(f"{hex_col.upper()} · {bright}%")
         self.btn_kb_toggle.blockSignals(True)
@@ -931,7 +1072,7 @@ class DashboardPage(QWidget):
         self.btn_kb_toggle.setText("ON" if enabled else "OFF")
         self.btn_kb_toggle.blockSignals(False)
         self.kb_brightness_slider.blockSignals(True)
-        self.kb_brightness_slider.setValue(max(5, min(100, bright)))
+        self.kb_brightness_slider.setValue(bright)
         self.kb_brightness_slider.blockSignals(False)
 
     def _on_kb_toggle_clicked(self) -> None:
@@ -939,51 +1080,39 @@ class DashboardPage(QWidget):
         cfg = self._config()
         bright = max(5, int(cfg.get("brightness_pct") or effective_brightness_pct(cfg) or 100))
         hex_col = effective_rgb_hex(cfg)
-        update_config(
-            lambda c: {
-                **c,
+        ipc_client.patch_config(
+            {
                 "rgb_enabled": enabled,
                 "brightness": pct_to_legacy_brightness(bright) if enabled else 0,
             }
         )
-        try:
-            from ... import protocol
-            dev = protocol.get_keyboard()
-            if dev is not None:
-                if enabled:
-                    protocol.set_rgb(dev, hex_col, bright)
-                else:
-                    protocol.set_off(dev)
-        except Exception:
-            pass
-        self._refresh_keyboard_quick_card()
+        if enabled:
+            ipc_client.set_rgb(hex_col, bright)
+        else:
+            ipc_client.set_rgb_off()
+        self._refresh_telemetry()
 
     def _on_kb_brightness_changed(self, value: int) -> None:
         val = max(5, min(100, int(value)))
         cfg = self._config()
         hex_col = effective_rgb_hex(cfg)
-        update_config(
-            lambda c: {
-                **c,
+        ipc_client.patch_config(
+            {
                 "rgb_enabled": True,
                 "brightness_pct": val,
                 "brightness": pct_to_legacy_brightness(val),
             }
         )
-        try:
-            from ... import protocol
-            dev = protocol.get_keyboard()
-            if dev is not None:
-                protocol.set_rgb(dev, hex_col, val)
-        except Exception:
-            pass
+        ipc_client.set_rgb(hex_col, val)
         self.kb_readout_lbl.setText(f"{hex_col.upper()} · {val}%")
 
     def _update_power_limits_ui(
         self,
         active_prof_id: Optional[int],
         usable: bool = True,
-        gpu: Optional[GpuState] = None,
+        dgpu: Optional[Dict[str, Any]] = None,
+        cfg: Optional[Dict[str, Any]] = None,
+        discovered: Optional[Dict[int, Dict[str, Any]]] = None,
     ) -> None:
         """Update PowerEnvelopeBarWidget and the always-visible power comparison matrix."""
         if not usable:
@@ -993,42 +1122,48 @@ class DashboardPage(QWidget):
             self.power_limits_container.setVisible(False)
             return
 
-        try:
-            limits = discover_power_limits()
-        except Exception:
-            limits = SystemPowerLimits()
+        limits = ipc_client.get_power_limits()
+        raw_profiles = limits.get("profiles") if limits.get("ok") else None
+        prof_list: List[Dict[str, Any]] = [
+            r for r in (raw_profiles or []) if isinstance(r, dict) and "id" in r
+        ]
 
-        if not limits.profiles:
+        has_any_limit = any(
+            r.get(k) is not None
+            for r in prof_list
+            for k in ("combined_w", "cpu_shared_w", "cpu_sustained_w", "cpu_burst_w", "gpu_fixed_w", "gpu_boost_w")
+        )
+        if not prof_list or not has_any_limit:
             self.power_card.setVisible(False)
             self._battery_notice_row.setVisible(False)
             self.power_battery_notice.setVisible(False)
             self.power_limits_container.setVisible(False)
             return
 
+        on_battery = bool(limits.get("on_battery", False))
         self.power_card.setVisible(True)
         self.power_limits_container.setVisible(True)
-        self.power_mode_lbl.setText("BAT" if limits.on_battery else "AC")
+        self.power_mode_lbl.setText("BAT" if on_battery else "AC")
 
         # Update PowerEnvelopeBarWidget for active profile
-        prof_list = list(limits.profiles.values())
-        active_row = next((r for r in prof_list if r.profile_id == active_prof_id), None)
-        gated = bool(gpu is not None and (gpu.gated_off or gpu.status == "gated_off"))
+        active_row = next((r for r in prof_list if r.get("id") == active_prof_id), None)
+        gated = bool(isinstance(dgpu, dict) and dgpu.get("gated"))
         max_w = max(
             (
                 int(
-                    r.combined_w
-                    or ((r.cpu_shared_w or r.cpu_sustained_w or 0) + (r.gpu_fixed_w or 0))
+                    r.get("combined_w")
+                    or ((r.get("cpu_shared_w") or r.get("cpu_sustained_w") or 0) + (r.get("gpu_fixed_w") or 0))
                 )
                 for r in prof_list
             ),
             default=120,
         )
         if active_row is not None:
-            cpu_solo = int(active_row.cpu_sustained_w or 0)
-            cpu_shared = int(active_row.cpu_shared_w or active_row.cpu_sustained_w or 0)
-            gpu_w = 0 if gated else int(active_row.gpu_fixed_w or 0)
+            cpu_solo = int(active_row.get("cpu_sustained_w") or 0)
+            cpu_shared = int(active_row.get("cpu_shared_w") or active_row.get("cpu_sustained_w") or 0)
+            gpu_w = 0 if gated else int(active_row.get("gpu_fixed_w") or 0)
             bar_cpu_w = cpu_solo if gated else cpu_shared
-            combined_w = cpu_solo if gated else int(active_row.combined_w or (cpu_shared + gpu_w))
+            combined_w = cpu_solo if gated else int(active_row.get("combined_w") or (cpu_shared + gpu_w))
             accent_hex = PROFILE_ACCENTS.get(active_prof_id, THEME.primary)
             self.power_envelope_bar.set_budget(
                 bar_cpu_w,
@@ -1045,36 +1180,63 @@ class DashboardPage(QWidget):
                     f"Shared {cpu_shared} W CPU + {gpu_w} W GPU = {combined_w} W cap (CPU-only {cpu_solo} W)"
                 )
 
-        show_bat_notice = bool(limits.on_battery)
-        self._battery_notice_row.setVisible(show_bat_notice)
-        self.power_battery_notice.setVisible(show_bat_notice)
+        self._battery_notice_row.setVisible(on_battery)
+        self.power_battery_notice.setVisible(on_battery)
 
-        gpu_gated = bool(gpu is not None and (gpu.gated_off or gpu.status == "gated_off"))
-        discovered = self._discovered_profiles()
-        if discovered:
-            enabled_map = enabled_acpi_profiles(discovered, self._config())
-            enabled_ids = tuple(sorted(enabled_map.keys()))
-            filtered_profiles = [r for r in prof_list if r.profile_id in enabled_map]
+        cfg_d = cfg if isinstance(cfg, dict) else self._config()
+        disc = discovered if isinstance(discovered, dict) and discovered else self._discovered_profiles()
+        if disc:
+            enabled_map = enabled_acpi_profiles(disc, cfg_d)
+            enabled_ids = tuple(sorted(int(k) for k in enabled_map.keys()))
+            filtered_profiles = [r for r in prof_list if int(r["id"]) in enabled_map]
         else:
-            disabled_ids = {int(x) for x in (self._config().get("disabled_profiles") or [])}
-            filtered_profiles = [r for r in prof_list if r.profile_id not in disabled_ids]
-            enabled_ids = tuple(sorted(r.profile_id for r in filtered_profiles))
-        matrix_key = (
-            active_prof_id,
-            limits.on_battery,
-            gpu_gated,
+            disabled_ids = {int(x) for x in (cfg_d.get("disabled_profiles") or []) if not isinstance(x, bool)}
+            filtered_profiles = [r for r in prof_list if int(r["id"]) not in disabled_ids]
+            enabled_ids = tuple(sorted(int(r["id"]) for r in filtered_profiles))
+        structure_key = (
+            on_battery,
+            gated,
             enabled_ids,
             tuple(
-                (r.profile_id, r.cpu_sustained_w, r.cpu_burst_w, r.gpu_fixed_w, r.gpu_boost_w)
+                (
+                    r.get("id"),
+                    r.get("combined_w"),
+                    r.get("cpu_sustained_w"),
+                    r.get("cpu_burst_w"),
+                    r.get("gpu_fixed_w"),
+                    r.get("gpu_boost_w"),
+                )
                 for r in prof_list
             ),
         )
-        if matrix_key == self._last_limits_key:
-            return
-        self._last_limits_key = matrix_key
+        if structure_key != self._last_limits_key:
+            self._last_limits_key = structure_key
+            self._last_matrix_active_key = None
+            if filtered_profiles:
+                self._rebuild_compare_matrix(filtered_profiles, active_prof_id, gpu_gated=gated)
+        else:
+            self._style_compare_matrix(active_prof_id)
 
-        if filtered_profiles:
-            self._rebuild_compare_matrix(filtered_profiles, active_prof_id, gpu_gated=gpu_gated)
+    def _style_compare_matrix(self, active_prof_id: Optional[int]) -> None:
+        """Update active-row highlight in place without rebuilding any widgets."""
+        active_key = (active_prof_id, self._accent_hex)
+        if active_key == self._last_matrix_active_key:
+            return
+        self._last_matrix_active_key = active_key
+        for pid, cells in self._compare_row_labels.items():
+            is_active = pid == active_prof_id
+            color = self._accent_hex if is_active else THEME.on_surface_variant
+            weight = "700" if is_active else "500"
+            for lbl, is_mono in cells:
+                if is_mono:
+                    lbl.setStyleSheet(
+                        f"color: {color}; font-size: 12px; font-weight: {weight}; "
+                        f"font-family: {THEME.mono_family}; background: transparent;"
+                    )
+                else:
+                    lbl.setStyleSheet(
+                        f"color: {color}; font-size: 12px; font-weight: {weight}; background: transparent;"
+                    )
 
     def _rebuild_compare_matrix(
         self,
@@ -1083,18 +1245,21 @@ class DashboardPage(QWidget):
         *,
         gpu_gated: bool = False,
     ) -> None:
-        """Populate the power comparison matrix."""
+        """Populate the power comparison matrix (only when structure/values change)."""
+        self._compare_row_labels = {}
         while self.compare_grid.count():
             item = self.compare_grid.takeAt(0)
             w = item.widget() if item is not None else None
             if w is not None:
+                w.hide()
+                w.setParent(None)
                 w.deleteLater()
 
-        has_combined = any(r.combined_w is not None for r in profiles)
-        has_cpu_sustained = any(r.cpu_sustained_w is not None for r in profiles)
-        has_cpu_boost = any(r.cpu_burst_w is not None for r in profiles)
-        has_gpu_tgp = any(r.gpu_fixed_w is not None for r in profiles)
-        has_gpu_boost = any(r.gpu_boost_w is not None for r in profiles)
+        has_combined = any(r.get("combined_w") is not None for r in profiles)
+        has_cpu_sustained = any(r.get("cpu_sustained_w") is not None for r in profiles)
+        has_cpu_boost = any(r.get("cpu_burst_w") is not None for r in profiles)
+        has_gpu_tgp = any(r.get("gpu_fixed_w") is not None for r in profiles)
+        has_gpu_boost = any(r.get("gpu_boost_w") is not None for r in profiles)
 
         headers = ["Profile"]
         if has_combined:
@@ -1117,41 +1282,39 @@ class DashboardPage(QWidget):
             self.compare_grid.addWidget(lbl, 0, col)
 
         for row_idx, r in enumerate(profiles, start=1):
-            is_active = r.profile_id == active_prof_id
-            color = self._accent_hex if is_active else THEME.on_surface_variant
-            weight = "700" if is_active else "500"
+            pid = int(r["id"])
+            row_cells: List[tuple] = []
             col_idx = 0
 
             _default_names = {0: "Quiet", 1: "Balanced", 2: "Performance", 3: "Gaming"}
             prof_name = self._profile_base_labels.get(
-                r.profile_id,
-                _default_names.get(r.profile_id, f"Profile {r.profile_id}"),
+                pid,
+                str(r.get("name") or _default_names.get(pid, f"Profile {pid}")),
             )
             name_lbl = QLabel(prof_name)
-            name_lbl.setStyleSheet(
-                f"color: {color}; font-size: 12px; font-weight: {weight}; background: transparent;"
-            )
             self.compare_grid.addWidget(name_lbl, row_idx, col_idx)
+            row_cells.append((name_lbl, False))
             col_idx += 1
 
             def _add_val(val: Optional[int], gated_off: bool = False, prefix: str = "") -> None:
                 nonlocal col_idx
                 txt = "Off (0 W)" if gated_off else (f"{prefix}{val} W" if val is not None else "—")
                 v_lbl = QLabel(txt)
-                v_lbl.setStyleSheet(
-                    f"color: {color}; font-size: 12px; font-weight: {weight}; "
-                    f"font-family: {THEME.mono_family}; background: transparent;"
-                )
                 self.compare_grid.addWidget(v_lbl, row_idx, col_idx)
+                row_cells.append((v_lbl, True))
                 col_idx += 1
 
             if has_combined:
-                _add_val(r.combined_w)
+                _add_val(r.get("combined_w"))
             if has_cpu_sustained:
-                _add_val(r.cpu_sustained_w)
+                _add_val(r.get("cpu_sustained_w"))
             if has_cpu_boost:
-                _add_val(r.cpu_burst_w)
+                _add_val(r.get("cpu_burst_w"))
             if has_gpu_tgp:
-                _add_val(r.gpu_fixed_w, gated_off=gpu_gated)
+                _add_val(r.get("gpu_fixed_w"), gated_off=gpu_gated)
             if has_gpu_boost:
-                _add_val(r.gpu_boost_w, gated_off=gpu_gated, prefix="Up to ")
+                _add_val(r.get("gpu_boost_w"), gated_off=gpu_gated, prefix="Up to ")
+
+            self._compare_row_labels[pid] = row_cells
+
+        self._style_compare_matrix(active_prof_id)

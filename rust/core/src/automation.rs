@@ -38,6 +38,7 @@ pub struct AutomationState {
     pending: Option<(i64, bool, f64)>, // (profile, sync_sys, deadline)
     notified: Vec<String>,
     sync_until: f64,
+    last_seen_system_profile: Option<String>,
 }
 
 pub enum AutomationAction {
@@ -124,6 +125,9 @@ impl AutomationState {
     /// follow-system for the grace window and seeds the seen profile.
     pub fn mark_synced(&mut self, profile_id: i64, now: f64) {
         self.applied = Some(profile_id);
+        if let Some(mapped) = system_profile_for(profile_id) {
+            self.last_seen_system_profile = Some(mapped.to_string());
+        }
         self.sync_until = now + PROFILE_SYNC_GRACE_SEC;
     }
 
@@ -275,6 +279,15 @@ impl AutomationState {
             }
             return None;
         }
+
+        if self.last_seen_system_profile.is_none() {
+            self.last_seen_system_profile = Some(sys_prof.to_string());
+            return None;
+        }
+        if self.last_seen_system_profile.as_deref() == Some(sys_prof) {
+            return None;
+        }
+        self.last_seen_system_profile = Some(sys_prof.to_string());
 
         let current = self.applied?;
         let mapped = map_system_profile(sys_prof);
@@ -434,13 +447,17 @@ mod tests {
     fn follow_system_maps_profile() {
         let mut state = AutomationState::new(Some(1));
         let mut inp = inputs("follow_system", 1, 1);
+        inp.follow_system_profile = Some("balanced".to_string());
+        assert!(state.tick(&inp, 0.0).is_empty());
+
         inp.follow_system_profile = Some("performance".to_string());
-        assert_eq!(applied(&state.tick(&inp, 0.0)), Some((2, false)));
+        assert_eq!(applied(&state.tick(&inp, 1.0)), Some((2, false)));
     }
 
     #[test]
     fn follow_system_grace_clears_on_match_and_waits_on_change() {
         let mut state = AutomationState::new(Some(1));
+        state.last_seen_system_profile = Some("balanced".to_string());
         state.sync_until = 10.0;
         let mut inp = inputs("follow_system", 1, 1);
 

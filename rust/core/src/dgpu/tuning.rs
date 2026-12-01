@@ -11,7 +11,13 @@
 //! probe, and `clear` is skipped when the card is known to be in D3cold (the
 //! kernel already dropped the clock locks there).
 
+#![allow(dead_code)]
+
+use gigamate_common::json::JsonValue;
 use gigamate_common::Json;
+
+/// Shared JSON representation for helper outputs and config values.
+pub type HelperJson = JsonValue;
 
 /// Validation ceilings. The real clock range comes from the GPU.
 pub const MAX_OFFSET_MHZ: i64 = 255;
@@ -25,279 +31,6 @@ pub const IDLE_POLL_SEC: f64 = 60.0;
 pub const IDLE_CLEAR_SEC: f64 = 60.0;
 pub const RETRY_BACKOFF_SEC: f64 = 30.0;
 pub const IDLE_UTIL_REAPPLY: i64 = 5; // percent
-
-/// One helper JSON result. Values are only read through accessors, so the
-/// parent can hand over whatever the helper subprocess printed.
-#[derive(Clone, Debug, PartialEq)]
-pub enum HelperJson {
-    Null,
-    Bool(bool),
-    Int(i64),
-    Float(f64),
-    Str(String),
-    Array(Vec<HelperJson>),
-    Object(Vec<(String, HelperJson)>),
-}
-
-impl HelperJson {
-    /// Convenience constructor for the helper's stdout shape and for tests.
-    pub fn obj(pairs: Vec<(&str, HelperJson)>) -> Self {
-        HelperJson::Object(
-            pairs
-                .into_iter()
-                .map(|(k, v)| (k.to_string(), v))
-                .collect(),
-        )
-    }
-
-    /// Parse one helper JSON document (the last stdout line).
-    pub fn parse(text: &str) -> Option<Self> {
-        let mut p = Parser {
-            bytes: text.as_bytes(),
-            pos: 0,
-        };
-        let value = p.value()?;
-        p.ws();
-        if p.pos == p.bytes.len() {
-            Some(value)
-        } else {
-            None
-        }
-    }
-
-    pub fn get(&self, key: &str) -> Option<&HelperJson> {
-        match self {
-            HelperJson::Object(pairs) => pairs.iter().find(|(k, _)| k == key).map(|(_, v)| v),
-            _ => None,
-        }
-    }
-
-    pub fn get_bool(&self, key: &str) -> Option<bool> {
-        match self.get(key)? {
-            HelperJson::Bool(b) => Some(*b),
-            _ => None,
-        }
-    }
-
-    pub fn get_i64(&self, key: &str) -> Option<i64> {
-        match self.get(key)? {
-            HelperJson::Int(n) => Some(*n),
-            HelperJson::Float(f) if f.is_finite() => Some(*f as i64),
-            _ => None,
-        }
-    }
-
-    pub fn get_str(&self, key: &str) -> Option<&str> {
-        match self.get(key)? {
-            HelperJson::Str(s) => Some(s.as_str()),
-            _ => None,
-        }
-    }
-
-    /// Python truthiness of a top-level key (`res.get(key)`).
-    pub fn truthy_key(&self, key: &str) -> bool {
-        self.get(key).map(HelperJson::truthy).unwrap_or(false)
-    }
-
-    fn truthy(&self) -> bool {
-        match self {
-            HelperJson::Null => false,
-            HelperJson::Bool(b) => *b,
-            HelperJson::Int(n) => *n != 0,
-            HelperJson::Float(f) => *f != 0.0,
-            HelperJson::Str(s) => !s.is_empty(),
-            HelperJson::Array(a) => !a.is_empty(),
-            HelperJson::Object(o) => !o.is_empty(),
-        }
-    }
-
-    fn is_empty_object(&self) -> bool {
-        matches!(self, HelperJson::Object(pairs) if pairs.is_empty())
-    }
-}
-
-struct Parser<'a> {
-    bytes: &'a [u8],
-    pos: usize,
-}
-
-impl<'a> Parser<'a> {
-    fn ws(&mut self) {
-        while matches!(
-            self.bytes.get(self.pos),
-            Some(b' ' | b'\t' | b'\n' | b'\r')
-        ) {
-            self.pos += 1;
-        }
-    }
-
-    fn peek(&self) -> Option<u8> {
-        self.bytes.get(self.pos).copied()
-    }
-
-    fn value(&mut self) -> Option<HelperJson> {
-        self.ws();
-        match self.peek()? {
-            b'{' => self.object(),
-            b'[' => self.array(),
-            b'"' => self.string().map(HelperJson::Str),
-            b't' => self.literal("true", HelperJson::Bool(true)),
-            b'f' => self.literal("false", HelperJson::Bool(false)),
-            b'n' => self.literal("null", HelperJson::Null),
-            b'-' | b'0'..=b'9' => self.number(),
-            _ => None,
-        }
-    }
-
-    fn literal(&mut self, text: &str, value: HelperJson) -> Option<HelperJson> {
-        if self.bytes[self.pos..].starts_with(text.as_bytes()) {
-            self.pos += text.len();
-            Some(value)
-        } else {
-            None
-        }
-    }
-
-    fn object(&mut self) -> Option<HelperJson> {
-        self.pos += 1;
-        let mut pairs = Vec::new();
-        self.ws();
-        if self.peek()? == b'}' {
-            self.pos += 1;
-            return Some(HelperJson::Object(pairs));
-        }
-        loop {
-            self.ws();
-            let key = self.string()?;
-            self.ws();
-            if self.peek()? != b':' {
-                return None;
-            }
-            self.pos += 1;
-            let value = self.value()?;
-            pairs.push((key, value));
-            self.ws();
-            match self.peek()? {
-                b',' => self.pos += 1,
-                b'}' => {
-                    self.pos += 1;
-                    return Some(HelperJson::Object(pairs));
-                }
-                _ => return None,
-            }
-        }
-    }
-
-    fn array(&mut self) -> Option<HelperJson> {
-        self.pos += 1;
-        let mut items = Vec::new();
-        self.ws();
-        if self.peek()? == b']' {
-            self.pos += 1;
-            return Some(HelperJson::Array(items));
-        }
-        loop {
-            items.push(self.value()?);
-            self.ws();
-            match self.peek()? {
-                b',' => self.pos += 1,
-                b']' => {
-                    self.pos += 1;
-                    return Some(HelperJson::Array(items));
-                }
-                _ => return None,
-            }
-        }
-    }
-
-    fn string(&mut self) -> Option<String> {
-        if self.peek()? != b'"' {
-            return None;
-        }
-        self.pos += 1;
-        let mut out = String::new();
-        loop {
-            let c = *self.bytes.get(self.pos)?;
-            self.pos += 1;
-            match c {
-                b'"' => return Some(out),
-                b'\\' => {
-                    let esc = *self.bytes.get(self.pos)?;
-                    self.pos += 1;
-                    match esc {
-                        b'"' => out.push('"'),
-                        b'\\' => out.push('\\'),
-                        b'/' => out.push('/'),
-                        b'b' => out.push('\u{0008}'),
-                        b'f' => out.push('\u{000c}'),
-                        b'n' => out.push('\n'),
-                        b'r' => out.push('\r'),
-                        b't' => out.push('\t'),
-                        b'u' => {
-                            let hi = self.hex4()?;
-                            if (0xD800..=0xDBFF).contains(&hi) {
-                                if self.bytes.get(self.pos) == Some(&b'\\')
-                                    && self.bytes.get(self.pos + 1) == Some(&b'u')
-                                {
-                                    self.pos += 2;
-                                    let lo = self.hex4()?;
-                                    let cp = 0x10000 + ((hi - 0xD800) << 10) + (lo.wrapping_sub(0xDC00));
-                                    out.push(char::from_u32(cp)?);
-                                } else {
-                                    out.push('\u{FFFD}');
-                                }
-                            } else {
-                                out.push(char::from_u32(hi)?);
-                            }
-                        }
-                        _ => return None,
-                    }
-                }
-                c if c < 0x20 => return None,
-                c if c < 0x80 => out.push(c as char),
-                _ => {
-                    let start = self.pos - 1;
-                    let rest = std::str::from_utf8(&self.bytes[start..]).ok()?;
-                    let ch = rest.chars().next()?;
-                    out.push(ch);
-                    self.pos = start + ch.len_utf8();
-                }
-            }
-        }
-    }
-
-    fn hex4(&mut self) -> Option<u32> {
-        let text = std::str::from_utf8(self.bytes.get(self.pos..self.pos + 4)?).ok()?;
-        let value = u32::from_str_radix(text, 16).ok()?;
-        self.pos += 4;
-        Some(value)
-    }
-
-    fn number(&mut self) -> Option<HelperJson> {
-        let start = self.pos;
-        let mut is_float = false;
-        if self.peek() == Some(b'-') {
-            self.pos += 1;
-        }
-        while let Some(c) = self.peek() {
-            match c {
-                b'0'..=b'9' => self.pos += 1,
-                b'.' | b'e' | b'E' => {
-                    is_float = true;
-                    self.pos += 1;
-                }
-                b'+' | b'-' => self.pos += 1,
-                _ => break,
-            }
-        }
-        let text = std::str::from_utf8(&self.bytes[start..self.pos]).ok()?;
-        if is_float {
-            text.parse::<f64>().ok().map(HelperJson::Float)
-        } else {
-            text.parse::<i64>().ok().map(HelperJson::Int)
-        }
-    }
-}
 
 /// Effective target values plus the master switches.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -645,10 +378,14 @@ impl Tuner {
     }
 
     /// Exact key set of the Python state file (`write_state` snapshot), with
-    /// `ts` so consumers can tell when it was written.
+    /// wall-clock `ts` so consumers can tell when it was written.
     pub fn status_json(&self) -> String {
         let mut pairs = self.status_pairs();
-        pairs.push(("ts".into(), Json::Float(self.ts)));
+        let wall = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs_f64())
+            .unwrap_or(self.ts);
+        pairs.push(("ts".into(), Json::Float(wall)));
         Json::Obj(pairs).render()
     }
 

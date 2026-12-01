@@ -139,7 +139,7 @@ fi
 
 # --- Remove dGPU power-gate helper + polkit policy ---
 if [ -f /run/gigamate-dgpu-gate.json ] && grep -q '"gated": *true' /run/gigamate-dgpu-gate.json 2>/dev/null; then
-    warn "dGPU appears currently gated off — switch to Optimus ('gigamate gpu power optimus') or reboot after uninstall."
+    warn "dGPU appears currently gated off — switch to Optimus ('gigamate gpu mode optimus') or reboot after uninstall."
 fi
 if [ -x /usr/lib/gigamate/gigamate-dgpu-gate ]; then
     info "Removing dGPU power-gate helper (needs sudo)..."
@@ -205,6 +205,17 @@ if command -v systemctl &>/dev/null && systemctl is-enabled nvidia-powerd.servic
     info "GigaMate leaves it enabled because it improves GPU performance."
     warn "To disable it: sudo systemctl disable --now nvidia-powerd.service"
 fi
+
+# --- Remove Rust binaries ---
+header "Rust binaries"
+
+for bin_path in /usr/bin/gigamate /usr/bin/gigamate-core; do
+    if [ -e "$bin_path" ] || [ -L "$bin_path" ]; then
+        info "Removing $bin_path (needs sudo)..."
+        sudo rm -f "$bin_path"
+        info "Removed: $bin_path"
+    fi
+done
 
 # --- Uninstall Python package ---
 header "Python package"

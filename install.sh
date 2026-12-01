@@ -222,10 +222,14 @@ install_system_deps() {
 
     case "$distro" in
         arch|archlinux|endeavouros|cachyos)
-            info "Installing: python-pyqt6 python-gobject dkms python-evdev python-pip base-devel"
-            sudo pacman -S --needed ${ASSUME_YES:+--noconfirm} python-gobject dkms python-evdev python-pip base-devel
+            info "Installing: python-pyqt6 dkms python-pip base-devel"
+            sudo pacman -S --needed ${ASSUME_YES:+--noconfirm} dkms python-pip base-devel
             sudo pacman -S --needed ${ASSUME_YES:+--noconfirm} python-pyqt6 2>/dev/null || \
-                warn "python-pyqt6 unavailable — GigaMate Tray and Center will use pip PyQt6"
+                warn "python-pyqt6 unavailable — GigaMate Center will use pip PyQt6"
+            if ! command -v cargo &>/dev/null && [ ! -x "$HOME/.cargo/bin/cargo" ]; then
+                info "Installing Rust toolchain (rust)..."
+                sudo pacman -S --needed ${ASSUME_YES:+--noconfirm} rust
+            fi
             if [ ! -d "/lib/modules/$(uname -r)/build" ]; then
                 local headers_pkg
                 headers_pkg="$(arch_headers_pkg)"
@@ -237,35 +241,47 @@ install_system_deps() {
             fi
             ;;
         debian|ubuntu|pop|mint)
-            info "Installing: python3-pyqt6 python3-gi dkms python3-evdev python3-pip build-essential"
+            info "Installing: python3-pyqt6 dkms python3-pip build-essential"
             sudo apt update
-            sudo apt install -y python3-gi dkms python3-evdev python3-pip build-essential
+            sudo apt install -y dkms python3-pip build-essential
             sudo apt install -y python3-pyqt6 2>/dev/null || \
-                warn "python3-pyqt6 unavailable — GigaMate Tray and Center will use pip PyQt6"
+                warn "python3-pyqt6 unavailable — GigaMate Center will use pip PyQt6"
+            if ! command -v cargo &>/dev/null && [ ! -x "$HOME/.cargo/bin/cargo" ]; then
+                info "Installing Rust toolchain (cargo)..."
+                sudo apt install -y cargo
+            fi
             info "Installing kernel headers..."
             sudo apt install -y linux-headers-$(uname -r) 2>/dev/null || warn "Could not install linux-headers"
             ;;
         fedora|rhel|centos)
-            info "Installing: python3-pyqt6 python3-gobject dkms python3-evdev python3-pip"
-            sudo dnf install -y python3-gobject dkms python3-evdev python3-pip
+            info "Installing: python3-pyqt6 dkms python3-pip"
+            sudo dnf install -y dkms python3-pip
             sudo dnf install -y python3-pyqt6 2>/dev/null || \
-                warn "python3-pyqt6 unavailable — GigaMate Tray and Center will use pip PyQt6"
+                warn "python3-pyqt6 unavailable — GigaMate Center will use pip PyQt6"
+            if ! command -v cargo &>/dev/null && [ ! -x "$HOME/.cargo/bin/cargo" ]; then
+                info "Installing Rust toolchain (cargo)..."
+                sudo dnf install -y cargo
+            fi
             info "Installing kernel headers..."
             sudo dnf install -y kernel-devel 2>/dev/null || warn "Could not install kernel-devel"
             ;;
         suse|opensuse*|sles)
-            info "Installing: python3-PyQt6 python3-gobject dkms python3-evdev python3-pip"
-            sudo zypper install -y python3-gobject dkms python3-evdev python3-pip
+            info "Installing: python3-PyQt6 dkms python3-pip"
+            sudo zypper install -y dkms python3-pip
             sudo zypper install -y python3-PyQt6 2>/dev/null || \
-                warn "python3-PyQt6 unavailable — GigaMate Tray and Center will use pip PyQt6"
+                warn "python3-PyQt6 unavailable — GigaMate Center will use pip PyQt6"
+            if ! command -v cargo &>/dev/null && [ ! -x "$HOME/.cargo/bin/cargo" ]; then
+                info "Installing Rust toolchain (cargo)..."
+                sudo zypper install -y cargo
+            fi
             info "Installing kernel headers..."
             sudo zypper install -y kernel-devel 2>/dev/null || warn "Could not install kernel-devel"
             ;;
         *)
             warn "Unsupported distro: $distro"
             warn "You must manually install:"
-            warn "  - PyQt6 >= 6.4 (for GigaMate System Tray and Center)"
-            warn "  - evdev (Python input monitoring, for keyboard idle auto-off)"
+            warn "  - Rust toolchain (cargo / rustc) for gigamate, gigamate-core, and helpers"
+            warn "  - PyQt6 >= 6.4 (for GigaMate Center GUI)"
             warn "  - Linux kernel headers (for ACPI kernel module)"
             warn "  - Python 3.10+"
             echo
@@ -273,7 +289,7 @@ install_system_deps() {
                 info "--yes given, continuing non-interactively."
                 return 0
             fi
-            read -rp "Continue with pip install anyway? [y/N] " ans || ans=""
+            read -rp "Continue with install anyway? [y/N] " ans || ans=""
             if [[ ! "$ans" =~ ^[yY] ]]; then
                 exit 1
             fi
@@ -523,12 +539,60 @@ build_kernel_module() {
     fi
 }
 
-# --- Install Python package ---
+# --- Build and install Rust binaries (daemon, CLI, privileged helpers) ---
+build_and_install_rust() {
+    local script_dir
+    script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+    local rust_dir="$script_dir/rust"
+
+    header "Building Rust binaries"
+
+    local cargo_bin
+    cargo_bin="$(command -v cargo 2>/dev/null || true)"
+    if [ -z "$cargo_bin" ] && [ -x "$HOME/.cargo/bin/cargo" ]; then
+        cargo_bin="$HOME/.cargo/bin/cargo"
+        export PATH="$HOME/.cargo/bin:$PATH"
+    fi
+    if [ -z "$cargo_bin" ]; then
+        error "Rust toolchain (cargo) is required to build GigaMate binaries."
+        error "Install Rust (e.g. via your distro's rust/cargo package or rustup) and re-run install.sh."
+        exit 1
+    fi
+
+    local ver
+    ver="$(app_version "$script_dir/src/gigamate/__init__.py")"
+    info "Building Rust workspace (gigamate, gigamate-core, helpers)..."
+    (
+        cd "$rust_dir"
+        if [ -n "$ver" ]; then
+            GIGAMATE_VERSION="$ver" "$cargo_bin" build --release --workspace
+        else
+            "$cargo_bin" build --release --workspace
+        fi
+    )
+
+    local bin_dir="/usr/bin"
+    sudo install -Dm755 -o root -g root "$rust_dir/target/release/gigamate" "$bin_dir/gigamate"
+    sudo install -Dm755 -o root -g root "$rust_dir/target/release/gigamate-core" "$bin_dir/gigamate-core"
+    info "Installed $bin_dir/gigamate and $bin_dir/gigamate-core"
+
+    # Remove legacy Python CLI/daemon/watcher shims from ~/.local/bin so they
+    # cannot shadow /usr/bin/gigamate or leave broken entry points behind.
+    local stale_bin
+    for stale_bin in gigamate gigamate-tray gigamate-dgpu-watch; do
+        if [ -e "$HOME/.local/bin/$stale_bin" ] || [ -L "$HOME/.local/bin/$stale_bin" ]; then
+            rm -f "$HOME/.local/bin/$stale_bin"
+            info "Removed legacy ~/.local/bin/$stale_bin"
+        fi
+    done
+}
+
+# --- Install Python UI package (GigaMate Center) ---
 install_python_pkg() {
     local script_dir
     script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-    header "Installing Python package"
+    header "Installing Python UI package (GigaMate Center)"
 
     # Uninstall old package first if present
     pip uninstall -y gigabyte-keyboard-rgb 2>/dev/null || true
@@ -538,10 +602,10 @@ install_python_pkg() {
     pip uninstall -y --break-system-packages gigamate 2>/dev/null || \
     pip uninstall -y gigamate 2>/dev/null || true
 
-    info "Installing gigamate with pip..."
+    info "Installing gigamate UI package with pip..."
     if command -v pipx &>/dev/null; then
-        # Give pipx --system-site-packages so distro-shipped PyQt6 / evdev /
-        # optional GObject bindings are reachable inside the isolated venv.
+        # Give pipx --system-site-packages so distro-shipped PyQt6 is
+        # reachable inside the isolated venv.
         # pipx backed by uv cannot recreate an existing venv for
         # `install --force` ("A virtual environment already exists"), so
         # remove any existing venv first — this makes every upgrade install
@@ -552,16 +616,11 @@ install_python_pkg() {
             pipx uninstall gigamate >/dev/null 2>&1 || rm -rf "$venv_dir"
         fi
         if pipx install "$script_dir" --system-site-packages; then
-            # pipx can report success yet produce a venv that cannot run
-            # the tray (e.g. isolated from system PyGObject). Verify the
-            # venv interpreter imports the system-bound modules before
-            # trusting it; otherwise fall back to pip --user.
             local venv_py="${PIPX_HOME:-$HOME/.local/share/pipx}/venvs/gigamate/bin/python"
-            if [ -x "$venv_py" ] && "$venv_py" -c \
-                "import gigamate.daemon, gigamate.tray, gigamate.idle, gigamate.ui" 2>/dev/null; then
-                info "Installed via pipx (verified: daemon + tray + Center imports OK)"
+            if [ -x "$venv_py" ] && "$venv_py" -c "import gigamate.ui" 2>/dev/null; then
+                info "Installed via pipx (verified: gigamate.ui import OK)"
             else
-                warn "pipx venv verification failed (daemon/tray/Center import) — falling back to pip --user"
+                warn "pipx venv verification failed (gigamate.ui import) — falling back to pip --user"
                 pipx uninstall gigamate 2>/dev/null || true
                 pip install --user --break-system-packages "$script_dir" 2>/dev/null || \
                 pip install --user "$script_dir"
@@ -585,7 +644,7 @@ install_python_pkg() {
     if ! python3 -c "from gigamate.ui import run_gui" 2>/dev/null && \
        ! "${PIPX_HOME:-$HOME/.local/share/pipx}/venvs/gigamate/bin/python" -c "from gigamate.ui import run_gui" 2>/dev/null; then
         warn "GigaMate Center (PyQt6) failed to import."
-        warn "Tray and CLI still work; run 'pip install PyQt6' (or install your"
+        warn "Daemon and CLI still work; run 'pip install PyQt6' (or install your"
         warn "distro's PyQt6 package) to enable the graphical Center."
     fi
 }
@@ -769,7 +828,7 @@ install_dgpu_helper() {
 
     header "Installing dGPU undervolt helper"
 
-    local helper_src="$script_dir/data/gigamate-dgpu-nvml"
+    local helper_src="$script_dir/rust/target/release/gigamate-dgpu-nvml"
     local helper_dir="/usr/lib/gigamate"
     local helper_dst="$helper_dir/gigamate-dgpu-nvml"
     if [ -f "$helper_src" ]; then
@@ -824,7 +883,7 @@ install_dgpu_gate_helper() {
 
     header "Installing dGPU power-gate helper"
 
-    local helper_src="$script_dir/data/gigamate-dgpu-gate"
+    local helper_src="$script_dir/rust/target/release/gigamate-dgpu-gate"
     local helper_dir="/usr/lib/gigamate"
     local helper_dst="$helper_dir/gigamate-dgpu-gate"
     if [ -f "$helper_src" ]; then
@@ -865,30 +924,28 @@ install_service() {
     local script_dir
     script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
     local service_src="$script_dir/data/gigamate.service"
-    local service_dst="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/gigamate.service"
+    local user_systemd_dir="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+    local service_dst="$user_systemd_dir/gigamate.service"
 
     header "Installing systemd user service"
 
-    # Remove old service if present
-    local old_service="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/gigabyte-keyboard-rgb.service"
-    if [ -f "$old_service" ]; then
-        systemctl --user disable --now gigabyte-keyboard-rgb.service 2>/dev/null || true
-        rm -f "$old_service"
-        info "Removed old service (gigabyte-keyboard-rgb.service)."
-    fi
+    # Remove old/superseded services if present (gigamate-dgpu.service is now
+    # unified inside gigamate-core).
+    local legacy_unit
+    for legacy_unit in gigabyte-keyboard-rgb.service gigamate-dgpu.service; do
+        systemctl --user disable --now "$legacy_unit" 2>/dev/null || true
+        if [ -f "$user_systemd_dir/$legacy_unit" ]; then
+            rm -f "$user_systemd_dir/$legacy_unit"
+            info "Removed superseded service ($legacy_unit)."
+        fi
+    done
 
-    mkdir -p "$(dirname "$service_dst")"
+    mkdir -p "$user_systemd_dir"
     cp "$service_src" "$service_dst"
-
-    # Point the unit at the actual installed tray binary.
-    local tray_bin
-    tray_bin="$(command -v gigamate-tray 2>/dev/null || true)"
-    [ -n "$tray_bin" ] || tray_bin="$HOME/.local/bin/gigamate-tray"
-    sed -i "s|^ExecStart=.*|ExecStart=${tray_bin}|" "$service_dst" 2>/dev/null || true
 
     systemctl --user daemon-reload 2>/dev/null || true
     systemctl --user enable gigamate.service 2>/dev/null || true
-    # restart (not enable --now): also restarts a stale already-running tray
+    # restart (not enable --now): also restarts a stale already-running daemon
     # so re-installs can never leave old code in memory. restart starts an
     # inactive service too, so first-time installs are unaffected.
     systemctl --user restart gigamate.service 2>/dev/null || true
@@ -903,7 +960,7 @@ install_repair_helper() {
 
     header "Installing ACPI driver repair helper"
 
-    local helper_src="$script_dir/data/gigamate-repair"
+    local helper_src="$script_dir/rust/target/release/gigamate-repair"
     local helper_dir="/usr/lib/gigamate"
     if [ -f "$helper_src" ]; then
         sudo install -d -m 755 "$helper_dir"
@@ -924,53 +981,6 @@ install_repair_helper() {
         sudo install -m 644 -o root -g root "$rule_src" "$rule_dir/50-gigamate-repair.rules"
         info "Installed polkit rule: $rule_dir/50-gigamate-repair.rules"
     fi
-}
-
-# --- Install dGPU watcher service (NVIDIA or discrete AMD GPU) ---
-install_dgpu_service() {
-    local script_dir
-    script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-    local svc_src="$script_dir/data/gigamate-dgpu.service"
-    local svc_dst="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/gigamate-dgpu.service"
-
-    # Meaningful for discrete NVIDIA or AMD GPUs (including while gated off).
-    local has_dgpu=false
-    if [ -f /run/gigamate-dgpu-gate.json ]; then
-        has_dgpu=true
-    elif [ -d /sys/bus/pci/devices ]; then
-        for d in /sys/bus/pci/devices/*; do
-            [ -f "$d/vendor" ] && [ -f "$d/class" ] || continue
-            local v c
-            v="$(tr '[:upper:]' '[:lower:]' < "$d/vendor" 2>/dev/null || true)"
-            c="$(tr '[:upper:]' '[:lower:]' < "$d/class" 2>/dev/null || true)"
-            if [ "$v" = "0x10de" ] && [[ "$c" == 0x0300* || "$c" == 0x0302* ]]; then
-                has_dgpu=true
-                break
-            fi
-            if [ "$v" = "0x1002" ] && [[ "$c" == 0x0302* ]] && [ ! -d "$d/uma" ]; then
-                has_dgpu=true
-                break
-            fi
-        done
-    fi
-    if [ "$has_dgpu" != true ] || [ ! -f "$svc_src" ]; then
-        return
-    fi
-
-    header "Installing dGPU watcher service"
-    mkdir -p "$(dirname "$svc_dst")"
-    cp "$svc_src" "$svc_dst"
-
-    local watch_bin
-    watch_bin="$(command -v gigamate-dgpu-watch 2>/dev/null || true)"
-    [ -n "$watch_bin" ] || watch_bin="$HOME/.local/bin/gigamate-dgpu-watch"
-    sed -i "s|^ExecStart=.*|ExecStart=${watch_bin}|" "$svc_dst" 2>/dev/null || true
-
-    systemctl --user daemon-reload 2>/dev/null || true
-    systemctl --user enable gigamate-dgpu.service 2>/dev/null || true
-    systemctl --user restart gigamate-dgpu.service 2>/dev/null || true
-    info "dGPU undervolt watcher installed and (re)started."
-    info "  Status: systemctl --user status gigamate-dgpu.service"
 }
 
 # --- Install desktop entry + icon ---
@@ -1069,31 +1079,36 @@ migrate_config() {
 
 # --- Warn clearly on pre-2025 hardware lacking LampArray / WMBD(0xED) ---
 check_v5_upgrade_compat() {
-    local py_bin="${PIPX_HOME:-$HOME/.local/share/pipx}/venvs/gigamate/bin/python"
-    [ -x "$py_bin" ] || py_bin="$(command -v python3 2>/dev/null || true)"
-    [ -n "$py_bin" ] || return 0
+    local cli_bin="/usr/bin/gigamate"
+    [ -x "$cli_bin" ] || cli_bin="$(command -v gigamate 2>/dev/null || true)"
+    [ -n "$cli_bin" ] || return 0
+    command -v python3 &>/dev/null || return 0
 
     local report
-    report="$("$py_bin" -c "
-import os
+    report="$(python3 - "$cli_bin" <<'PY' 2>/dev/null || true
+import json, os, subprocess, sys
+
+cli = sys.argv[1]
 warnings = []
 try:
-    from gigamate.lamparray import diagnose_lamparray
-    diag = diagnose_lamparray() or {}
-    if diag.get('status') in ('unsupported_firmware', 'unsupported_layout'):
-        warnings.append('legacy_rgb:' + str(diag.get('reason') or diag.get('status')))
+    out = subprocess.check_output([cli, "rgb", "diagnose"], stderr=subprocess.DEVNULL, timeout=5, text=True)
+    diag = json.loads(out)
+    if diag.get("status") in ("unsupported_firmware", "unsupported_layout"):
+        warnings.append("legacy_rgb:" + str(diag.get("reason") or diag.get("status")))
 except Exception:
     pass
 try:
-    if os.path.isdir('/sys/devices/platform/gigamate_acpi'):
-        from gigamate.power_limits import discover_acpi_profiles
-        if not discover_acpi_profiles():
-            warnings.append('no_wmbd_ed:ACPI driver bound, but WMBD(0xED) power profiles were not found in DSDT.')
+    if os.path.isdir("/sys/devices/platform/gigamate_acpi"):
+        out = subprocess.check_output([cli, "profile", "report"], stderr=subprocess.DEVNULL, timeout=5, text=True)
+        rep = json.loads(out)
+        if rep.get("ok") and not rep.get("profiles"):
+            warnings.append("no_wmbd_ed:ACPI driver bound, but WMBD(0xED) power profiles were not found in DSDT.")
 except Exception:
     pass
 for w in warnings:
     print(w)
-" 2>/dev/null || true)"
+PY
+)"
 
     [ -n "$report" ] || return 0
 
@@ -1166,6 +1181,7 @@ main() {
     fi
 
     install_system_deps
+    build_and_install_rust
     install_python_pkg
     build_kernel_module
     install_udev
@@ -1174,15 +1190,14 @@ main() {
     install_dgpu_helper
     install_dgpu_gate_helper
     install_repair_helper
-    # Migrate the old config/profiles *before* starting the tray: the tray
+    # Migrate the old config/profiles *before* starting the daemon: the daemon
     # creates ~/.config/gigamate on launch, which would otherwise make
     # migrate_config take the "both exist" branch and skip user profiles.
-    # Install icons/desktop entries *before* (re)starting the tray so an
+    # Install icons/desktop entries *before* (re)starting the daemon so an
     # upgraded tray loads the new icon assets rather than the previous ones.
     migrate_config
     install_desktop_entry
     install_service
-    install_dgpu_service
 
     if [ "$DO_UPDATE" = true ]; then
         # install_service already restarted the tray; just drop the cached
@@ -1225,11 +1240,11 @@ main() {
     echo
     echo "  Commands:"
     echo "    gigamate center                  Launch GigaMate Center GUI"
-    echo "    gigamate status                  Show hardware status"
-    echo "    gigamate rgb static purple       Set keyboard colour (or #RRGGBB)"
-    echo "    gigamate profile gaming          Set Gaming power profile"
-    echo "    gigamate gpu power status        Check dGPU power gate status"
-    echo "    gigamate-tray                    Launch system tray daemon"
+    echo "    gigamate status                  Show hardware status JSON"
+    echo "    gigamate rgb static #8844ff      Set keyboard colour"
+    echo "    gigamate profile set gaming      Set Gaming power profile"
+    echo "    gigamate gpu status              Check dGPU status & power gate"
+    echo "    gigamate tray                    Run gigamate-core daemon"
     echo
     echo "  Diagnostics & reporting:"
     echo "    gigamate doctor                  Check hardware, permissions & drivers"

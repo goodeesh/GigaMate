@@ -1,10 +1,10 @@
 [package]
-name = "watcher"
-version = "0.1.0"
+name = "cli"
+version = "5.2.2"
 edition = "2021"
 
 [[bin]]
-name = "gigamate-dgpu-watch"
+name = "gigamate"
 path = "src/main.rs"
 
 [dependencies]

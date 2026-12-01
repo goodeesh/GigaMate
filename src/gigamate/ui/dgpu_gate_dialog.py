@@ -10,13 +10,15 @@ dGPU immediately, or revert to Optimus to keep them running.
 from __future__ import annotations
 
 import argparse
+from dataclasses import dataclass
 import fcntl
 import os
 import queue
 import sys
 import threading
+import time
 from pathlib import Path
-from typing import List, Optional
+from typing import Any, List, Optional
 
 from PyQt6.QtCore import QSize, Qt, QTimer
 from PyQt6.QtWidgets import (
@@ -32,9 +34,13 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from .. import dgpu_gate
-from ..battery import get_battery_manager
-from . import icons
+from . import icons, ipc_client
+from .constants import (
+    DGPU_MODE_AUTO,
+    DGPU_MODE_ECO,
+    DGPU_MODE_OPTIMUS,
+    DGPU_VALID_MODES,
+)
 from .styles import apply_theme, dialog_stylesheet
 from .theme import THEME
 from .widgets import M3Card
@@ -43,13 +49,58 @@ from .widgets import M3Card
 HOLDERS_REFRESH_INTERVAL_MS = 2000
 
 
+@dataclass(frozen=True)
+class HolderEntry:
+    """Normalized display representation of a process holding the dGPU."""
+
+    label: str
+    cmdline: str = ""
+
+
+def _normalize_holders(raw: Any) -> List[HolderEntry]:
+    if not isinstance(raw, list):
+        return []
+    out: List[HolderEntry] = []
+    for item in raw:
+        if isinstance(item, HolderEntry):
+            out.append(item)
+        elif isinstance(item, dict):
+            label = str(item.get("label") or item.get("comm") or item.get("name") or "").strip()
+            cmdline = str(item.get("cmdline") or "").strip()
+            if label:
+                out.append(HolderEntry(label=label, cmdline=cmdline))
+        elif isinstance(item, str) and item.strip():
+            out.append(HolderEntry(label=item.strip()))
+    return out
+
+
+def _extract_gate_snapshot(snap: Any) -> tuple[bool, List[str], List[HolderEntry], bool, bool]:
+    """Return ``(ok, displays, holders, dgpu_present, gated_now)`` from an IPC snapshot."""
+    if not isinstance(snap, dict) or not snap.get("ok"):
+        return False, [], [], True, False
+    dgpu = snap.get("dgpu")
+    if not isinstance(dgpu, dict):
+        return True, [], [], False, False
+    policy = dgpu.get("policy")
+    if not isinstance(policy, dict):
+        policy = {}
+    raw_displays = dgpu.get("displays")
+    if not isinstance(raw_displays, list):
+        raw_displays = policy.get("displays") if isinstance(policy.get("displays"), list) else []
+    displays = [str(d) for d in raw_displays if d]
+    holders = _normalize_holders(policy.get("holders"))
+    present = bool(dgpu.get("present", True))
+    gated = bool(dgpu.get("gated", False))
+    return True, displays, holders, present, gated
+
+
 class DgpuGateConfirmDialog(QDialog):
     """Modal confirmation window enumerating dGPU holders before gating off."""
 
     def __init__(
         self,
         trigger: str = "eco",
-        target_mode: str = dgpu_gate.MODE_ECO,
+        target_mode: str = DGPU_MODE_ECO,
         prev_mode: Optional[str] = None,
         parent: Optional[QWidget] = None,
         start_timers: bool = True,
@@ -57,12 +108,14 @@ class DgpuGateConfirmDialog(QDialog):
         super().__init__(parent)
         self.trigger = trigger
         self.target_mode = (
-            target_mode if target_mode in dgpu_gate.VALID_MODES else dgpu_gate.MODE_ECO
+            target_mode if target_mode in DGPU_VALID_MODES else DGPU_MODE_ECO
         )
         self.prev_mode = prev_mode
         self._busy = False
         self._user_acted = False
         self._auto_dismissed = False
+        self._dgpu_present = True
+        self._gated_now = False
         self._results: queue.Queue = queue.Queue()
 
         self._poll_timer = QTimer(self)
@@ -104,19 +157,18 @@ class DgpuGateConfirmDialog(QDialog):
             self._holders_timer.start()
 
     def _is_auto_session(self) -> bool:
-        return self.trigger == "auto_ac_unplug" or self.target_mode == dgpu_gate.MODE_AUTO
+        return self.trigger == "auto_ac_unplug" or self.target_mode == DGPU_MODE_AUTO
 
     def _scan_state(self) -> None:
-        self.topo = dgpu_gate.find_dgpu_topology()
-        self.displays: List[str] = (
-            dgpu_gate.connected_dgpu_displays(self.topo.bdf) if self.topo.bdf else []
-        )
-        self.closable: List[dgpu_gate.HolderProcess] = dgpu_gate.closable_gpu_holders()
-        self.audio_holders: List[str] = (
-            dgpu_gate.audio_card_holders(self.topo.audio_bdf)
-            if self.topo.audio_bdf
-            else []
-        )
+        try:
+            snap = ipc_client.snapshot()
+        except Exception:  # noqa: BLE001
+            snap = {}
+        _ok, displays, closable, present, gated = _extract_gate_snapshot(snap)
+        self.displays: List[str] = displays
+        self.closable: List[HolderEntry] = closable
+        self._dgpu_present = present
+        self._gated_now = gated
 
     def _header_copy(self) -> tuple[str, str]:
         if self.trigger == "auto_ac_unplug":
@@ -129,7 +181,7 @@ class DgpuGateConfirmDialog(QDialog):
         if self.trigger == "boot_battery":
             mode_note = (
                 "(stays in Auto mode)"
-                if self.target_mode == dgpu_gate.MODE_AUTO
+                if self.target_mode == DGPU_MODE_AUTO
                 else "(reverts to Optimus)"
             )
             return (
@@ -225,7 +277,7 @@ class DgpuGateConfirmDialog(QDialog):
         self._populate_holders_card()
         root.addWidget(self.holders_card)
 
-        if self.audio_holders or (self.topo.audio_bdf and not self.displays):
+        if self._dgpu_present and not self.displays:
             audio_row = QHBoxLayout()
             audio_row.setSpacing(6)
             audio_ico = QLabel()
@@ -453,23 +505,19 @@ class DgpuGateConfirmDialog(QDialog):
         self._user_acted = True
         if self._is_auto_session():
             try:
-                dgpu_gate._publish_policy(
-                    mode=dgpu_gate.MODE_AUTO,
-                    pending_off=False,
-                    last_reason="deferred_by_user",
-                    last_error="Kept dGPU on for this battery session (Auto mode stays active).",
-                )
+                ipc_client.gpu_gate_cancel()
             except Exception:  # noqa: BLE001
                 pass
         else:
             fallback = (
                 self.prev_mode
-                if self.prev_mode in dgpu_gate.VALID_MODES
-                and self.prev_mode != dgpu_gate.MODE_ECO
-                else dgpu_gate.MODE_OPTIMUS
+                if self.prev_mode in DGPU_VALID_MODES
+                and self.prev_mode != DGPU_MODE_ECO
+                else DGPU_MODE_OPTIMUS
             )
             try:
-                dgpu_gate.set_mode(fallback, apply_now=not dgpu_gate.is_gated_off())
+                ipc_client.patch_config({"dgpu_power_mode": fallback})
+                ipc_client.gpu_gate_cancel()
             except Exception:  # noqa: BLE001
                 pass
 
@@ -507,9 +555,30 @@ class DgpuGateConfirmDialog(QDialog):
 
         def _worker() -> None:
             try:
-                res = dgpu_gate.force_close_and_gate_off(
-                    mode=target_mode, requested_by="confirm_dialog"
-                )
+                ipc_client.patch_config({"dgpu_power_mode": target_mode})
+                res = ipc_client.gpu_gate_off(force=True)
+                if res.get("ok") and res.get("started"):
+                    # Wait for the non-blocking background gate worker to finish
+                    # so this dialog reports the true outcome while Center stays responsive.
+                    deadline = time.monotonic() + 50.0
+                    while time.monotonic() < deadline:
+                        time.sleep(0.25)
+                        snap = ipc_client.snapshot()
+                        dgpu = snap.get("dgpu") if isinstance(snap, dict) else None
+                        if not isinstance(dgpu, dict):
+                            continue
+                        tr = dgpu.get("transition") if isinstance(dgpu.get("transition"), dict) else {}
+                        if not dgpu.get("transition_running") and not tr.get("running"):
+                            if dgpu.get("gated") or tr.get("phase") == "done":
+                                res = {"ok": True, "gated": bool(dgpu.get("gated"))}
+                            else:
+                                err_msg = tr.get("error") or (
+                                    (dgpu.get("policy") or {}).get("last_error")
+                                    if isinstance(dgpu.get("policy"), dict)
+                                    else None
+                                ) or "dGPU power-off failed"
+                                res = {"ok": False, "error": str(err_msg)}
+                            break
             except Exception as exc:  # noqa: BLE001
                 res = {"ok": False, "error": str(exc)}
             self._results.put(res)
@@ -555,11 +624,11 @@ class DgpuGateConfirmDialog(QDialog):
 
         def _worker() -> None:
             try:
-                topo = dgpu_gate.find_dgpu_topology()
-                displays = (
-                    dgpu_gate.connected_dgpu_displays(topo.bdf) if topo.bdf else []
-                )
-                closable = dgpu_gate.closable_gpu_holders()
+                snap = ipc_client.snapshot()
+                ok, displays, closable, _present, _gated = _extract_gate_snapshot(snap)
+                if not ok:
+                    displays = self.displays
+                    closable = self.closable
             except Exception:  # noqa: BLE001
                 displays = self.displays
                 closable = self.closable
@@ -602,10 +671,16 @@ class DgpuGateConfirmDialog(QDialog):
         if self._busy or self._user_acted:
             return
         try:
-            if bool(get_battery_manager().is_ac_online()):
+            snap = ipc_client.snapshot()
+            if not isinstance(snap, dict) or not snap.get("ok"):
+                return
+            ac_online = snap.get("ac_online")
+            if ac_online is None and isinstance(snap.get("battery"), dict):
+                ac_online = snap["battery"].get("ac_online")
+            if ac_online is True:
                 self._auto_dismissed = True
                 self._stop_all_timers()
-                dgpu_gate.sync_policy(reason="confirm_ac_returned")
+                ipc_client.gpu_gate_cancel()
                 self.reject()
         except Exception:  # noqa: BLE001
             pass
@@ -644,8 +719,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     )
     parser.add_argument(
         "--target-mode",
-        default=dgpu_gate.MODE_ECO,
-        choices=dgpu_gate.VALID_MODES,
+        default=DGPU_MODE_ECO,
+        choices=DGPU_VALID_MODES,
     )
     parser.add_argument("--prev-mode", default=None)
     args = parser.parse_args(argv)
@@ -664,9 +739,18 @@ def main(argv: Optional[List[str]] = None) -> int:
         lock_fh = None
 
     try:
-        supported, reason = dgpu_gate.get_availability()
-        if not supported:
-            print(dgpu_gate.availability_message(reason), file=sys.stderr)
+        caps = ipc_client.get_capabilities()
+        if not isinstance(caps, dict) or not caps.get("ok"):
+            print(
+                "dGPU Power Gate unavailable: gigamate-core daemon is not reachable.",
+                file=sys.stderr,
+            )
+            return 1
+        if not caps.get("dgpu_gate_supported", False):
+            print(
+                "dGPU Power Gate is not supported on this hardware.",
+                file=sys.stderr,
+            )
             return 1
 
         app = QApplication.instance() or QApplication(sys.argv[:1])

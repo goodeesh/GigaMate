@@ -810,6 +810,7 @@ impl Usbc {
                 let dyn_drift = env.has_dyn_boost_ctrl && io.npcf_dynamic_boost() == Some(true);
                 let ctgp_drift =
                     env.has_ctgp_ctrl && io.npcf_ctgp_offset() != Some(expected_ctgp);
+                let profile_changed = acpi.is_some() && acpi != self.last_applied_profile;
                 let profile_drift = !env.has_ctgp_ctrl && acpi != Some(PROFILE_QUIET);
                 let reassert_due =
                     !self.reassert_done && attached_for >= ATTACH_REASSERT_SEC;
@@ -818,6 +819,7 @@ impl Usbc {
                 let need_apply = !self.applied
                     || applied_tuple
                         != (Some(eff_gpu_w), Some(eff_cpu_w), Some(eff_aux))
+                    || profile_changed
                     || dyn_drift
                     || ctgp_drift
                     || profile_drift
@@ -834,20 +836,17 @@ impl Usbc {
                     // With cTGP available the fan profile stays the user's;
                     // only hardware without cTGP falls back to QUIET.
                     let mut ok = true;
-                    if !env.has_ctgp_ctrl {
-                        if acpi != Some(PROFILE_QUIET) && !io.set_acpi_profile(PROFILE_QUIET) {
-                            ok = false;
-                        }
-                    } else {
-                        if env.has_dyn_boost_ctrl && !io.set_dynamic_boost(false) {
-                            ok = false;
-                        }
-                        if !io.set_ctgp_offset(expected_ctgp) {
-                            ok = false;
-                        }
-                        if env.has_cpu_ppt_ctrl && !io.set_cpu_ppt(eff_cpu_w) {
-                            ok = false;
-                        }
+                    if !env.has_ctgp_ctrl && acpi != Some(PROFILE_QUIET) && !io.set_acpi_profile(PROFILE_QUIET) {
+                        ok = false;
+                    }
+                    if env.has_dyn_boost_ctrl && !io.set_dynamic_boost(false) {
+                        ok = false;
+                    }
+                    if env.has_ctgp_ctrl && !io.set_ctgp_offset(expected_ctgp) {
+                        ok = false;
+                    }
+                    if env.has_cpu_ppt_ctrl && !io.set_cpu_ppt(eff_cpu_w) {
+                        ok = false;
                     }
                     if ok {
                         match io.set_aux(eff_aux) {
@@ -856,7 +855,7 @@ impl Usbc {
                                 self.applied_gpu_w = Some(eff_gpu_w);
                                 self.applied_cpu_w = Some(eff_cpu_w);
                                 self.applied_aux_state = Some(eff_aux);
-                                self.last_applied_profile = self.stock_profile;
+                                self.last_applied_profile = acpi.or(self.stock_profile);
                                 self.last_error.clear();
                                 if attached_for >= ATTACH_REASSERT_SEC {
                                     self.reassert_done = true;
@@ -933,7 +932,10 @@ impl Usbc {
             has_dyn_boost_ctrl: env.has_dyn_boost_ctrl,
             reason: env.reason.to_string(),
             last_error: self.last_error.clone(),
-            updated_ts: now,
+            updated_ts: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs_f64())
+                .unwrap_or(now),
             active_stable: false,
             fast_poll: false,
         };

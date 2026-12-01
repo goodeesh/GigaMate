@@ -36,6 +36,7 @@ tar \
     --exclude='.git' \
     --exclude='./dist' \
     --exclude='./build' \
+    --exclude='./rust/target' \
     --exclude='./.venv' \
     --exclude='./venv' \
     --exclude='./env' \

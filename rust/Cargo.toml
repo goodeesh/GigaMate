@@ -1,5 +1,5 @@
 [workspace]
-members = ["common", "gate-helper", "nvml-helper", "repair-helper", "watcher", "core"]
+members = ["common", "gate-helper", "nvml-helper", "repair-helper", "core", "cli"]
 resolver = "2"
 
 [profile.release]

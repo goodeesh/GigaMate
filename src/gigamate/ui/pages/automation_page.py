@@ -8,7 +8,7 @@ Allows configuring:
 """
 
 import time
-from typing import Dict, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from PyQt6.QtCore import Qt, QThread, pyqtSignal
 from PyQt6.QtGui import QColor
@@ -23,25 +23,20 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from ... import dgpu_gate, dgpu_tune
-from ...battery import get_battery_manager
-from ...capabilities import detect_system_capabilities
-from ...config import (
-    DEFAULT_CONFIG,
+from .. import ipc_client
+from ..constants import (
+    DEFAULT_PROFILE_RGB_MAP,
+    DGPU_DISCLAIMER_TEXT,
+    DGPU_DISCLAIMER_TITLE,
+    DGPU_MODE_AUTO,
+    DGPU_MODE_OPTIMUS,
+    IDLE_TIMEOUT_STEPS,
+    PROFILE_NAMES,
+    effective_brightness_pct,
     enabled_acpi_profiles,
-    load as load_config,
+    nearest_idle_step,
     profile_rgb_for,
-    update_config,
 )
-from ...idle import IDLE_TIMEOUT_STEPS, nearest_idle_step
-from ...system_power import (
-    deactivate_ac_conflicts,
-    detect_power_managers,
-    has_handoff_to_restore,
-    restore_ac_conflicts,
-    sync_system_power,
-)
-from ..dgpu_gate_dialog import DgpuGateConfirmDialog
 from ..theme import THEME
 from ..widgets import (
     M3Banner,
@@ -53,12 +48,7 @@ from ..widgets import (
     M3SwitchRow,
 )
 
-_PROFILE_NAMES = (
-    (0, "Quiet"),
-    (1, "Balanced"),
-    (2, "Performance"),
-    (3, "Gaming"),
-)
+_PROFILE_NAMES = PROFILE_NAMES
 
 _AC_MODES = (
     (
@@ -213,13 +203,46 @@ class AutomationPage(QWidget):
 
     def __init__(self) -> None:
         super().__init__()
-        self.cfg = load_config()
-        self._power_info = detect_power_managers()
+        self.cfg: Dict[str, Any] = self._load_config()
+        self._power_info: Dict[str, Any] = self._fetch_power_info()
         self._power_action_thread: Optional[_PowerActionThread] = None
         self._swatch_buttons: Dict[int, QPushButton] = {}
         self._profile_color_rows: Dict[int, tuple[QLabel, QPushButton, str]] = {}
         self.interval_buttons: Dict[int, QPushButton] = {}
         self._init_ui()
+
+    @staticmethod
+    def _load_config() -> Dict[str, Any]:
+        res = ipc_client.get_config()
+        if res.get("ok") and isinstance(res.get("config"), dict):
+            return dict(res["config"])
+        return {}
+
+    def _patch_config(self, patch: Dict[str, Any]) -> None:
+        self.cfg.update(patch)
+        ipc_client.patch_config(patch)
+
+    @staticmethod
+    def _fetch_power_info() -> Dict[str, Any]:
+        res = ipc_client.get_system_power_status()
+        return res if res.get("ok") else {}
+
+    def _has_handoff_to_restore(self) -> bool:
+        return bool(
+            self._power_info.get("tlp_handoff_installed")
+            or self._power_info.get("has_user_backup")
+        )
+
+    @staticmethod
+    def _run_handoff(action: str) -> Tuple[bool, str]:
+        res = ipc_client.system_power_handoff(action)
+        ok = bool(res.get("ok"))
+        msg = str(
+            res.get("message")
+            or res.get("error")
+            or ("Done." if ok else "Failed to contact gigamate-core.")
+        )
+        return ok, msg
 
     @staticmethod
     def _make_divider() -> QFrame:
@@ -277,7 +300,7 @@ class AutomationPage(QWidget):
             checked=str(self.cfg.get("dgpu_power_mode", "optimus")) == "auto",
         )
         self.auto_gate_switch.switch.toggled.connect(self._on_auto_gate_toggled)
-        self.auto_gate_switch.setVisible(dgpu_gate.is_supported())
+        self.auto_gate_switch.setVisible(False)
         ac_layout.addWidget(self.auto_gate_switch)
 
         ac_layout.addWidget(self._make_divider())
@@ -623,27 +646,21 @@ class AutomationPage(QWidget):
 
     def _apply_active_profile_rgb(self) -> None:
         """Apply the currently active profile's linked colour to the keyboard right away."""
-        fresh_cfg = load_config()
+        fresh_cfg = self._load_config()
         if not fresh_cfg.get("profile_rgb_enabled") or not fresh_cfg.get("rgb_enabled", True):
             return
+        raw_pid = fresh_cfg.get("acpi_profile", 1)
         try:
-            from ... import protocol
-            from ...config import effective_brightness_pct
-
-            active_pid = int(fresh_cfg.get("acpi_profile", 1))
-            hex_color = profile_rgb_for(fresh_cfg, active_pid)
-            update_config(lambda c: {**c, "rgb_hex": hex_color})
-            self.cfg["rgb_hex"] = hex_color
-            dev = protocol.get_keyboard()
-            if dev is not None:
-                protocol.set_rgb(dev, hex_color, effective_brightness_pct(fresh_cfg))
-        except Exception:
-            pass
+            active_pid = int(raw_pid) if raw_pid is not None else 1
+        except (TypeError, ValueError):
+            active_pid = 1
+        hex_color = profile_rgb_for(fresh_cfg, active_pid)
+        self.cfg["rgb_hex"] = hex_color
+        ipc_client.set_rgb(hex_color, effective_brightness_pct(fresh_cfg))
 
     def _on_profile_rgb_toggled(self, checked: bool) -> None:
         val = bool(checked)
-        self.cfg["profile_rgb_enabled"] = val
-        update_config(lambda c: {**c, "profile_rgb_enabled": val})
+        self._patch_config({"profile_rgb_enabled": val})
         self._refresh_profile_rgb_rows()
         if val:
             self._apply_active_profile_rgb()
@@ -654,53 +671,52 @@ class AutomationPage(QWidget):
         if not chosen.isValid():
             return
         hex_color = chosen.name().lower()
-        rgb_map = dict(self.cfg.get("profile_rgb_map") or DEFAULT_CONFIG["profile_rgb_map"])
+        fresh = self._load_config()
+        rgb_map = dict(
+            fresh.get("profile_rgb_map")
+            or self.cfg.get("profile_rgb_map")
+            or DEFAULT_PROFILE_RGB_MAP
+        )
         rgb_map[str(pid)] = hex_color
-        self.cfg["profile_rgb_map"] = rgb_map
-        update_config(lambda c: {
-            **c,
-            "profile_rgb_map": {
-                **dict(c.get("profile_rgb_map") or DEFAULT_CONFIG["profile_rgb_map"]),
-                str(pid): hex_color,
-            },
-        })
+        self._patch_config({"profile_rgb_map": rgb_map})
         self._update_swatch_style(pid, hex_color)
-        fresh = load_config()
-        if fresh.get("profile_rgb_enabled") and int(fresh.get("acpi_profile", 1)) == pid:
+        raw_active = fresh.get("acpi_profile", 1)
+        try:
+            active_pid = int(raw_active) if raw_active is not None else 1
+        except (TypeError, ValueError):
+            active_pid = 1
+        if fresh.get("profile_rgb_enabled") and active_pid == pid:
             self._apply_active_profile_rgb()
 
     def _reset_profile_rgb_defaults(self) -> None:
-        defaults = dict(DEFAULT_CONFIG["profile_rgb_map"])
-        self.cfg["profile_rgb_map"] = defaults
-        update_config(lambda c: {**c, "profile_rgb_map": dict(defaults)})
+        defaults = dict(DEFAULT_PROFILE_RGB_MAP)
+        self._patch_config({"profile_rgb_map": defaults})
         for pid, _name in self._all_discovered_profiles():
             self._update_swatch_style(pid, profile_rgb_for(self.cfg, pid))
-        if load_config().get("profile_rgb_enabled"):
+        if self._load_config().get("profile_rgb_enabled"):
             self._apply_active_profile_rgb()
 
     def _on_sync_power_toggled(self, checked: bool) -> None:
         val = bool(checked)
-        self.cfg["sync_system_power"] = val
         if self.cfg.get("acpi_profile") is None:
-            self.cfg["acpi_profile"] = 1
-            update_config(lambda c: {**c, "sync_system_power": val, "acpi_profile": 1})
+            self._patch_config({"sync_system_power": val, "acpi_profile": 1})
         else:
-            update_config(lambda c: {**c, "sync_system_power": val})
+            self._patch_config({"sync_system_power": val})
         if val:
-            pid = int(self.cfg.get("acpi_profile") or 1)
             try:
-                sync_system_power(pid)
-            except Exception:
-                pass
+                pid = int(self.cfg.get("acpi_profile") or 1)
+            except (TypeError, ValueError):
+                pid = 1
+            ipc_client.set_profile(pid, quiet=True)
 
     def _on_auto_gate_toggled(self, checked: bool) -> None:
         if checked:
-            fresh = load_config()
+            fresh = self._load_config()
             if not fresh.get("dgpu_gate_disclaimer_accepted", False):
                 res = QMessageBox.warning(
                     self,
-                    dgpu_gate.DISCLAIMER_TITLE,
-                    dgpu_gate.DISCLAIMER_TEXT,
+                    DGPU_DISCLAIMER_TITLE,
+                    DGPU_DISCLAIMER_TEXT,
                     QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
                     QMessageBox.StandardButton.Cancel,
                 )
@@ -709,54 +725,26 @@ class AutomationPage(QWidget):
                     self.auto_gate_switch.switch.setChecked(False)
                     self.auto_gate_switch.switch.blockSignals(False)
                     return
-                update_config(lambda c: {**c, "dgpu_gate_disclaimer_accepted": True})
+                self._patch_config({"dgpu_gate_disclaimer_accepted": True})
 
-            prev_mode = str(fresh.get("dgpu_power_mode", dgpu_gate.MODE_OPTIMUS))
-            on_battery = False
-            try:
-                on_battery = not get_battery_manager().is_ac_online()
-            except Exception:
-                on_battery = False
-
-            holders = []
-            if on_battery:
-                try:
-                    topo = dgpu_gate.find_dgpu_topology()
-                    holders = dgpu_gate.list_gpu_holder_processes() if topo.bdf else []
-                except Exception:
-                    holders = []
-
-            if on_battery and holders:
-                dlg = DgpuGateConfirmDialog(
-                    trigger="auto",
-                    target_mode=dgpu_gate.MODE_AUTO,
-                    prev_mode=prev_mode,
-                    parent=self,
-                )
-                dlg.exec()
-                if not dlg.result():
-                    self.auto_gate_switch.switch.blockSignals(True)
-                    self.auto_gate_switch.switch.setChecked(False)
-                    self.auto_gate_switch.switch.blockSignals(False)
-                    return
-            else:
-                try:
-                    dgpu_gate.set_mode(dgpu_gate.MODE_AUTO, apply_now=True)
-                except Exception:
-                    pass
+            self._patch_config({"dgpu_power_mode": DGPU_MODE_AUTO})
 
             # Coerce battery_profile_id if it was Performance (2) or Gaming (3)
-            fresh_after = load_config()
-            bat_pid = int(fresh_after.get("battery_profile_id", 0))
+            fresh_after = self._load_config()
+            try:
+                bat_pid = int(fresh_after.get("battery_profile_id", 0))
+            except (TypeError, ValueError):
+                bat_pid = 0
             if bat_pid in (2, 3):
                 safe_rows = [p for p, _n in self._enabled_discovered_profiles(fresh_after) if p not in (2, 3)]
                 fallback_pid = 0 if any(p == 0 for p in safe_rows) else (safe_rows[0] if safe_rows else 0)
-                update_config(lambda c: {**c, "battery_profile_id": fallback_pid})
+                self._patch_config({"battery_profile_id": fallback_pid})
         else:
-            try:
-                dgpu_gate.set_mode(dgpu_gate.MODE_OPTIMUS, apply_now=True)
-            except Exception:
-                pass
+            self._patch_config({"dgpu_power_mode": DGPU_MODE_OPTIMUS})
+            snap = ipc_client.snapshot()
+            dgpu = snap.get("dgpu") if snap.get("ok") and isinstance(snap.get("dgpu"), dict) else {}
+            if dgpu.get("gated"):
+                ipc_client.gpu_gate_on()
 
         self.reload_from_config()
 
@@ -770,7 +758,7 @@ class AutomationPage(QWidget):
         return f"Detected power managers: {managers_text}"
 
     def _refresh_power_info(self) -> None:
-        self._power_info = detect_power_managers()
+        self._power_info = self._fetch_power_info()
         self.power_managers_lbl.setText(self._format_power_managers_text(self._power_info))
 
     def _update_ac_mode_description(self) -> None:
@@ -827,7 +815,7 @@ class AutomationPage(QWidget):
                 "Aligns Linux power-profiles-daemon and NVIDIA/AMD Dynamic Boost with your active fan mode."
             )
 
-        dgpu_mode = str(self.cfg.get("dgpu_power_mode", "optimus"))
+        dgpu_mode = str(self.cfg.get("dgpu_power_mode", DGPU_MODE_OPTIMUS))
         self.dgpu_battery_guard_banner.setVisible(is_switch and dgpu_mode in ("auto", "eco"))
 
         if is_switch and has_conflicts:
@@ -847,7 +835,7 @@ class AutomationPage(QWidget):
             self.conflict_actions_widget.setVisible(False)
             self.gigamate_sole_banner.setVisible(False)
 
-        self.btn_restore_handoff.setVisible((not is_switch) and has_handoff_to_restore())
+        self.btn_restore_handoff.setVisible((not is_switch) and self._has_handoff_to_restore())
 
     def _set_ac_mode(self, mode: str, persist: bool = True) -> None:
         if mode not in self._ac_mode_cards:
@@ -856,11 +844,10 @@ class AutomationPage(QWidget):
         for key, card in self._ac_mode_cards.items():
             card.set_selected(key == mode)
         if persist:
-            self.cfg["ac_profile_mode"] = mode
-            update_config(lambda c: {**c, "ac_profile_mode": mode})
+            self._patch_config({"ac_profile_mode": mode})
             if mode == "switch" and not self.chk_sync_power.switch.isChecked():
                 self.chk_sync_power.switch.setChecked(True)
-        if mode != "switch" and has_handoff_to_restore():
+        if mode != "switch" and self._has_handoff_to_restore():
             self.ac_action_status_lbl.setText(
                 "Previously paused power manager rules can be restored anytime using the button below."
             )
@@ -887,7 +874,7 @@ class AutomationPage(QWidget):
         self.btn_deactivate_conflicts.setEnabled(False)
         self.btn_fallback_follow.setEnabled(False)
         self.ac_action_status_lbl.setText("Deactivating conflicting power managers…")
-        self._power_action_thread = _PowerActionThread(deactivate_ac_conflicts, parent=self)
+        self._power_action_thread = _PowerActionThread(self._run_handoff, "deactivate", parent=self)
         self._power_action_thread.finished_result.connect(self._on_deactivate_conflicts_finished)
         self._power_action_thread.start()
 
@@ -902,7 +889,7 @@ class AutomationPage(QWidget):
             return
         self.btn_restore_handoff.setEnabled(False)
         self.ac_action_status_lbl.setText("Restoring paused power managers…")
-        self._power_action_thread = _PowerActionThread(restore_ac_conflicts, parent=self)
+        self._power_action_thread = _PowerActionThread(self._run_handoff, "restore", parent=self)
         self._power_action_thread.finished_result.connect(self._on_restore_handoff_finished)
         self._power_action_thread.start()
 
@@ -914,14 +901,12 @@ class AutomationPage(QWidget):
     def _on_ac_profile_changed(self) -> None:
         pid = self.ac_profile_combo.currentData()
         if pid is not None:
-            self.cfg["ac_profile_id"] = int(pid)
-            update_config(lambda c: {**c, "ac_profile_id": int(pid)})
+            self._patch_config({"ac_profile_id": int(pid)})
 
     def _on_battery_profile_changed(self) -> None:
         pid = self.battery_profile_combo.currentData()
         if pid is not None:
-            self.cfg["battery_profile_id"] = int(pid)
-            update_config(lambda c: {**c, "battery_profile_id": int(pid)})
+            self._patch_config({"battery_profile_id": int(pid)})
 
     def _on_idle_timeout_changed(self) -> None:
         secs = self.idle_combo.currentData()
@@ -932,65 +917,61 @@ class AutomationPage(QWidget):
         self.keep_on_ac_row.setEnabled(enabled)
         self.internal_only_row.setEnabled(enabled)
         if enabled:
-            update_config(lambda c: {**c, "idle_off_enabled": True, "idle_timeout_sec": secs_int})
+            self._patch_config({"idle_off_enabled": True, "idle_timeout_sec": secs_int})
         else:
-            update_config(lambda c: {**c, "idle_off_enabled": False})
+            self._patch_config({"idle_off_enabled": False})
 
     def _on_idle_keep_ac_toggled(self, checked: bool) -> None:
-        val = bool(checked)
-        self.cfg["idle_keep_on_ac"] = val
-        update_config(lambda c: {**c, "idle_keep_on_ac": val})
+        self._patch_config({"idle_keep_on_ac": bool(checked)})
 
     def _on_idle_internal_only_toggled(self, checked: bool) -> None:
-        val = bool(checked)
-        self.cfg["idle_internal_only"] = val
-        update_config(lambda c: {**c, "idle_internal_only": val})
+        self._patch_config({"idle_internal_only": bool(checked)})
 
     def _on_startup_apply_toggled(self, checked: bool) -> None:
-        val = bool(checked)
-        self.cfg["startup_apply"] = val
-        update_config(lambda c: {**c, "startup_apply": val})
+        self._patch_config({"startup_apply": bool(checked)})
 
     def _on_dgpu_auto_toggled(self, checked: bool) -> None:
-        val = bool(checked)
-        self.cfg["dgpu_undervolt_auto"] = val
-        dgpu_tune.set_auto_config(val)
+        self._patch_config({"dgpu_undervolt_auto": bool(checked)})
 
     def _on_auto_cal_toggled(self, checked: bool) -> None:
-        val = bool(checked)
-        self.cfg["charge_calibration_auto"] = val
-        update_config(lambda c: {**c, "charge_calibration_auto": val})
+        self._patch_config({"charge_calibration_auto": bool(checked)})
 
     def _on_cal_interval_clicked(self, days: int) -> None:
-        self.cfg["charge_calibration_interval_days"] = days
-        update_config(lambda c: {**c, "charge_calibration_interval_days": days})
+        self._patch_config({"charge_calibration_interval_days": days})
         for d, btn in self.interval_buttons.items():
             btn.blockSignals(True)
             btn.setChecked(d == days)
             btn.blockSignals(False)
 
-    def _all_discovered_profiles(self) -> list[tuple[int, str]]:
-        from ...power_limits import discover_acpi_profiles
-
-        try:
-            discovered = discover_acpi_profiles()
-        except Exception:
-            discovered = {}
-        if discovered:
-            return [
-                (int(pid), (meta or {}).get("name", f"Profile {pid}"))
-                for pid, meta in sorted(discovered.items())
-            ]
+    def _all_discovered_profiles(self) -> List[Tuple[int, str]]:
+        res = ipc_client.get_power_limits()
+        raw_list = res.get("profiles") if res.get("ok") else None
+        if not isinstance(raw_list, list) or not raw_list:
+            caps = ipc_client.get_capabilities()
+            raw_list = caps.get("acpi_profiles") if caps.get("ok") else None
+        if isinstance(raw_list, list) and raw_list:
+            rows: List[Tuple[int, str]] = []
+            for item in raw_list:
+                if isinstance(item, dict) and "id" in item:
+                    try:
+                        pid = int(item["id"])
+                    except (TypeError, ValueError):
+                        continue
+                    rows.append((pid, str(item.get("name") or f"Profile {pid}")))
+            if rows:
+                return sorted(rows, key=lambda pair: pair[0])
         return list(_PROFILE_NAMES)
 
-    def _enabled_discovered_profiles(self, cfg: Optional[dict] = None) -> list[tuple[int, str]]:
+    def _enabled_discovered_profiles(self, cfg: Optional[dict] = None) -> List[Tuple[int, str]]:
         all_rows = self._all_discovered_profiles()
         as_dict = {pid: {"name": name} for pid, name in all_rows}
-        enabled = enabled_acpi_profiles(as_dict, cfg)
+        enabled = enabled_acpi_profiles(as_dict, cfg if cfg is not None else self.cfg)
         return [(int(pid), (meta or {}).get("name", f"Profile {pid}")) for pid, meta in sorted(enabled.items())]
 
     def _refresh_profile_rgb_rows(self) -> None:
-        disabled_set = {int(x) for x in (self.cfg.get("disabled_profiles") or [])}
+        disabled_set = {
+            int(x) for x in (self.cfg.get("disabled_profiles") or []) if not isinstance(x, bool)
+        }
         rgb_on = bool(self.profile_rgb_switch.switch.isChecked())
         for pid, (lbl, swatch, base_name) in self._profile_color_rows.items():
             is_disabled = pid in disabled_set
@@ -1011,18 +992,22 @@ class AutomationPage(QWidget):
 
     def refresh_profiles(self) -> None:
         """Refresh disabled-profile state for colour swatches and AC/Battery combos."""
-        self.cfg = load_config()
+        self.cfg = self._load_config()
         self._refresh_profile_rgb_rows()
 
         enabled_rows = self._enabled_discovered_profiles(self.cfg)
-        dgpu_mode = str(self.cfg.get("dgpu_power_mode", "optimus"))
+        dgpu_mode = str(self.cfg.get("dgpu_power_mode", DGPU_MODE_OPTIMUS))
         gate_active = dgpu_mode in ("auto", "eco")
 
         self.ac_profile_combo.blockSignals(True)
         self.ac_profile_combo.clear()
         for pid, name in enabled_rows:
             self.ac_profile_combo.addItem(name, pid)
-        ac_idx = self.ac_profile_combo.findData(int(self.cfg.get("ac_profile_id", 1)))
+        try:
+            ac_target = int(self.cfg.get("ac_profile_id", 1))
+        except (TypeError, ValueError):
+            ac_target = 1
+        ac_idx = self.ac_profile_combo.findData(ac_target)
         self.ac_profile_combo.setCurrentIndex(ac_idx if ac_idx >= 0 else 0)
         self.ac_profile_combo.blockSignals(False)
 
@@ -1032,24 +1017,33 @@ class AutomationPage(QWidget):
             if gate_active and pid in (2, 3):
                 continue
             self.battery_profile_combo.addItem(name, pid)
-        bat_idx = self.battery_profile_combo.findData(int(self.cfg.get("battery_profile_id", 0)))
+        try:
+            bat_target = int(self.cfg.get("battery_profile_id", 0))
+        except (TypeError, ValueError):
+            bat_target = 0
+        bat_idx = self.battery_profile_combo.findData(bat_target)
         self.battery_profile_combo.setCurrentIndex(bat_idx if bat_idx >= 0 else 0)
         self.battery_profile_combo.blockSignals(False)
 
     def reload_from_config(self) -> None:
         """Reload and refresh all 4 cards cleanly without emitting spurious signals."""
-        try:
-            if dgpu_gate.is_transition_in_progress():
-                return
-        except Exception:  # noqa: BLE001
-            pass
-        self.cfg = load_config()
+        snap = ipc_client.snapshot()
+        if snap.get("ok") and snap.get("transition_running"):
+            return
+        if snap.get("ok") and isinstance(snap.get("config"), dict):
+            self.cfg = dict(snap["config"])
+        else:
+            self.cfg = self._load_config()
+
+        caps = ipc_client.get_capabilities()
+        caps_ok = bool(caps.get("ok"))
 
         # Card 1: AC / Battery & dGPU Auto-Gate
-        self.auto_gate_switch.setVisible(dgpu_gate.is_supported())
+        dgpu_gate_supported = bool(caps.get("dgpu_gate_supported", False)) if caps_ok else False
+        self.auto_gate_switch.setVisible(dgpu_gate_supported)
         self.auto_gate_switch.switch.blockSignals(True)
         self.auto_gate_switch.switch.setChecked(
-            str(self.cfg.get("dgpu_power_mode", "optimus")) == "auto"
+            str(self.cfg.get("dgpu_power_mode", DGPU_MODE_OPTIMUS)) == DGPU_MODE_AUTO
         )
         self.auto_gate_switch.switch.blockSignals(False)
 
@@ -1074,7 +1068,11 @@ class AutomationPage(QWidget):
 
         # Card 3: Keyboard Idle Sleep
         idle_enabled = bool(self.cfg.get("idle_off_enabled", False))
-        timeout_sec = nearest_idle_step(int(self.cfg.get("idle_timeout_sec", 60))) if idle_enabled else 0
+        try:
+            idle_sec_raw = int(self.cfg.get("idle_timeout_sec", 60))
+        except (TypeError, ValueError):
+            idle_sec_raw = 60
+        timeout_sec = nearest_idle_step(idle_sec_raw) if idle_enabled else 0
         self.idle_combo.blockSignals(True)
         idx = self.idle_combo.findData(timeout_sec)
         self.idle_combo.setCurrentIndex(idx if idx >= 0 else 0)
@@ -1099,8 +1097,9 @@ class AutomationPage(QWidget):
         self.chk_dgpu_auto.switch.setChecked(bool(self.cfg.get("dgpu_undervolt_auto", True)))
         self.chk_dgpu_auto.switch.blockSignals(False)
 
-        caps = detect_system_capabilities()
-        bms_supported = bool(caps.battery_present and caps.charge_limit_supported)
+        bms_supported = bool(
+            caps_ok and caps.get("battery_present", False) and caps.get("has_battery_limit", False)
+        )
         self._bms_divider.setVisible(bms_supported)
         self.auto_cal_chk.setVisible(bms_supported)
         self.interval_row_widget.setVisible(bms_supported)
@@ -1111,13 +1110,19 @@ class AutomationPage(QWidget):
             self.auto_cal_chk.switch.setChecked(bool(self.cfg.get("charge_calibration_auto", False)))
             self.auto_cal_chk.switch.blockSignals(False)
 
-            interval_days = int(self.cfg.get("charge_calibration_interval_days", 30))
+            try:
+                interval_days = int(self.cfg.get("charge_calibration_interval_days", 30))
+            except (TypeError, ValueError):
+                interval_days = 30
             for d, btn in self.interval_buttons.items():
                 btn.blockSignals(True)
                 btn.setChecked(d == interval_days)
                 btn.blockSignals(False)
 
-            last_full = int(self.cfg.get("last_full_charge_ts", 0) or 0)
+            try:
+                last_full = int(self.cfg.get("last_full_charge_ts", 0) or 0)
+            except (TypeError, ValueError):
+                last_full = 0
             if last_full > 0:
                 days_ago = max(0, int((time.time() - last_full) / 86400))
                 if days_ago == 0:

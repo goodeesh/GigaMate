@@ -33,6 +33,7 @@ pub struct FanState {
     pub temp_cpu: Option<i64>,
     pub temp_socket: Option<i64>,
     pub fan1_rpm: Option<i64>,
+    pub fan2_rpm: Option<i64>,
     pub duty_cpu: Option<i64>,
     pub profile: Option<i64>,
 }
@@ -115,6 +116,17 @@ impl Acpi {
     /// Whether a usable ACPI backend was detected.
     pub fn available(&self) -> bool {
         self.available
+    }
+
+    /// Sysfs base path for the `gigamate_acpi` platform device.
+    pub fn base_path(&self) -> &Path {
+        &self.base
+    }
+
+    /// Test helper for constructing an `Acpi` instance against fake sysfs paths.
+    #[cfg(test)]
+    pub(crate) fn from_test_paths(base: PathBuf, proc_call: PathBuf) -> Self {
+        Self::with_paths(base, proc_call)
     }
 
     /// Detected capabilities (profile ids are owned by the caller).
@@ -274,6 +286,7 @@ impl Acpi {
         state.temp_cpu = plausible(self.read_sysfs_int("temp1_input"), 0, 150);
         state.temp_socket = plausible(self.read_sysfs_int("temp2_input"), 0, 150);
         state.fan1_rpm = plausible(self.read_sysfs_int("fan1_input"), 0, 20000);
+        state.fan2_rpm = plausible(self.read_sysfs_int("fan2_input"), 0, 20000);
         state.duty_cpu = plausible(self.read_sysfs_int("pwm1"), 0, 100);
         let prof = self.read_sysfs_int("profile");
         if let Some(id) = prof.filter(|id| (PROFILE_MIN..=PROFILE_MAX).contains(id)) {
@@ -293,6 +306,7 @@ impl Acpi {
         state.temp_cpu = plausible(self.wmbc_read(0xE1), 0, 150);
         state.temp_socket = plausible(self.wmbc_read(0xE2), 0, 150);
         state.fan1_rpm = plausible(self.wmbc_read(0xE4), 0, 20000);
+        state.fan2_rpm = plausible(self.wmbc_read(0xE5), 0, 20000);
         state.duty_cpu = plausible(self.wmbc_read(0x46), 0, 100);
         // No known WMBC command to read current profile; leave as None.
         state

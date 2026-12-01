@@ -4,20 +4,34 @@ use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::Sender;
+use std::sync::mpsc::{sync_channel, Sender, SyncSender};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+use crate::json::JsonValue;
+
+#[derive(Debug, Clone, PartialEq)]
 pub enum IpcCommand {
     Activate,
     Quit,
     Snapshot,
+    Rpc { cmd: String, payload: JsonValue },
+}
+
+pub struct IpcRequest {
+    pub cmd: IpcCommand,
+    pub reply: Option<SyncSender<String>>,
 }
 
 pub fn parse_command(line: &str) -> Option<IpcCommand> {
-    match line.trim().to_uppercase().as_str() {
+    let trimmed = line.trim();
+    if trimmed.starts_with('{') {
+        let payload = JsonValue::parse(trimmed)?;
+        let cmd = payload.get_str("cmd")?.to_string();
+        return Some(IpcCommand::Rpc { cmd, payload });
+    }
+    match trimmed.to_uppercase().as_str() {
         "ACTIVATE" => Some(IpcCommand::Activate),
         "QUIT" => Some(IpcCommand::Quit),
         "SNAPSHOT" => Some(IpcCommand::Snapshot),
@@ -83,10 +97,14 @@ pub struct IpcServer {
 }
 
 impl IpcServer {
-    pub fn start(tx: Sender<IpcCommand>, state_path: PathBuf) -> Option<Self> {
+    pub fn start(tx: Sender<IpcRequest>, state_path: PathBuf) -> Option<Self> {
         let socket = socket_path();
         let _ = std::fs::remove_file(&socket);
         let listener = UnixListener::bind(&socket).ok()?;
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600));
+        }
         let stop = Arc::new(AtomicBool::new(false));
         let stop_thread = stop.clone();
         let handle = thread::Builder::new()
@@ -115,18 +133,35 @@ impl IpcServer {
     }
 }
 
-fn handle_client(stream: UnixStream, tx: &Sender<IpcCommand>, state_path: &PathBuf) {
+fn handle_client(stream: UnixStream, tx: &Sender<IpcRequest>, state_path: &PathBuf) {
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(5000)));
     let Ok(mut writer) = stream.try_clone() else { return };
     let reader = BufReader::new(stream);
     for line in reader.lines().take(1) {
         let Ok(line) = line else { return };
-        let Some(cmd) = parse_command(&line) else { return };
-        if cmd == IpcCommand::Snapshot {
+        let Some(cmd) = parse_command(&line) else {
+            let _ = writeln!(writer, "{{\"ok\": false, \"error\": \"unknown_command\"}}");
+            return;
+        };
+        if matches!(cmd, IpcCommand::Snapshot) {
             let body = std::fs::read_to_string(state_path).unwrap_or_else(|_| "{}".into());
             let _ = writeln!(writer, "{body}");
             return;
         }
-        let _ = tx.send(cmd);
+        if matches!(cmd, IpcCommand::Rpc { .. }) {
+            let (reply_tx, reply_rx) = sync_channel(1);
+            if tx.send(IpcRequest { cmd, reply: Some(reply_tx) }).is_err() {
+                let _ = writeln!(writer, "{{\"ok\": false, \"error\": \"daemon_stopping\"}}");
+                return;
+            }
+            let resp = reply_rx
+                .recv_timeout(Duration::from_millis(30000))
+                .unwrap_or_else(|_| "{\"ok\": false, \"error\": \"timeout\"}".to_string());
+            let _ = writeln!(writer, "{resp}");
+            return;
+        }
+        let _ = tx.send(IpcRequest { cmd, reply: None });
         let _ = writeln!(writer, "ok");
     }
 }

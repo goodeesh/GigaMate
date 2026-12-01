@@ -1,11 +1,10 @@
 //! Pure port of `dgpu_gate.watcher_tick` / `_sync_policy_locked`.
 //!
 //! The module owns no I/O: sysfs reads, clock reads, helper subprocesses and
-//! JSON publishing all happen in `main.rs`, which feeds the observed values in
-//! through [`PolicyInputs`] and executes the returned [`PolicyAction`]s.
-//!
-//! Kept close to the Python flow on purpose (including the firmware-quirk
-//! comments): the Python watcher stays installed as a fallback for one release.
+//! JSON publishing all happen in `dgpu/mod.rs`, which feeds the observed values
+//! in through [`PolicyInputs`] and executes the returned [`PolicyAction`]s.
+
+#![allow(dead_code)]
 
 /// `dgpu_gate.MODE_OPTIMUS`
 pub const MODE_OPTIMUS: &str = "optimus";
@@ -30,7 +29,7 @@ const CONFIRM_RETRY_SEC: f64 = 2.0;
 /// cover every GigaMate window with a busy overlay forever.
 pub const TRANSITION_STALE_SEC: f64 = 150.0;
 
-/// Everything the policy needs for one tick, observed by `main.rs`.
+/// Everything the policy needs for one tick, observed by `dgpu/mod.rs`.
 pub struct PolicyInputs {
     pub mode: String,
     pub ac_online: bool,
@@ -67,7 +66,7 @@ pub struct PolicyState {
     pub supported_checked_at: f64,
 }
 
-/// One side effect for `main.rs` to perform.
+/// One side effect for `dgpu/mod.rs` to perform.
 #[derive(Debug, Clone, PartialEq)]
 pub enum PolicyAction {
     Publish {
@@ -87,7 +86,7 @@ pub enum PolicyAction {
         target_mode: String,
         prev_mode: String,
     },
-    /// How long `main.rs` may sleep (2/5/30 ladder).
+    /// How long the coordinator suggests sleeping (2/5/30 ladder).
     SleepHint {
         seconds: f64,
     },
@@ -306,12 +305,9 @@ pub fn decide(inputs: &PolicyInputs, state: &mut PolicyState) -> Vec<PolicyActio
         || (ev_changed && !inputs.ac_online && (prev_ac == Some(true) || awaiting_confirm_at == 0.0));
 
     if mode == MODE_AUTO && inputs.has_display_session {
-        let retry_due =
-            awaiting_confirm_at != 0.0 && (inputs.now - awaiting_confirm_at >= CONFIRM_RETRY_SEC);
-        if (ac_disconnected
+        if ac_disconnected
             && (awaiting_confirm_at == 0.0
-                || inputs.now - awaiting_confirm_at >= CONFIRM_RETRY_SEC))
-            || retry_due
+                || inputs.now - awaiting_confirm_at >= CONFIRM_RETRY_SEC)
         {
             out.push(PolicyAction::SpawnConfirm {
                 trigger: "auto_ac_unplug".to_string(),
@@ -320,10 +316,8 @@ pub fn decide(inputs: &PolicyInputs, state: &mut PolicyState) -> Vec<PolicyActio
             });
             state.awaiting_confirm_at = inputs.now;
             state.last_policy_publish = inputs.now;
-            // The dialog is spawned by main.rs; this tick assumes it launched and
-            // publishes the awaiting state. A failed spawn may be overwritten by
-            // main.rs with `dialog_failed`.
-            out.push(publish_with(mode, true, "awaiting_confirmation", Some(WAIT_CONFIRM_MSG)));
+            // The dialog is spawned by dgpu/mod.rs; it publishes
+            // awaiting_confirmation or dialog_failed based on spawn result.
             return done(out, inputs);
         }
         if awaiting_confirm_at != 0.0 {
@@ -331,8 +325,8 @@ pub fn decide(inputs: &PolicyInputs, state: &mut PolicyState) -> Vec<PolicyActio
         }
     }
 
-    // Need to gate off: inspect runtime_status BEFORE asking main.rs to spawn the
-    // helper, so the watcher never pkexecs on an active GPU tick.
+    // Need to gate off: inspect runtime_status BEFORE asking the coordinator to
+    // spawn the helper, so we never pkexec on an active GPU tick.
     let rstatus = inputs.rstatus.as_deref();
 
     // Right after boot the nvidia-powerd <-> SBIOS Dynamic Boost handshake is
@@ -359,8 +353,8 @@ pub fn decide(inputs: &PolicyInputs, state: &mut PolicyState) -> Vec<PolicyActio
         return done(out, inputs);
     }
 
-    // A wedged GPU is detected in main.rs (vendor/powerd probes are I/O); it
-    // stands down before calling decide, so this module sees no wedged state.
+    // A wedged GPU is detected in dgpu/mod.rs (vendor/powerd probes are I/O);
+    // it stands down before calling decide, so this module sees no wedged state.
 
     let last_attempt_rstatus = state.last_attempt_rstatus.clone();
     let mut should_attempt = false;
@@ -524,7 +518,7 @@ mod tests {
     }
 
     #[test]
-    fn auto_battery_display_spawns_with_two_second_retry() {
+    fn auto_battery_display_spawns_once_on_unplug() {
         let mut i = inputs(MODE_AUTO);
         i.has_display_session = true;
         i.displays = vec!["HDMI-A-1".to_string()];
@@ -535,11 +529,6 @@ mod tests {
             first[0],
             PolicyAction::SpawnConfirm { ref trigger, .. } if trigger == "auto_ac_unplug"
         ));
-        assert!(first.iter().any(|a| matches!(
-            a,
-            PolicyAction::Publish { pending_off: true, ref last_reason, .. }
-                if last_reason.as_deref() == Some("awaiting_confirmation")
-        )));
 
         i.now = 101.0;
         let second = decide(&i, &mut st);
@@ -547,12 +536,12 @@ mod tests {
             .iter()
             .any(|a| matches!(a, PolicyAction::SpawnConfirm { .. })));
 
-        i.now = 102.5;
+        // Must not re-spawn every 2s after dismissal.
+        i.now = 105.0;
         let third = decide(&i, &mut st);
-        assert!(matches!(
-            third[0],
-            PolicyAction::SpawnConfirm { ref trigger, .. } if trigger == "auto_ac_unplug"
-        ));
+        assert!(!third
+            .iter()
+            .any(|a| matches!(a, PolicyAction::SpawnConfirm { .. })));
     }
 
     #[test]

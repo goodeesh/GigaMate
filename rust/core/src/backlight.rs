@@ -72,7 +72,7 @@ pub fn effective_hex(cfg: &JsonValue) -> String {
             return format!("#{:02x}{:02x}{:02x}", rgb.0, rgb.1, rgb.2);
         }
     }
-    let named = cfg.get_str("colour").unwrap_or("white");
+    let named = cfg.get_str("colour").unwrap_or("light_purple");
     if let Some(rgb) = color_for(named) {
         return format!("#{:02x}{:02x}{:02x}", rgb.0, rgb.1, rgb.2);
     }

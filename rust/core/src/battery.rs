@@ -17,7 +17,7 @@ const MAX_LIMIT: i64 = 100;
 const TOPUP_TIMEOUT_SECS: i64 = 86_400;
 const FULL_UPDATE_INTERVAL_SECS: i64 = 3_600;
 
-/// Snapshot of the battery state the calibration logic cares about.
+/// Snapshot of the battery state the calibration logic and UI care about.
 #[derive(Clone, Debug)]
 pub struct BatteryInfo {
     pub present: bool,
@@ -25,6 +25,10 @@ pub struct BatteryInfo {
     pub capacity: i64,
     pub ac_online: bool,
     pub status: String,
+    pub cycle_count: Option<i64>,
+    pub health_percent: Option<f64>,
+    pub charge_full: Option<i64>,
+    pub charge_full_design: Option<i64>,
 }
 
 impl Default for BatteryInfo {
@@ -35,6 +39,10 @@ impl Default for BatteryInfo {
             capacity: 0,
             ac_online: false,
             status: "Unknown".to_string(),
+            cycle_count: None,
+            health_percent: None,
+            charge_full: None,
+            charge_full_design: None,
         }
     }
 }
@@ -135,6 +143,26 @@ pub fn read_info() -> BatteryInfo {
             ..BatteryInfo::default()
         };
     }
+    let cycle_count = read_int(&battery.join("cycle_count")).filter(|&c| c >= 0);
+    // Health calculation: strictly match units (µWh vs µWh, or µAh vs µAh).
+    let e_full = read_int(&battery.join("energy_full")).filter(|&v| v > 0);
+    let e_design = read_int(&battery.join("energy_full_design")).filter(|&v| v > 0);
+    let c_full = read_int(&battery.join("charge_full")).filter(|&v| v > 0);
+    let c_design = read_int(&battery.join("charge_full_design")).filter(|&v| v > 0);
+    let (charge_full, charge_full_design) = match (e_full, e_design) {
+        (Some(f), Some(d)) => (Some(f), Some(d)),
+        _ => match (c_full, c_design) {
+            (Some(f), Some(d)) => (Some(f), Some(d)),
+            _ => (e_full.or(c_full), e_design.or(c_design)),
+        },
+    };
+    let health_percent = match (charge_full, charge_full_design) {
+        (Some(f), Some(d)) if d > 0 => {
+            let pct = ((f as f64) / (d as f64) * 100.0).clamp(0.0, 100.0);
+            Some((pct * 10.0).round() / 10.0)
+        }
+        _ => None,
+    };
     BatteryInfo {
         present: true,
         name: battery
@@ -145,6 +173,10 @@ pub fn read_info() -> BatteryInfo {
         capacity: read_int(&battery.join("capacity")).unwrap_or(0),
         ac_online,
         status: read_str(&battery.join("status")).unwrap_or_else(|| "Unknown".to_string()),
+        cycle_count,
+        health_percent,
+        charge_full,
+        charge_full_design,
     }
 }
 
@@ -382,6 +414,7 @@ mod tests {
             capacity,
             ac_online,
             status: status.to_string(),
+            ..BatteryInfo::default()
         }
     }
 

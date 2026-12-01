@@ -3,6 +3,12 @@
 //! Zero external crates on purpose: CI and the package builds run offline and
 //! the helpers are root-facing, so the smaller the surface the better.
 
+pub mod config_store;
+pub mod inotify;
+pub mod json;
+pub mod wake_pipe;
+pub mod world;
+
 /// Escape a string for a JSON value (control chars, quotes, backslashes).
 pub fn json_escape(value: &str) -> String {
     let mut out = String::with_capacity(value.len() + 2);

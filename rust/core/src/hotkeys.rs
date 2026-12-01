@@ -51,21 +51,26 @@ fn spec_from_value(action: &str, value: &JsonValue) -> Option<HotkeySpec> {
     })
 }
 
-/// Defaults first, then `hotkey_overrides`, then `custom_hotkeys` (first wins
-/// per action, exactly like `merge_hotkey_specs`).
+/// `hotkey_overrides` first, then `custom_hotkeys`, then defaults (first wins
+/// per action, matching `hotkeys.resolve_hotkey_specs`).
 pub fn specs_from_cfg(cfg: &JsonValue) -> Vec<HotkeySpec> {
-    let mut specs = default_specs();
+    let mut specs = Vec::new();
     for key in ["hotkey_overrides", "custom_hotkeys"] {
         let Some(JsonValue::Object(map)) = cfg.get(key) else {
             continue;
         };
         for (action, value) in map {
-            if specs.iter().any(|s| &s.action == action) {
+            if specs.iter().any(|s: &HotkeySpec| &s.action == action) {
                 continue;
             }
             if let Some(spec) = spec_from_value(action, value) {
                 specs.push(spec);
             }
+        }
+    }
+    for spec in default_specs() {
+        if !specs.iter().any(|s| s.action == spec.action) {
+            specs.push(spec);
         }
     }
     specs
@@ -110,6 +115,9 @@ struct PollFd {
 }
 
 const POLLIN: i16 = 0x001;
+const POLLERR: i16 = 0x008;
+const POLLHUP: i16 = 0x010;
+const POLLNVAL: i16 = 0x020;
 
 extern "C" {
     fn poll(fds: *mut PollFd, nfds: u64, timeout: i32) -> i32;
@@ -142,6 +150,9 @@ impl HotkeyListener {
                 };
                 let file_fd = file.as_raw_fd();
                 let mut buf = [0u8; 64];
+                let mut last_trigger: std::collections::HashMap<String, std::time::Instant> =
+                    std::collections::HashMap::new();
+                let debounce = std::time::Duration::from_millis(250);
                 loop {
                     if stop_thread.load(Ordering::SeqCst) {
                         break;
@@ -158,7 +169,10 @@ impl HotkeyListener {
                             }
                             break;
                         }
-                        if fds[1].revents & POLLIN != 0 {
+                        if fds[1].revents & (POLLIN | POLLERR | POLLHUP | POLLNVAL) != 0 {
+                            break;
+                        }
+                        if fds[0].revents & (POLLERR | POLLHUP | POLLNVAL) != 0 {
                             break;
                         }
                         if fds[0].revents & POLLIN == 0 {
@@ -169,8 +183,16 @@ impl HotkeyListener {
                         Ok(0) => break,
                         Ok(n) => {
                             if let Some(action) = match_report(&specs, &buf[..n], Some(2)) {
-                                if tx.send(action.to_string()).is_err() {
-                                    break;
+                                let now = std::time::Instant::now();
+                                let ok = last_trigger
+                                    .get(action)
+                                    .map(|prev| now.duration_since(*prev) >= debounce)
+                                    .unwrap_or(true);
+                                if ok {
+                                    last_trigger.insert(action.to_string(), now);
+                                    if tx.send(action.to_string()).is_err() {
+                                        break;
+                                    }
                                 }
                             }
                         }
@@ -185,6 +207,15 @@ impl HotkeyListener {
             handle: Some(handle),
             stop_pipe,
         })
+    }
+
+    pub fn running(&self) -> bool {
+        !self.stop.load(Ordering::SeqCst)
+            && self
+                .handle
+                .as_ref()
+                .map(|h| !h.is_finished())
+                .unwrap_or(false)
     }
 
     pub fn stop(&mut self) {
@@ -215,6 +246,120 @@ impl HotkeyListener {
 impl Drop for HotkeyListener {
     fn drop(&mut self) {
         self.stop();
+    }
+}
+
+/// Outcome of a bounded hardware hotkey capture (`hotkeys.capture`).
+#[derive(Debug, PartialEq)]
+pub enum CaptureResult {
+    Captured(JsonValue),
+    Timeout,
+    NoDevice(String),
+}
+
+/// Format a non-empty raw HID report into the hotkey spec JSON shape.
+pub fn format_captured_report(iface: u8, data: &[u8]) -> Option<JsonValue> {
+    if data.len() < 2 {
+        return None;
+    }
+    let payload_bytes = &data[1..];
+    if !payload_bytes.iter().any(|&b| b != 0) {
+        return None;
+    }
+    // Gigabyte MCU cycles 04 01 {00,18,20,32} 00 on Fn+Space;
+    // normalize to prefix "01" so every press matches.
+    let payload_hex = if iface == 2
+        && data[0] == 4
+        && payload_bytes.len() == 3
+        && payload_bytes[0] == 0x01
+        && payload_bytes[2] == 0x00
+    {
+        "01".to_string()
+    } else {
+        payload_bytes
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+    };
+    Some(JsonValue::obj(vec![
+        ("interface", JsonValue::Int(iface as i64)),
+        ("report_id", JsonValue::Int(data[0] as i64)),
+        ("payload", JsonValue::Str(payload_hex)),
+        (
+            "key_name",
+            JsonValue::Str(format!("HID iface {iface} (0x{:02X})", data[0])),
+        ),
+    ]))
+}
+
+/// Capture the next non-empty hardware hotkey report within `timeout_ms`.
+/// Opens the vendor hidraw node non-blocking and uses `poll(2)` with a strict
+/// deadline so it never hangs.
+pub fn capture_hotkey(timeout_ms: i64) -> CaptureResult {
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::time::{Duration, Instant};
+
+    let Some(node) = crate::hid::find_vendor_node() else {
+        return CaptureResult::NoDevice("no_hotkey_device".to_string());
+    };
+    const O_NONBLOCK: i32 = 0o4000;
+    let Ok(mut file) = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(O_NONBLOCK)
+        .open(&node.path)
+    else {
+        return CaptureResult::NoDevice("hotkey_device_unreadable".to_string());
+    };
+
+    let file_fd = file.as_raw_fd();
+    let timeout = Duration::from_millis(timeout_ms.clamp(50, 25_000) as u64);
+    let deadline = Instant::now() + timeout;
+    let mut buf = [0u8; 64];
+
+    loop {
+        let now = Instant::now();
+        if now >= deadline {
+            return CaptureResult::Timeout;
+        }
+        let rem_ms = deadline
+            .saturating_duration_since(now)
+            .as_millis()
+            .min(i32::MAX as u128) as i32;
+        if rem_ms <= 0 {
+            return CaptureResult::Timeout;
+        }
+        let mut fds = [PollFd {
+            fd: file_fd,
+            events: POLLIN,
+            revents: 0,
+        }];
+        let ready = unsafe { poll(fds.as_mut_ptr(), 1, rem_ms) };
+        if ready < 0 {
+            if std::io::Error::last_os_error().kind() == ErrorKind::Interrupted {
+                continue;
+            }
+            return CaptureResult::Timeout;
+        }
+        if ready == 0 {
+            return CaptureResult::Timeout;
+        }
+        if fds[0].revents & (POLLERR | POLLHUP | POLLNVAL) != 0 {
+            return CaptureResult::NoDevice("hotkey_device_closed".to_string());
+        }
+        if fds[0].revents & POLLIN != 0 {
+            match file.read(&mut buf) {
+                Ok(n) if n >= 2 => {
+                    if let Some(spec) = format_captured_report(2, &buf[..n]) {
+                        return CaptureResult::Captured(spec);
+                    }
+                }
+                Ok(_) => {}
+                Err(e) if e.kind() == ErrorKind::WouldBlock || e.kind() == ErrorKind::Interrupted => {
+                    continue;
+                }
+                Err(_) => return CaptureResult::Timeout,
+            }
+        }
     }
 }
 
@@ -259,9 +404,9 @@ mod tests {
             ),
         ]);
         let specs = specs_from_cfg(&cfg);
-        // Defaults win for mode_switch; overrides add open_center only if the
-        // action is not already present (it is, so the default stays).
-        assert!(specs.iter().any(|s| s.action == ACTION_MODE_SWITCH && s.report_id == 4));
-        assert!(specs.iter().any(|s| s.action == ACTION_OPEN_CENTER && s.report_id == 4));
+        // Custom/override specs win over defaults.
+        assert!(specs.iter().any(|s| s.action == ACTION_MODE_SWITCH && s.report_id == 5));
+        assert!(specs.iter().any(|s| s.action == ACTION_OPEN_CENTER && s.report_id == 5));
+        assert!(specs.iter().any(|s| s.action == ACTION_BACKLIGHT_CYCLE && s.report_id == 4));
     }
 }
