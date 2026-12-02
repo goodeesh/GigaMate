@@ -128,12 +128,14 @@ test -f /usr/lib/systemd/user/gigamate.service
 /usr/bin/gigamate --help >/dev/null
 /usr/bin/gigamate version
 
-# UI launch smoke test: Center must initialize and stay alive under a
-# virtual display. The timeout command exits 124 when the process survived
-# until it was killed, which is the success case here.
+# UI launch smoke test: Center refuses to run as root, so launch it as an
+# unprivileged user under a virtual display. The timeout command exits 124
+# when the process survived until it was killed, which is the success case.
 test -x /usr/bin/gigamate-center
+mkdir -p /tmp/gm-smoke/run /tmp/gm-smoke/cfg
+chmod 0777 /tmp/gm-smoke /tmp/gm-smoke/run /tmp/gm-smoke/cfg
 set +e
-QT_QPA_PLATFORM=offscreen timeout 8 /usr/bin/gigamate-center >/tmp/gigamate-center-smoke.log 2>&1
+su -s /bin/sh nobody -c 'HOME=/tmp/gm-smoke XDG_RUNTIME_DIR=/tmp/gm-smoke/run XDG_CONFIG_HOME=/tmp/gm-smoke/cfg QT_QPA_PLATFORM=offscreen timeout 8 /usr/bin/gigamate-center' >/tmp/gigamate-center-smoke.log 2>&1
 center_rc=\$?
 set -e
 if [[ "\${center_rc}" -ne 124 ]]; then

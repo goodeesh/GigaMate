@@ -120,8 +120,9 @@ KEY=$(mktemp) && curl -fsSL https://goodeesh.github.io/GigaMate/repo/gigamate.as
 #### Debian / Ubuntu / Pop!_OS / Linux Mint
 
 ```sh
-curl -fsSL https://goodeesh.github.io/GigaMate/repo/gigamate.gpg | sudo tee /usr/share/keyrings/gigamate.gpg >/dev/null && echo "deb [arch=all signed-by=/usr/share/keyrings/gigamate.gpg] https://goodeesh.github.io/GigaMate/repo/apt stable main" | sudo tee /etc/apt/sources.list.d/gigamate.list >/dev/null && sudo apt update && sudo apt install -y gigamate
+curl -fsSL https://goodeesh.github.io/GigaMate/repo/gigamate.gpg | sudo tee /usr/share/keyrings/gigamate.gpg >/dev/null && echo "deb [arch=amd64 signed-by=/usr/share/keyrings/gigamate.gpg] https://goodeesh.github.io/GigaMate/repo/apt stable main" | sudo tee /etc/apt/sources.list.d/gigamate.list >/dev/null && sudo apt update && sudo apt install -y gigamate
 ```
+*(Upgrading from an older APT setup that used `arch=all`? Re-run the command above so `/etc/apt/sources.list.d/gigamate.list` uses `arch=amd64`. Note that the legacy `install.sh` script has been retired and is no longer supported.)*
 
 #### Fedora
 

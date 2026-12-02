@@ -42,7 +42,7 @@ Discrete mobile GPUs (NVIDIA RTX and AMD Radeon) scale their TGP dynamically:
 ### NVIDIA Dynamic Boost
 - **Base TGP vs Boost**: The RTX mobile GPU has a default baseline ceiling (e.g. 50W). Dynamic Boost allows shifting up to 80W–85W depending on CPU load.
 - **Daemon Requirement**: Requires `nvidia-powerd.service` active and connected to D-Bus. Without it, the driver locks the GPU at its base power limit (50W).
-- **Automation**: GigaMate automatically verifies and starts `nvidia-powerd.service` when switching to Performance or Gaming profiles. Polkit rule `data/50-gigamate-powerd.rules` allows unprivileged management.
+- **Automation**: GigaMate automatically verifies and starts `nvidia-powerd.service` when switching to Performance or Gaming profiles. Polkit rule `data/50-gigamate.rules` allows unprivileged management.
 
 ### AMD SmartShift
 - **In-Kernel Architecture**: AMD SmartShift is handled directly in kernel space by `amdgpu` and platform firmware (SMU/PMFW). No userspace daemon is required.
