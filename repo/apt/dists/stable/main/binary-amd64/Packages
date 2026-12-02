@@ -1,0 +1,34 @@
+Package: gigamate
+Version: 6.0.0
+Architecture: amd64
+Maintainer: adriansc <goodeesh@users.noreply.github.com>
+Installed-Size: 5505
+Depends: python3 (>= 3.10), python3-pyqt6, polkitd | policykit-1, gigamate-dkms
+Filename: pool/main/gigamate_6.0.0_amd64.deb
+Size: 2511004
+MD5sum: 8e1878820627ea5acefe43d1d0195849
+SHA1: 87ec6502814ca0485b9e0be5db35a9a35fd7464e
+SHA256: 5a0e3cb304f9c14ae3422aafaa0e9ce61379548dd704ad034b7d61b98543c764
+Section: utils
+Priority: optional
+Homepage: https://github.com/goodeesh/GigaMate
+Description: Gigabyte laptop management for Linux — keyboard RGB, fan monitoring, power profiles, and dGPU tuning
+License: MIT
+
+Package: gigamate-dkms
+Version: 6.0.0
+Architecture: all
+Maintainer: adriansc <goodeesh@users.noreply.github.com>
+Installed-Size: 34
+Depends: dkms, make, gcc | clang
+Filename: pool/main/gigamate-dkms_6.0.0_all.deb
+Size: 10168
+MD5sum: 7ccbebe700edf06b8988f4aae74efad3
+SHA1: 0ad007b2c03f30047a2d78e2d723a1fab295a0d2
+SHA256: 91b96533b2301ace9fa19acb6ddf0be9f21dc8a56a4f1c3e30ba0e98ae45f46e
+Section: kernel
+Priority: optional
+Homepage: https://github.com/goodeesh/GigaMate
+Description: GigaMate ACPI kernel driver (DKMS)
+License: MIT
+
