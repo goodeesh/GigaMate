@@ -239,7 +239,7 @@ dependencies = [
 
 [[package]]
 name = "cli"
-version = "5.2.2"
+version = "6.0.0"
 dependencies = [
  "gigamate-common",
 ]
@@ -255,7 +255,7 @@ dependencies = [
 
 [[package]]
 name = "core"
-version = "5.2.2"
+version = "6.0.0"
 dependencies = [
  "gigamate-common",
  "ksni",
@@ -451,7 +451,7 @@ dependencies = [
 
 [[package]]
 name = "gate-helper"
-version = "5.2.2"
+version = "6.0.0"
 dependencies = [
  "gigamate-common",
 ]
@@ -490,7 +490,7 @@ dependencies = [
 
 [[package]]
 name = "gigamate-common"
-version = "5.2.2"
+version = "6.0.0"
 
 [[package]]
 name = "hashbrown"
@@ -592,7 +592,7 @@ dependencies = [
 
 [[package]]
 name = "nvml-helper"
-version = "5.2.2"
+version = "6.0.0"
 dependencies = [
  "gigamate-common",
 ]
@@ -730,7 +730,7 @@ dependencies = [
 
 [[package]]
 name = "repair-helper"
-version = "5.2.2"
+version = "6.0.0"
 dependencies = [
  "gigamate-common",
 ]
