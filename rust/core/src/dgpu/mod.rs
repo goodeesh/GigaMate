@@ -71,11 +71,16 @@ fn has_display_session() -> bool {
             .unwrap_or(false)
 }
 
+/// Default seconds after boot to defer automatic dGPU gate-off so the
+/// NVIDIA driver (`nvidia-modeset` / `nvidia-powerd` <-> SBIOS handshake)
+/// finishes initializing before any PCI removal is attempted.
+const DEFAULT_BOOT_SETTLE_SEC: f64 = 45.0;
+
 fn boot_settle_remaining() -> f64 {
     let settle = std::env::var("GIGAMATE_GATE_SETTLE_SEC")
         .ok()
         .and_then(|v| v.parse::<f64>().ok())
-        .unwrap_or(0.0);
+        .unwrap_or(DEFAULT_BOOT_SETTLE_SEC);
     if settle <= 0.0 {
         return 0.0;
     }
@@ -306,7 +311,17 @@ pub(super) fn run_helper(
             }
             _ => {
                 let _ = child.kill();
-                let _ = child.wait();
+                // Do not block indefinitely in child.wait(): when spawning via
+                // pkexec (root) or if the helper is stuck in an uninterruptible
+                // kernel syscall, SIGKILL cannot reap it and blocking here would
+                // leave TransitionGuard active (UI overlay stuck) forever.
+                let reap_deadline = Instant::now() + Duration::from_secs(1);
+                while Instant::now() < reap_deadline {
+                    if matches!(child.try_wait(), Ok(Some(_)) | Err(_)) {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
                 return None;
             }
         }
@@ -1050,14 +1065,20 @@ mod tests {
     }
 
     #[test]
-    fn boot_settle_zero_by_default() {
+    fn boot_settle_override_zero_disables_window() {
         let prev = std::env::var_os("GIGAMATE_GATE_SETTLE_SEC");
-        std::env::remove_var("GIGAMATE_GATE_SETTLE_SEC");
+        std::env::set_var("GIGAMATE_GATE_SETTLE_SEC", "0");
         let val = boot_settle_remaining();
-        if let Some(v) = prev {
-            std::env::set_var("GIGAMATE_GATE_SETTLE_SEC", v);
+        match prev {
+            Some(v) => std::env::set_var("GIGAMATE_GATE_SETTLE_SEC", v),
+            None => std::env::remove_var("GIGAMATE_GATE_SETTLE_SEC"),
         }
         assert_eq!(val, 0.0);
+    }
+
+    #[test]
+    fn boot_settle_uses_positive_default_constant() {
+        const { assert!(DEFAULT_BOOT_SETTLE_SEC >= 30.0) };
     }
 
     #[test]

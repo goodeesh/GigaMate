@@ -650,6 +650,29 @@ pub fn gate_on() -> Result<JsonValue, String> {
     res
 }
 
+/// Re-check the ACPI power rail after suspend/resume when the dGPU is supposed
+/// to be gated off. Firmware can re-power `PG00` across sleep while the PCI
+/// device remains absent, causing ~15 W silent drain; if so, re-apply `_OFF`.
+/// Returns `Ok(true)` if the rail had to be re-cut, `Ok(false)` if it was
+/// already off (or not gated).
+pub fn reverify_gated_rail() -> Result<bool, String> {
+    if !world::gate_gated() {
+        return Ok(false);
+    }
+    let spec = resolve().ok_or_else(|| "gate_config_unresolved".to_string())?;
+    let args: Vec<String> = vec![
+        "reapply-off".into(),
+        "--path".into(),
+        spec.path,
+        "--method".into(),
+        spec.off_method,
+        "--sta-method".into(),
+        spec.sta_method,
+    ];
+    let res = run(&args, 20)?;
+    Ok(res.get_bool("reapplied").unwrap_or(false))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

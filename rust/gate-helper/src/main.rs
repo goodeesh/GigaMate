@@ -406,6 +406,34 @@ fn service_enabled(name: &str) -> bool {
 // ACPI evaluation
 // ---------------------------------------------------------------------------
 
+fn parse_acpi_int(raw: Option<&str>) -> Option<u64> {
+    let s = raw?.trim();
+    if let Some(hex) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+        u64::from_str_radix(hex, 16).ok()
+    } else {
+        s.parse::<u64>().ok()
+    }
+}
+
+/// Returns true when the ACPI status value proves the power rail is still ON.
+/// For `_STA`: 1 = ON, 0 = OFF. For `_PSC`: 0 = D0 (ON), 3 = D3 (OFF).
+fn sta_indicates_on(sta_method: &str, raw: Option<&str>) -> bool {
+    match parse_acpi_int(raw) {
+        Some(v) if sta_method == "_PSC" => v == 0,
+        Some(v) => v != 0,
+        None => false,
+    }
+}
+
+/// Returns true when the ACPI status value proves the power rail is OFF.
+fn sta_indicates_off(sta_method: &str, raw: Option<&str>) -> bool {
+    match parse_acpi_int(raw) {
+        Some(v) if sta_method == "_PSC" => v == 3,
+        Some(v) => v == 0,
+        None => false,
+    }
+}
+
 fn eval_backend() -> &'static str {
     if Path::new(ACPI_EVAL).exists() {
         "module"
@@ -1845,7 +1873,43 @@ fn cmd_gate_off(
         }
     }
 
-    let (_ok, sta_after, _b, _err) = eval_acpi_method(&full_sta);
+    let (mut _ok, mut sta_after, _b, _err) = eval_acpi_method(&full_sta);
+    if sta_indicates_on(&sta_method, sta_after.as_deref()) {
+        // Retry _OFF once after a brief settle in case the EC/AML needed a moment
+        // after PCI device removal before cutting the rail.
+        sleep_secs(0.2);
+        let _ = eval_acpi_method(&full_off);
+        sleep_secs(0.2);
+        let (ok2, sta2, _b2, _err2) = eval_acpi_method(&full_sta);
+        _ok = ok2;
+        sta_after = sta2;
+    }
+    if sta_indicates_on(&sta_method, sta_after.as_deref()) {
+        let _ = write_value(PCI_BUS_RESCAN, "1");
+        restore_after_abort(Some(bdf), stopped_powerd);
+        return emit(
+            &jobj(vec![
+                ("ok", jbool(false)),
+                ("gated", jbool(false)),
+                ("reason", jstr("rail_still_on")),
+                ("bdf", jstr(bdf)),
+                ("vendor", jstr(vendor)),
+                ("sta_after", joptstr(sta_after.clone())),
+                ("backend", jstr(backend)),
+                (
+                    "error",
+                    jstr(format!(
+                        "ACPI {} did not cut the dGPU power rail ({} remained {}). \
+                         Rescanned PCI so the dGPU is not left uninitialized and drawing power.",
+                        full_off,
+                        sta_method,
+                        sta_after.unwrap_or_else(|| "on".into())
+                    )),
+                ),
+            ]),
+            0,
+        );
+    }
 
     let state = jobj(vec![
         ("gated", jbool(true)),
@@ -1872,6 +1936,101 @@ fn cmd_gate_off(
             ("vendor", jstr(vendor)),
             ("sta_after", joptstr(sta_after)),
             ("backend", jstr(backend)),
+        ]),
+        0,
+    )
+}
+
+fn cmd_reapply_off(path: &str, method: &str, sta_arg: Option<&str>) -> i32 {
+    if !is_valid_acpi_path(path) {
+        return gigamate_common::usage_error(&invalid_acpi_path_msg(path));
+    }
+    if !OFF_METHODS.contains(&method) {
+        return gigamate_common::usage_error(&invalid_off_method_msg(method));
+    }
+    let sta_method = sta_arg
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| {
+            if method == "_PS3" {
+                "_PSC".to_string()
+            } else {
+                "_STA".to_string()
+            }
+        });
+    if !STA_METHODS.contains(&sta_method.as_str()) {
+        return gigamate_common::usage_error("invalid sta method");
+    }
+
+    let prev_state = read_state();
+    if !state_truthy(&prev_state, "gated") {
+        return emit(
+            &jobj(vec![
+                ("ok", jbool(true)),
+                ("reapplied", jbool(false)),
+                ("reason", jstr("not_gated")),
+            ]),
+            0,
+        );
+    }
+    if let Some(bdf) = state_str(&prev_state, "bdf") {
+        if Path::new(&format!("{}/{}", PCI_DEVICES, bdf)).exists() {
+            return emit(
+                &jobj(vec![
+                    ("ok", jbool(false)),
+                    ("reapplied", jbool(false)),
+                    ("reason", jstr("pci_present")),
+                    (
+                        "error",
+                        jstr(format!(
+                            "dGPU {} is present on the PCI bus; refusing blind reapply-off.",
+                            bdf
+                        )),
+                    ),
+                ]),
+                0,
+            );
+        }
+    }
+
+    let full_sta = format!("{}.{}", path, sta_method);
+    let full_off = format!("{}.{}", path, method);
+    let (_ok_before, sta_before, backend, _err_before) = eval_acpi_method(&full_sta);
+    if sta_indicates_off(&sta_method, sta_before.as_deref()) {
+        return emit(
+            &jobj(vec![
+                ("ok", jbool(true)),
+                ("reapplied", jbool(false)),
+                ("sta_before", joptstr(sta_before.clone())),
+                ("sta_after", joptstr(sta_before)),
+                ("backend", jstr(backend)),
+            ]),
+            0,
+        );
+    }
+
+    let (ok_eval, _raw, b2, eval_err) = eval_acpi_method(&full_off);
+    if !ok_eval {
+        return emit(
+            &jobj(vec![
+                ("ok", jbool(false)),
+                ("reapplied", jbool(false)),
+                ("sta_before", joptstr(sta_before)),
+                ("backend", jstr(b2)),
+                ("error", joptstr(eval_err)),
+            ]),
+            0,
+        );
+    }
+    sleep_secs(0.2);
+    let (_ok_after, sta_after, b3, _err_after) = eval_acpi_method(&full_sta);
+    let still_on = sta_indicates_on(&sta_method, sta_after.as_deref());
+    emit(
+        &jobj(vec![
+            ("ok", jbool(!still_on)),
+            ("reapplied", jbool(true)),
+            ("sta_before", joptstr(sta_before)),
+            ("sta_after", joptstr(sta_after)),
+            ("backend", jstr(b3)),
         ]),
         0,
     )
@@ -2154,6 +2313,11 @@ enum Cmd {
         sta_method: Option<String>,
         restart_nvidia_powerd: bool,
     },
+    ReapplyOff {
+        path: String,
+        method: String,
+        sta_method: Option<String>,
+    },
 }
 
 struct ParsedArgs {
@@ -2316,6 +2480,16 @@ fn parse_cli(argv: &[String]) -> Result<Cmd, String> {
                 bridge_bdf: parsed.value("bridge-bdf"),
                 sta_method: parsed.value("sta-method"),
                 restart_nvidia_powerd: parsed.flag("restart-nvidia-powerd"),
+            })
+        }
+        "reapply-off" => {
+            let parsed = parse_options(rest, &["--path", "--method", "--sta-method"], &[])?;
+            let path = parsed.required("path")?;
+            let method = parsed.required("method")?;
+            Ok(Cmd::ReapplyOff {
+                path,
+                method,
+                sta_method: parsed.value("sta-method"),
             })
         }
         other => Err(format!("unknown command: {}", other)),
@@ -2623,6 +2797,11 @@ fn run(argv: Vec<String>) -> i32 {
             sta_method.as_deref(),
             restart_nvidia_powerd,
         ),
+        Cmd::ReapplyOff {
+            path,
+            method,
+            sta_method,
+        } => cmd_reapply_off(&path, &method, sta_method.as_deref()),
     };
 
     release_lock(lock);
@@ -2889,6 +3068,52 @@ mod tests {
                 assert!(state_truthy(&pairs, "stopped_nvidia_powerd"));
             }
             _ => panic!("expected object"),
+        }
+    }
+
+    #[test]
+    fn sta_helpers_handle_sta_and_psc() {
+        assert!(sta_indicates_off("_STA", Some("0x0")));
+        assert!(sta_indicates_off("_STA", Some("0")));
+        assert!(!sta_indicates_on("_STA", Some("0x0")));
+        assert!(sta_indicates_on("_STA", Some("0x1")));
+        assert!(sta_indicates_on("_STA", Some("1")));
+        assert!(!sta_indicates_off("_STA", Some("0x1")));
+
+        assert!(sta_indicates_off("_PSC", Some("0x3")));
+        assert!(sta_indicates_off("_PSC", Some("3")));
+        assert!(sta_indicates_on("_PSC", Some("0x0")));
+        assert!(!sta_indicates_on("_PSC", Some("0x3")));
+
+        assert!(!sta_indicates_on("_STA", None));
+        assert!(!sta_indicates_off("_STA", None));
+    }
+
+    #[test]
+    fn parse_reapply_off_cli() {
+        let argv: Vec<String> = vec![
+            "reapply-off",
+            "--path",
+            "\\_SB_.PCI0.GPP9.PG00",
+            "--method",
+            "_OFF",
+            "--sta-method",
+            "_STA",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        match parse_cli(&argv).unwrap() {
+            Cmd::ReapplyOff {
+                path,
+                method,
+                sta_method,
+            } => {
+                assert_eq!(path, "\\_SB_.PCI0.GPP9.PG00");
+                assert_eq!(method, "_OFF");
+                assert_eq!(sta_method.as_deref(), Some("_STA"));
+            }
+            _ => panic!("expected ReapplyOff"),
         }
     }
 }

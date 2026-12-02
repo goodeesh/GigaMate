@@ -1235,6 +1235,21 @@ fn drain_events(
                     rt.last_dgpu_tick = f64::NEG_INFINITY;
                     rt.cached_capabilities = None;
                     rt.cached_lamparray_diag = None;
+                    // Firmware can re-power the dGPU rail across suspend while
+                    // the PCI device stays removed; re-verify and re-cut if needed.
+                    if gigamate_common::world::gate_gated() {
+                        let _ = std::thread::Builder::new()
+                            .name("gigamate-resume-dgpu".into())
+                            .spawn(|| match dgpu::gate_actions::reverify_gated_rail() {
+                                Ok(true) => eprintln!(
+                                    "gigamate-core: dgpu rail woke across suspend; re-gated off"
+                                ),
+                                Ok(false) => {}
+                                Err(err) => eprintln!(
+                                    "gigamate-core: dgpu post-resume rail verify failed: {err}"
+                                ),
+                            });
+                    }
                 }
             },
         }
