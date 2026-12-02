@@ -135,7 +135,9 @@ test -x /usr/bin/gigamate-center
 mkdir -p /tmp/gm-smoke/run /tmp/gm-smoke/cfg
 chmod 0777 /tmp/gm-smoke /tmp/gm-smoke/run /tmp/gm-smoke/cfg
 set +e
-su -s /bin/sh nobody -c 'HOME=/tmp/gm-smoke XDG_RUNTIME_DIR=/tmp/gm-smoke/run XDG_CONFIG_HOME=/tmp/gm-smoke/cfg QT_QPA_PLATFORM=offscreen timeout 8 /usr/bin/gigamate-center' >/tmp/gigamate-center-smoke.log 2>&1
+HOME=/tmp/gm-smoke XDG_RUNTIME_DIR=/tmp/gm-smoke/run XDG_CONFIG_HOME=/tmp/gm-smoke/cfg QT_QPA_PLATFORM=offscreen \
+    timeout 8 python3 -c 'import os; os.setgid(65534); os.setuid(65534); os.execv("/usr/bin/gigamate-center", ["/usr/bin/gigamate-center"])' \
+    >/tmp/gigamate-center-smoke.log 2>&1
 center_rc=\$?
 set -e
 if [[ "\${center_rc}" -ne 124 ]]; then
