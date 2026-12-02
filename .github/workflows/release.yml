@@ -79,7 +79,7 @@ jobs:
               export DEBIAN_FRONTEND=noninteractive
               apt-get update
               apt-get install -y --no-install-recommends \
-                curl ca-certificates build-essential pkg-config libudev-dev python3
+                curl ca-certificates build-essential pkg-config libdbus-1-dev libudev-dev python3
 
               curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
               export PATH="$HOME/.cargo/bin:$PATH"
