@@ -229,6 +229,27 @@ def usbc_apply() -> Dict[str, Any]:
     return rpc("usbc.apply", timeout=5.0)
 
 
+def set_cpu_power_profile(profile_id: int, settings: Dict[str, Any]) -> Dict[str, Any]:
+    return rpc(
+        "cpu_power.set_profile",
+        timeout=5.0,
+        profile_id=int(profile_id),
+        settings=dict(settings),
+    )
+
+
+def set_cpu_ecores(
+    manual: Optional[bool] = None,
+    on_battery: Optional[bool] = None,
+) -> Dict[str, Any]:
+    extra: Dict[str, Any] = {}
+    if manual is not None:
+        extra["manual"] = bool(manual)
+    if on_battery is not None:
+        extra["on_battery"] = bool(on_battery)
+    return rpc("cpu_power.set_ecores", timeout=5.0, **extra)
+
+
 def system_power_handoff(action: str) -> Dict[str, Any]:
     return rpc("system_power.handoff", timeout=30.0, action=str(action))
 

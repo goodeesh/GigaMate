@@ -33,6 +33,7 @@ from typing import Any, Dict, Optional
 from PyQt6.QtCore import QSize, Qt, QTimer, pyqtSignal
 from PyQt6.QtWidgets import (
     QButtonGroup,
+    QComboBox,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -339,7 +340,10 @@ class GpuPage(QWidget):
         layout.setContentsMargins(24, 16, 24, 16)
         layout.setSpacing(12)
 
-        header = M3PageHeader("GPU", "Power gate & sleep-aware NVIDIA V/F tuning")
+        header = M3PageHeader(
+            "CPU & GPU",
+            "CPU power limits, efficiency cores, power gate & NVIDIA V/F tuning",
+        )
         pills_box = QWidget()
         pills_row = QHBoxLayout(pills_box)
         pills_row.setContentsMargins(0, 0, 0, 0)
@@ -353,11 +357,527 @@ class GpuPage(QWidget):
         header.set_trailing_widget(pills_box)
         layout.addWidget(header)
 
+        layout.addWidget(self._build_cpu_power_card())
         layout.addWidget(self._build_power_gate_card())
         layout.addWidget(self._build_usbc_budget_card())
         layout.addWidget(self._build_core_clock_card())
         layout.addWidget(self._build_apply_bar())
         layout.addStretch()
+
+    def _build_cpu_power_card(self) -> M3Card:
+        card = M3Card()
+        self.cpu_power_card = card
+        box = QVBoxLayout(card)
+        box.setContentsMargins(18, 16, 18, 16)
+        box.setSpacing(10)
+
+        hdr = QHBoxLayout()
+        hdr.setSpacing(8)
+        cpu_icon = QLabel()
+        cpu_icon.setFixedSize(18, 18)
+        cpu_icon.setPixmap(icons.render_icon_pixmap("bolt", color=THEME.primary, size=18))
+        cpu_icon.setStyleSheet("background: transparent;")
+        hdr.addWidget(cpu_icon)
+        cpu_title = QLabel("CPU POWER & EFFICIENCY")
+        cpu_title.setProperty("class", "SectionLabel")
+        hdr.addWidget(cpu_title)
+        hdr.addStretch()
+        box.addLayout(hdr)
+
+        cpu_sub = QLabel("Per-profile wattage caps and hybrid efficiency-core preference")
+        cpu_sub.setStyleSheet(
+            f"color: {THEME.on_surface_muted}; font-size: {THEME.text_caption}px; background: transparent;"
+        )
+        box.addWidget(cpu_sub)
+        self._cpu_syncing = False
+        self._cpu_power_dirty = False
+        self._cpu_apply_error = False
+        self._cpu_ppt_min_w = 5
+        self._cpu_ppt_max_w = 80
+        self._cpu_profiles_list: list[tuple[int, str]] = [
+            (0, "Quiet"),
+            (1, "Balanced"),
+            (2, "Performance"),
+            (3, "Gaming"),
+        ]
+
+        # ── CPU Power Limits section ──
+        self.cpu_ppt_section = QWidget()
+        ppt_lay = QVBoxLayout(self.cpu_ppt_section)
+        ppt_lay.setContentsMargins(0, 0, 0, 0)
+        ppt_lay.setSpacing(10)
+
+        top_row = QHBoxLayout()
+        top_row.setSpacing(10)
+        prof_lbl = QLabel("Profile")
+        prof_lbl.setStyleSheet(
+            f"color: {THEME.on_surface_muted}; font-size: {THEME.text_body}px; font-weight: 600; background: transparent;"
+        )
+        top_row.addWidget(prof_lbl)
+        self.cpu_profile_combo = QComboBox()
+        for pid, pname in self._cpu_profiles_list:
+            self.cpu_profile_combo.addItem(pname, pid)
+        self.cpu_profile_combo.currentIndexChanged.connect(self._on_cpu_profile_selected)
+        top_row.addWidget(self.cpu_profile_combo)
+        top_row.addStretch()
+
+        enable_lbl = QLabel("Custom Power Cap")
+        enable_lbl.setStyleSheet(
+            f"color: {THEME.on_surface}; font-size: {THEME.text_body}px; font-weight: 600; background: transparent;"
+        )
+        top_row.addWidget(enable_lbl)
+        self.cpu_ppt_enable_switch = M3Switch()
+        self.cpu_ppt_enable_switch.toggled.connect(self._on_cpu_power_edited)
+        top_row.addWidget(self.cpu_ppt_enable_switch)
+        ppt_lay.addLayout(top_row)
+
+        # Unified slider
+        self.cpu_unified_row = QWidget()
+        u_lay = QHBoxLayout(self.cpu_unified_row)
+        u_lay.setContentsMargins(0, 0, 0, 0)
+        u_lay.setSpacing(10)
+        u_lbl = QLabel("CPU Power Cap (W)")
+        u_lbl.setStyleSheet(
+            f"color: {THEME.on_surface_muted}; font-size: {THEME.text_body}px; background: transparent;"
+        )
+        u_lay.addWidget(u_lbl)
+        self.cpu_unified_slider = M3Slider(Qt.Orientation.Horizontal)
+        self.cpu_unified_slider.setRange(5, 80)
+        self.cpu_unified_slider.setValue(35)
+        self.cpu_unified_slider.valueChanged.connect(
+            lambda v: self.cpu_unified_val_lbl.setText(f"{v} W")
+        )
+        self.cpu_unified_slider.valueChanged.connect(self._on_cpu_unified_changed)
+        self.cpu_unified_slider.valueChanged.connect(self._on_cpu_power_edited)
+        u_lay.addWidget(self.cpu_unified_slider, 1)
+        self.cpu_unified_val_lbl = QLabel("35 W")
+        self.cpu_unified_val_lbl.setMinimumWidth(48)
+        self.cpu_unified_val_lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self.cpu_unified_val_lbl.setStyleSheet(
+            f"color: {THEME.on_surface}; font-size: {THEME.text_body}px; font-weight: 700; background: transparent;"
+        )
+        u_lay.addWidget(self.cpu_unified_val_lbl)
+        ppt_lay.addWidget(self.cpu_unified_row)
+
+        # Advanced toggle
+        adv_row = QHBoxLayout()
+        adv_lbl = QLabel("Advanced (STAPM / Slow PPT / Fast PPT)")
+        adv_lbl.setStyleSheet(
+            f"color: {THEME.on_surface_muted}; font-size: {THEME.text_caption}px; font-weight: 600; background: transparent;"
+        )
+        adv_row.addWidget(adv_lbl)
+        adv_row.addStretch()
+        self.cpu_adv_switch = M3Switch()
+        self.cpu_adv_switch.toggled.connect(self._on_cpu_adv_toggled)
+        adv_row.addWidget(self.cpu_adv_switch)
+        ppt_lay.addLayout(adv_row)
+
+        # 3 Advanced sliders
+        self.cpu_adv_container = QWidget()
+        adv_lay = QVBoxLayout(self.cpu_adv_container)
+        adv_lay.setContentsMargins(0, 0, 0, 0)
+        adv_lay.setSpacing(6)
+
+        def _make_ppt_row(label: str, default_w: int):
+            row = QHBoxLayout()
+            row.setSpacing(10)
+            lbl = QLabel(label)
+            lbl.setMinimumWidth(110)
+            lbl.setStyleSheet(
+                f"color: {THEME.on_surface_muted}; font-size: {THEME.text_caption}px; background: transparent;"
+            )
+            row.addWidget(lbl)
+            slider = M3Slider(Qt.Orientation.Horizontal)
+            slider.setRange(5, 80)
+            slider.setValue(default_w)
+            val_lbl = QLabel(f"{default_w} W")
+            val_lbl.setMinimumWidth(48)
+            val_lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            val_lbl.setStyleSheet(
+                f"color: {THEME.on_surface}; font-size: {THEME.text_caption}px; font-weight: 700; background: transparent;"
+            )
+            slider.valueChanged.connect(lambda v, out=val_lbl: out.setText(f"{v} W"))
+            slider.valueChanged.connect(self._on_cpu_power_edited)
+            row.addWidget(slider, 1)
+            row.addWidget(val_lbl)
+            adv_lay.addLayout(row)
+            return slider, val_lbl
+
+        self.cpu_stapm_slider, self.cpu_stapm_val_lbl = _make_ppt_row("STAPM (Sustained)", 35)
+        self.cpu_slow_slider, self.cpu_slow_val_lbl = _make_ppt_row("Slow PPT", 45)
+        self.cpu_fast_slider, self.cpu_fast_val_lbl = _make_ppt_row("Fast PPT (Boost)", 55)
+        self.cpu_adv_container.setVisible(False)
+        ppt_lay.addWidget(self.cpu_adv_container)
+
+        self.cpu_usbc_clamp_lbl = QLabel("")
+        self.cpu_usbc_clamp_lbl.setStyleSheet(
+            f"color: {THEME.warning}; font-size: {THEME.text_caption}px; background: transparent;"
+        )
+        self.cpu_usbc_clamp_lbl.setVisible(False)
+        ppt_lay.addWidget(self.cpu_usbc_clamp_lbl)
+
+        # Staged edits: moving a slider only stages a value. Apply commits the
+        # whole CPU power form, Discard reloads the saved profile. This also
+        # keeps the periodic refresh from overwriting a slider mid-drag.
+        cpu_apply_row = QHBoxLayout()
+        cpu_apply_row.setSpacing(10)
+        self.cpu_apply_btn = QPushButton("Apply")
+        self.cpu_apply_btn.setProperty("class", "PrimaryButton")
+        self.cpu_apply_btn.setMinimumHeight(36)
+        self.cpu_apply_btn.setIcon(icons.make_icon("check", color=THEME.on_accent_cta, size=16))
+        self.cpu_apply_btn.setIconSize(QSize(16, 16))
+        self.cpu_apply_btn.setToolTip("Apply these CPU power limits to the selected profile")
+        self.cpu_apply_btn.setEnabled(False)
+        self.cpu_apply_btn.clicked.connect(self._apply_cpu_power)
+        cpu_apply_row.addWidget(self.cpu_apply_btn)
+
+        self.cpu_discard_btn = QPushButton("Discard")
+        self.cpu_discard_btn.setProperty("class", "OutlinedButton")
+        self.cpu_discard_btn.setMinimumHeight(36)
+        self.cpu_discard_btn.setToolTip("Reload the saved CPU power limits for this profile")
+        self.cpu_discard_btn.setVisible(False)
+        self.cpu_discard_btn.clicked.connect(self._discard_cpu_power)
+        cpu_apply_row.addWidget(self.cpu_discard_btn)
+
+        self.cpu_apply_hint_lbl = QLabel("Changes apply only when you press Apply.")
+        self.cpu_apply_hint_lbl.setStyleSheet(
+            f"color: {THEME.on_surface_variant}; font-size: {THEME.text_overline}px; "
+            f"font-weight: 500; background: transparent;"
+        )
+        self.cpu_apply_hint_lbl.setWordWrap(True)
+        cpu_apply_row.addWidget(self.cpu_apply_hint_lbl, 1)
+        ppt_lay.addLayout(cpu_apply_row)
+
+        box.addWidget(self.cpu_ppt_section)
+
+        # ── Efficiency Cores section ──
+        self.cpu_ecores_section = QWidget()
+        ec_lay = QHBoxLayout(self.cpu_ecores_section)
+        ec_lay.setContentsMargins(0, 6, 0, 0)
+        ec_lay.setSpacing(10)
+        ec_lbl = QLabel("Prefer Efficiency Cores")
+        ec_lbl.setStyleSheet(
+            f"color: {THEME.on_surface}; font-size: {THEME.text_body}px; font-weight: 600; background: transparent;"
+        )
+        ec_lay.addWidget(ec_lbl)
+        self.cpu_ecores_badge = M3StatusPill("", tone="neutral")
+        ec_lay.addWidget(self.cpu_ecores_badge)
+        ec_lay.addStretch()
+        self.cpu_ecores_switch = M3Switch()
+        self.cpu_ecores_switch.toggled.connect(self._on_cpu_ecores_toggled)
+        ec_lay.addWidget(self.cpu_ecores_switch)
+        box.addWidget(self.cpu_ecores_section)
+
+        card.setVisible(False)
+        return card
+
+    def _selected_cpu_profile_id(self) -> int:
+        data = self.cpu_profile_combo.currentData()
+        return int(data) if data is not None else 0
+
+    def _on_cpu_profile_selected(self, _idx: int) -> None:
+        if not self._cpu_syncing:
+            self._sync_cpu_power_card()
+
+    def _on_cpu_adv_toggled(self, checked: bool) -> None:
+        self.cpu_adv_container.setVisible(bool(checked))
+        self.cpu_unified_row.setVisible(not bool(checked))
+        if not self._cpu_syncing:
+            if not checked:
+                # Switching to unified mode starts from the sustained limit,
+                # preserving the hidden advanced ladder for a toggle back.
+                stapm_w = int(self.cpu_stapm_slider.value())
+                if self.cpu_unified_slider.value() != stapm_w:
+                    self.cpu_unified_slider.blockSignals(True)
+                    self.cpu_unified_slider.setValue(stapm_w)
+                    self.cpu_unified_slider.blockSignals(False)
+                self.cpu_unified_val_lbl.setText(f"{stapm_w} W")
+            self._on_cpu_power_edited()
+
+    def _cpu_power_settings(self) -> Dict[str, Any]:
+        enabled = bool(self.cpu_ppt_enable_switch.isChecked())
+        advanced = bool(self.cpu_adv_switch.isChecked())
+        unified_w = int(self.cpu_unified_slider.value())
+        stapm_w = int(self.cpu_stapm_slider.value())
+        slow_w = int(self.cpu_slow_slider.value())
+        fast_w = int(self.cpu_fast_slider.value())
+        if advanced:
+            # The SMU expects Fast >= Slow >= STAPM. Clamp the ladder before
+            # saving so every intermediate write is valid.
+            slow_w = max(slow_w, stapm_w)
+            fast_w = max(fast_w, slow_w)
+        else:
+            stapm_w = slow_w = fast_w = unified_w
+        return {
+            "enabled": enabled,
+            "unified_w": unified_w,
+            "advanced": advanced,
+            "stapm_w": stapm_w,
+            "slow_ppt_w": slow_w,
+            "fast_ppt_w": fast_w,
+        }
+
+    def _on_cpu_unified_changed(self, value: int) -> None:
+        if self._cpu_syncing or self.cpu_adv_switch.isChecked():
+            return
+        # The advanced sliders are hidden in unified mode; keep them primed
+        # from the current cap so toggling Advanced starts from this value.
+        self.cpu_stapm_val_lbl.setText(f"{value} W")
+        self.cpu_slow_val_lbl.setText(f"{value} W")
+        self.cpu_fast_val_lbl.setText(f"{value} W")
+        for slider in (
+            self.cpu_stapm_slider,
+            self.cpu_slow_slider,
+            self.cpu_fast_slider,
+        ):
+            if slider.value() != value:
+                slider.blockSignals(True)
+                slider.setValue(value)
+                slider.blockSignals(False)
+
+    def _on_cpu_power_edited(self, *_args: Any) -> None:
+        if self._cpu_syncing:
+            return
+        enabled = bool(self.cpu_ppt_enable_switch.isChecked())
+        advanced = bool(self.cpu_adv_switch.isChecked())
+        self.cpu_unified_slider.setEnabled(enabled)
+        self.cpu_adv_switch.setEnabled(enabled)
+        self.cpu_stapm_slider.setEnabled(enabled)
+        self.cpu_slow_slider.setEnabled(enabled)
+        self.cpu_fast_slider.setEnabled(enabled)
+
+        if advanced:
+            # Write corrected ladder values back so the form never shows an
+            # invalid order, even before Apply is pressed.
+            settings = self._cpu_power_settings()
+            slow_w = int(settings["slow_ppt_w"])
+            fast_w = int(settings["fast_ppt_w"])
+            if slow_w != self.cpu_slow_slider.value():
+                self.cpu_slow_slider.setValue(slow_w)
+            if fast_w != self.cpu_fast_slider.value():
+                self.cpu_fast_slider.setValue(fast_w)
+
+        self._set_cpu_power_dirty(True)
+
+    def _set_cpu_power_dirty(
+        self,
+        dirty: bool,
+        message: str | None = None,
+        error: bool = False,
+    ) -> None:
+        if (
+            self._cpu_power_dirty == bool(dirty)
+            and message is None
+            and not error
+            and not self._cpu_apply_error
+        ):
+            return
+        self._cpu_power_dirty = bool(dirty)
+        self._cpu_apply_error = bool(error)
+        self.cpu_profile_combo.setEnabled(not dirty)
+        self.cpu_profile_combo.setToolTip(
+            "Apply or Discard changes before switching profiles." if dirty else ""
+        )
+        self._update_cpu_apply_bar(bool(dirty), message=message, error=error)
+
+    def _update_cpu_apply_bar(
+        self,
+        dirty: bool,
+        message: str | None = None,
+        error: bool = False,
+    ) -> None:
+        if not hasattr(self, "cpu_apply_btn"):
+            return
+        self.cpu_apply_btn.setEnabled(dirty)
+        self.cpu_discard_btn.setVisible(dirty)
+        if error:
+            color = THEME.error
+        elif dirty:
+            color = THEME.warning
+        else:
+            color = THEME.on_surface_variant
+        weight = 600 if (dirty or error) else 500
+        self.cpu_apply_hint_lbl.setStyleSheet(
+            f"color: {color}; font-size: {THEME.text_overline}px; "
+            f"font-weight: {weight}; background: transparent;"
+        )
+        if message is None:
+            if dirty:
+                name = self.cpu_profile_combo.currentText() or "this profile"
+                message = (
+                    f"Unapplied CPU power changes for {name}. "
+                    "Apply or Discard to switch profiles."
+                )
+            else:
+                message = "Changes apply only when you press Apply."
+        self.cpu_apply_hint_lbl.setText(message)
+
+    def _apply_cpu_power(self) -> None:
+        if self._cpu_syncing or not self._cpu_power_dirty:
+            return
+        pid = self._selected_cpu_profile_id()
+        settings = self._cpu_power_settings()
+        try:
+            res = ipc_client.set_cpu_power_profile(pid, settings)
+        except Exception as exc:  # noqa: BLE001
+            self._set_cpu_power_dirty(
+                True,
+                f"Could not save CPU power settings: {exc}",
+                error=True,
+            )
+            return
+        if not isinstance(res, dict) or not res.get("ok"):
+            err = res.get("error") if isinstance(res, dict) else "no response"
+            self._set_cpu_power_dirty(
+                True,
+                f"Could not save CPU power settings: {err}",
+                error=True,
+            )
+            return
+
+        profiles = dict(self._cfg.get("cpu_power_profiles") or {})
+        profiles[str(pid)] = settings
+        self._cfg = {**self._cfg, "cpu_power_profiles": profiles}
+        self._set_cpu_power_dirty(False)
+        self._sync_cpu_power_card()
+
+    def _discard_cpu_power(self) -> None:
+        if self._cpu_syncing:
+            return
+        self._set_cpu_power_dirty(False)
+        self._sync_cpu_power_card()
+
+    def _on_cpu_ecores_toggled(self, checked: bool) -> None:
+        if self._cpu_syncing:
+            return
+        try:
+            ipc_client.set_cpu_ecores(manual=bool(checked))
+        except Exception:  # noqa: BLE001
+            pass
+        self._cfg = {**self._cfg, "prefer_ecores_manual": bool(checked)}
+
+    def _sync_cpu_power_card(self) -> None:
+        if not hasattr(self, "cpu_power_card"):
+            return
+        caps = self._last_caps if isinstance(self._last_caps, dict) else {}
+        snap = self._last_snapshot if isinstance(self._last_snapshot, dict) else {}
+        cpu_snap = snap.get("cpu_power") if isinstance(snap.get("cpu_power"), dict) else {}
+        cfg = self._get_config()
+
+        ppt_ok = bool(caps.get("cpu_ppt_supported", False))
+        hybrid_ok = bool(caps.get("hybrid_cpu_supported", False) or cpu_snap.get("hybrid_supported", False))
+        self.cpu_power_card.setVisible(ppt_ok or hybrid_ok)
+        self.cpu_ppt_section.setVisible(ppt_ok)
+        self.cpu_ecores_section.setVisible(hybrid_ok)
+
+        self._cpu_syncing = True
+        try:
+            if ppt_ok:
+                min_w = int(caps.get("cpu_ppt_min_w") or 5)
+                max_w = int(caps.get("cpu_ppt_max_w") or 80)
+                if (min_w, max_w) != (self._cpu_ppt_min_w, self._cpu_ppt_max_w):
+                    self._cpu_ppt_min_w, self._cpu_ppt_max_w = min_w, max_w
+                    for sl in (
+                        self.cpu_unified_slider,
+                        self.cpu_stapm_slider,
+                        self.cpu_slow_slider,
+                        self.cpu_fast_slider,
+                    ):
+                        sl.setRange(min_w, max_w)
+
+                # Sync profile combo items from discovered profiles (excluding deactivated ones)
+                disabled_ids = {
+                    int(x)
+                    for x in (cfg.get("disabled_profiles") or [])
+                    if not isinstance(x, bool)
+                }
+                acpi_profs = caps.get("acpi_profiles")
+                if isinstance(acpi_profs, list) and acpi_profs:
+                    all_list = [
+                        (int(p.get("id", i)), str(p.get("name") or p.get("label") or f"Profile {i}"))
+                        for i, p in enumerate(acpi_profs)
+                        if isinstance(p, dict)
+                    ]
+                else:
+                    all_list = [
+                        (0, "Quiet"),
+                        (1, "Balanced"),
+                        (2, "Performance"),
+                        (3, "Gaming"),
+                    ]
+                new_list = [(pid, pname) for pid, pname in all_list if pid not in disabled_ids] or all_list
+                if not self._cpu_power_dirty and new_list != self._cpu_profiles_list:
+                    cur_pid = self._selected_cpu_profile_id()
+                    self._cpu_profiles_list = new_list
+                    self.cpu_profile_combo.clear()
+                    for pid, pname in new_list:
+                        self.cpu_profile_combo.addItem(pname, pid)
+                    idx = self.cpu_profile_combo.findData(cur_pid)
+                    if idx >= 0:
+                        self.cpu_profile_combo.setCurrentIndex(idx)
+
+                # Never overwrite controls while the user has unapplied edits;
+                # the periodic refresh would make sliders jump mid-drag.
+                if not self._cpu_power_dirty:
+                    pid = self._selected_cpu_profile_id()
+                    profiles_cfg = cfg.get("cpu_power_profiles")
+                    entry = profiles_cfg.get(str(pid), {}) if isinstance(profiles_cfg, dict) else {}
+                    if not isinstance(entry, dict):
+                        entry = {}
+
+                    enabled = bool(entry.get("enabled", False))
+                    advanced = bool(entry.get("advanced", False))
+                    unified_w = max(min_w, min(max_w, int(entry.get("unified_w", 35))))
+                    if advanced:
+                        stapm_w = max(min_w, min(max_w, int(entry.get("stapm_w", 35))))
+                        slow_w = max(min_w, min(max_w, int(entry.get("slow_ppt_w", 45))))
+                        fast_w = max(min_w, min(max_w, int(entry.get("fast_ppt_w", 55))))
+                    else:
+                        # Hidden while unified mode is active; prime for a safe Advanced toggle.
+                        stapm_w = slow_w = fast_w = unified_w
+
+                    self.cpu_ppt_enable_switch.setChecked(enabled)
+                    self.cpu_adv_switch.setChecked(advanced)
+                    self.cpu_adv_container.setVisible(advanced)
+                    self.cpu_unified_row.setVisible(not advanced)
+                    self.cpu_unified_slider.setValue(unified_w)
+                    self.cpu_unified_val_lbl.setText(f"{unified_w} W")
+                    self.cpu_stapm_slider.setValue(stapm_w)
+                    self.cpu_stapm_val_lbl.setText(f"{stapm_w} W")
+                    self.cpu_slow_slider.setValue(slow_w)
+                    self.cpu_slow_val_lbl.setText(f"{slow_w} W")
+                    self.cpu_fast_slider.setValue(fast_w)
+                    self.cpu_fast_val_lbl.setText(f"{fast_w} W")
+
+                    for w in (
+                        self.cpu_unified_slider,
+                        self.cpu_adv_switch,
+                        self.cpu_stapm_slider,
+                        self.cpu_slow_slider,
+                        self.cpu_fast_slider,
+                    ):
+                        w.setEnabled(enabled)
+
+                clamped_w = cpu_snap.get("usbc_clamped_w")
+                if clamped_w is not None:
+                    self.cpu_usbc_clamp_lbl.setText(
+                        f"USB-C PD budget active: CPU power clamped to ≤ {clamped_w} W"
+                    )
+                    self.cpu_usbc_clamp_lbl.setVisible(True)
+                else:
+                    self.cpu_usbc_clamp_lbl.setVisible(False)
+
+            if hybrid_ok:
+                label = str(
+                    caps.get("hybrid_cpu_label")
+                    or cpu_snap.get("hybrid_label")
+                    or "Hybrid Efficiency Cores"
+                )
+                self.cpu_ecores_badge.setText(label)
+                manual = bool(cfg.get("prefer_ecores_manual", cpu_snap.get("prefer_ecores_manual", False)))
+                self.cpu_ecores_switch.setChecked(manual)
+        finally:
+            self._cpu_syncing = False
 
     def _build_power_gate_card(self) -> M3Card:
         self.power_gate_card = M3Card()
@@ -1842,6 +2362,7 @@ class GpuPage(QWidget):
             boot_on = bool(cfg.get("dgpu_undervolt_auto", True))
             self.boot_apply_link_pill.setText(f"Boot Apply: {'ON' if boot_on else 'OFF'} ↗")
         self._update_vf_curve()
+        self._sync_cpu_power_card()
         gpu = self._gpu_info()
         self._sync_power_gate_card(recheck_supported=recheck_gate)
         gated = bool(gpu.get("gated") or gpu.get("status") == "gated_off")

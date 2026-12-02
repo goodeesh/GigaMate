@@ -410,6 +410,11 @@ pub fn capabilities(acpi: &AcpiController) -> JsonValue {
         has_dgpu && (Path::new(GATE_HELPER).exists() || world::gate_state_path().exists());
     let has_usbc_pd = has_usbc_pd_hardware(acpi.base_path());
     let has_ctgp_ctrl = acpi.base_path().join("gpu_ctgp_offset_w").exists();
+    let cpu_ppt_supported = ["cpu_stapm_w", "cpu_slow_ppt_w", "cpu_fast_ppt_w"]
+        .iter()
+        .all(|name| acpi.base_path().join(name).exists());
+    let cpu_ppt_max_w = discovered_cpu_ppt_max_w(acpi.base_path()).unwrap_or(80);
+    let cpu_topo = crate::cpu_topology::discover();
     let has_nvml = has_dgpu
         && gpu.vendor == "nvidia"
         && (Path::new(NVML_HELPER).exists() || nvml_library_present());
@@ -452,7 +457,35 @@ pub fn capabilities(acpi: &AcpiController) -> JsonValue {
         ("has_usbc_pd", JsonValue::Bool(has_usbc_pd)),
         ("has_ctgp_ctrl", JsonValue::Bool(has_ctgp_ctrl)),
         ("has_nvml", JsonValue::Bool(has_nvml)),
+        ("cpu_ppt_supported", JsonValue::Bool(cpu_ppt_supported)),
+        ("cpu_ppt_min_w", JsonValue::Int(5)),
+        ("cpu_ppt_max_w", JsonValue::Int(cpu_ppt_max_w)),
+        (
+            "hybrid_cpu_supported",
+            JsonValue::Bool(cpu_topo.hybrid_supported),
+        ),
+        ("hybrid_cpu_label", JsonValue::Str(cpu_topo.label)),
+        ("efficiency_cpus", JsonValue::Str(cpu_topo.efficiency_cpus)),
     ])
+}
+
+/// Discover the maximum CPU PPT wattage across firmware profiles in `wmbd_aml`,
+/// clamped to `[15, 120]`. Returns `None` if no AML limits are found.
+fn discovered_cpu_ppt_max_w(acpi_base: &Path) -> Option<i64> {
+    let raw = fs::read(acpi_base.join("wmbd_aml")).ok()?;
+    let parsed = parse_wmbd_aml(&raw);
+    let mut max_w: Option<i64> = None;
+    for (_, prof) in parsed {
+        for cand in [prof.ecpt_30_w, prof.ecpt_32_w, prof.ecpt_34_w]
+            .into_iter()
+            .flatten()
+        {
+            if (5..=120).contains(&cand) {
+                max_w = Some(max_w.map_or(cand, |m| m.max(cand)));
+            }
+        }
+    }
+    max_w.map(|w| w.clamp(15, 120))
 }
 
 // ────────────────────────────────────────────── 2. power_limits ──

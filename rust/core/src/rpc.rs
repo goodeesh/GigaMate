@@ -19,6 +19,8 @@ use crate::{cfg_bool, cfg_i64, cfg_str, Runtime, VERSION};
 
 const REPAIR_HELPER: &str = "/usr/lib/gigamate/gigamate-repair";
 const TLP_HANDOFF_PATH: &str = "/etc/tlp.d/99-gigamate.conf";
+const TLP_CONF_PATH: &str = "/etc/tlp.conf";
+const TLP_AUTO_SWITCH_MARKER: &str = "# GigaMate handoff: disable TLP auto-switch";
 const POWERDEVIL_AC_SECTIONS: [&str; 5] = [
     "[AC][Performance]",
     "[Battery][Performance]",
@@ -293,6 +295,9 @@ fn deactivate_ac_conflicts() -> Result<String, String> {
         sys_cmds.push(format!(
             "mkdir -p /etc/tlp.d && \
              printf '# Managed by GigaMate — GigaMate drives AC/Battery switching via tlp-pd\\nTLP_AUTO_SWITCH=0\\n' > {TLP_HANDOFF_PATH} && \
+             test -f {TLP_CONF_PATH} && \
+             sed -i '/^{TLP_AUTO_SWITCH_MARKER}$/,+1d' {TLP_CONF_PATH} && \
+             printf '\\n{TLP_AUTO_SWITCH_MARKER}\\nTLP_AUTO_SWITCH=0\\n' >> {TLP_CONF_PATH} && \
              (systemctl is-active --quiet tlp-pd.service && systemctl restart tlp-pd.service || systemctl reload tlp.service || true)"
         ));
         actions_done.push("TLP".to_string());
@@ -375,9 +380,13 @@ fn restore_ac_conflicts() -> Result<String, String> {
     }
 
     let mut sys_cmds: Vec<String> = Vec::new();
-    if Path::new(TLP_HANDOFF_PATH).exists() {
+    let tlp_conf_has_override = std::fs::read_to_string(TLP_CONF_PATH)
+        .map(|s| s.contains(TLP_AUTO_SWITCH_MARKER))
+        .unwrap_or(false);
+    if Path::new(TLP_HANDOFF_PATH).exists() || tlp_conf_has_override {
         sys_cmds.push(format!(
             "rm -f {TLP_HANDOFF_PATH} && \
+             sed -i '/^{TLP_AUTO_SWITCH_MARKER}$/,+1d' {TLP_CONF_PATH} && \
              (systemctl is-active --quiet tlp-pd.service && systemctl restart tlp-pd.service || systemctl reload tlp.service || true)"
         ));
         restored.push("TLP".to_string());
@@ -612,6 +621,36 @@ fn build_snapshot(rt: &Runtime) -> String {
         ),
         ("power_source", power_source),
         ("usbc", rt.usbc.state()),
+        (
+            "cpu_power",
+            JsonValue::obj(vec![
+                ("ecores_active", JsonValue::Bool(rt.ecores.is_active())),
+                (
+                    "hybrid_supported",
+                    JsonValue::Bool(rt.ecores.topology().hybrid_supported),
+                ),
+                (
+                    "hybrid_label",
+                    JsonValue::Str(rt.ecores.topology().label.clone()),
+                ),
+                (
+                    "efficiency_cpus",
+                    JsonValue::Str(rt.ecores.topology().efficiency_cpus.clone()),
+                ),
+                (
+                    "prefer_ecores_manual",
+                    JsonValue::Bool(cfg_bool(&rt.cfg, "prefer_ecores_manual", false)),
+                ),
+                (
+                    "prefer_ecores_on_battery",
+                    JsonValue::Bool(cfg_bool(&rt.cfg, "prefer_ecores_on_battery", false)),
+                ),
+                (
+                    "usbc_clamped_w",
+                    opt_i64(rt.usbc.active_cpu_budget_w().map(i64::from)),
+                ),
+            ]),
+        ),
         ("battery", battery_obj),
         ("rgb", rgb),
         ("dgpu", rt.dgpu.status_json()),
@@ -940,10 +979,60 @@ pub(crate) fn handle_rpc(rt: &mut Runtime, cmd: &str, payload: &JsonValue) -> St
                 let _ = config_store::patch_config(patch);
                 rt.reload_config();
                 rt.reconcile_charge_limit(false);
+                rt.sync_ecores();
                 ok_response(vec![])
             } else {
                 err_response("missing patch object")
             }
+        }
+        "cpu_power.set_profile" => {
+            let Some(profile_id) = payload.get_i64("profile_id") else {
+                return err_response("missing profile_id");
+            };
+            if !(0..=3).contains(&profile_id) {
+                return err_response("invalid profile_id");
+            }
+            let Some(settings @ JsonValue::Object(_)) = payload.get("settings") else {
+                return err_response("missing settings object");
+            };
+            let mut profiles_map = match rt.cfg.get("cpu_power_profiles") {
+                Some(JsonValue::Object(pairs)) => pairs.clone(),
+                _ => Vec::new(),
+            };
+            let key = profile_id.to_string();
+            profiles_map.retain(|(k, _)| k != &key);
+            profiles_map.push((key, settings.clone()));
+            let patch = JsonValue::obj(vec![(
+                "cpu_power_profiles",
+                JsonValue::Object(profiles_map),
+            )]);
+            let _ = config_store::patch_config(&patch);
+            rt.reload_config();
+            let active = rt.acpi.get_profile().or(rt.automation.applied());
+            let mut applied = false;
+            if active == Some(profile_id) {
+                rt.apply_cpu_power_for_profile(profile_id);
+                applied = true;
+            }
+            ok_response(vec![("applied", JsonValue::Bool(applied))])
+        }
+        "cpu_power.set_ecores" => {
+            let mut pairs = Vec::new();
+            if let Some(m) = payload.get_bool("manual") {
+                pairs.push(("prefer_ecores_manual", JsonValue::Bool(m)));
+            }
+            if let Some(b) = payload.get_bool("on_battery") {
+                pairs.push(("prefer_ecores_on_battery", JsonValue::Bool(b)));
+            }
+            if !pairs.is_empty() {
+                let _ = config_store::patch_config(&JsonValue::obj(pairs));
+                rt.reload_config();
+            }
+            rt.sync_ecores();
+            ok_response(vec![(
+                "ecores_active",
+                JsonValue::Bool(rt.ecores.is_active()),
+            )])
         }
         _ => err_response(format!("unknown cmd: {cmd}")),
     }

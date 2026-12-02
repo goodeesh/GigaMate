@@ -4,6 +4,8 @@ mod acpi;
 mod automation;
 mod backlight;
 mod battery;
+mod cpu_power;
+mod cpu_topology;
 mod dgpu;
 mod discovery;
 mod hid;
@@ -134,6 +136,7 @@ pub(crate) struct Runtime {
     pub(crate) acpi: acpi::Acpi,
     pub(crate) usbc: usbc::Usbc,
     pub(crate) dgpu: dgpu::DgpuCoordinator,
+    pub(crate) ecores: cpu_power::EfficiencyCoreController,
     pub(crate) profiles: Vec<profiles::ProfileInfo>,
     pub(crate) latest_version: Option<String>,
     update_checked_at: f64,
@@ -178,6 +181,7 @@ impl Runtime {
             acpi,
             usbc: usbc::Usbc::new(),
             dgpu: dgpu::DgpuCoordinator::new(),
+            ecores: cpu_power::EfficiencyCoreController::new(cpu_topology::discover()),
             profiles: profiles::discover(),
             latest_version: None,
             update_checked_at: -UPDATE_INTERVAL_SEC,
@@ -223,6 +227,7 @@ impl Runtime {
             acpi,
             usbc: usbc::Usbc::new(),
             dgpu: dgpu::DgpuCoordinator::new_for_test(),
+            ecores: cpu_power::EfficiencyCoreController::new(cpu_topology::CpuTopology::default()),
             profiles: vec![
                 profiles::ProfileInfo {
                     id: 0,
@@ -271,6 +276,23 @@ impl Runtime {
         // `_apply_on_startup` passes it to `apply_hardware_settings`: the
         // persisted profile is re-applied even if the EC came up elsewhere.
         self.apply_profile_if_needed(sync);
+        self.sync_ecores();
+    }
+
+    pub(crate) fn apply_cpu_power_for_profile(&self, profile_id: i64) {
+        let _ = cpu_power::apply_for_profile(
+            self.acpi.base_path(),
+            &self.cfg,
+            profile_id,
+            self.usbc.active_cpu_budget_w(),
+        );
+    }
+
+    pub(crate) fn sync_ecores(&mut self) {
+        let on_battery = !self
+            .last_ac_online
+            .unwrap_or_else(gigamate_common::world::ac_online);
+        self.ecores.sync(&self.cfg, on_battery);
     }
 
     pub(crate) fn request_quit(&self) {
@@ -508,6 +530,7 @@ impl Runtime {
         if wrote && sync_system {
             self.automation.mark_synced(target, monotonic());
         }
+        self.apply_cpu_power_for_profile(target);
     }
 
     /// Keep the EC's charge ceiling aligned with config (`hardware.py` §2).
@@ -543,6 +566,7 @@ impl Runtime {
         if !self.acpi.set_profile(profile_id) {
             return;
         }
+        self.apply_cpu_power_for_profile(profile_id);
         let _ = config_store::patch_config(&JsonValue::obj(vec![(
             "acpi_profile",
             JsonValue::Int(profile_id),
@@ -728,6 +752,7 @@ impl Runtime {
         if ac_online.is_some() {
             self.last_ac_online = ac_online;
         }
+        self.sync_ecores();
 
         // Charge ceiling follows config even when Center/CLI wrote it.
         if !transitioning {
@@ -1104,6 +1129,7 @@ fn main() {
         acpi: &rt.acpi,
     };
     rt.usbc.shutdown(&mut io, &rt.cfg);
+    rt.ecores.cleanup();
 
     if let Some(mut server) = ipc_server.take() {
         server.stop();
@@ -1184,6 +1210,7 @@ fn drain_events(
                         acpi: &rt.acpi,
                     };
                     rt.usbc.shutdown(&mut io, &rt.cfg);
+    rt.ecores.cleanup();
                 }
                 sleep::SleepEvent::Resume => {
                     rt.suspended = false;

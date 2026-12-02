@@ -359,7 +359,7 @@ class MainWindow(QMainWindow):
         self._current_accent = THEME.primary
 
         self.btn_dashboard = self._add_nav_btn("Overview", "dashboard", 0, sb_layout)
-        self.btn_gpu = self._add_nav_btn("GPU", "tune", 3, sb_layout)
+        self.btn_gpu = self._add_nav_btn("CPU & GPU", "tune", 3, sb_layout)
         self.btn_battery = self._add_nav_btn("Battery", "battery", 1, sb_layout)
         self.btn_rgb = self._add_nav_btn("Keyboard", "keyboard", 2, sb_layout)
         self.btn_automation = self._add_nav_btn("Automation", "bolt", 4, sb_layout)

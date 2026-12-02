@@ -265,7 +265,7 @@ impl<'a> usbc::UsbcIo for CoreUsbcIo<'a> {
     }
     fn set_cpu_ppt(&mut self, watts: i64) -> bool {
         let base = Path::new(acpi::GIGAMATE_ACPI_SYSFS);
-        let watts = watts.clamp(10, 120).to_string();
+        let watts = watts.clamp(5, 120).to_string();
         ["cpu_stapm_w", "cpu_slow_ppt_w", "cpu_fast_ppt_w"]
             .iter()
             .all(|name| world::write_value(&base.join(name), &watts).is_ok())

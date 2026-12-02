@@ -258,10 +258,10 @@ pub(crate) fn systemd_units_active(units: &[&str]) -> Vec<String> {
 pub(crate) fn read_tlp_effective_config() -> Vec<(String, String)> {
     let mut cfg: Vec<(String, String)> = Vec::new();
     let mut files = Vec::new();
-    let conf = std::path::Path::new("/etc/tlp.conf");
-    if conf.is_file() {
-        files.push(conf.to_path_buf());
-    }
+    // TLP 1.11 reads defaults.conf, then /etc/tlp.d/*.conf, then
+    // /etc/tlp.conf last. Later assignments win, so /etc/tlp.conf can
+    // override a drop-in. Mirror that order here or GigaMate will report
+    // the opposite effective value.
     if let Ok(entries) = std::fs::read_dir("/etc/tlp.d") {
         let mut dropins: Vec<_> = entries
             .flatten()
@@ -270,6 +270,10 @@ pub(crate) fn read_tlp_effective_config() -> Vec<(String, String)> {
             .collect();
         dropins.sort();
         files.extend(dropins);
+    }
+    let conf = std::path::Path::new("/etc/tlp.conf");
+    if conf.is_file() {
+        files.push(conf.to_path_buf());
     }
     for path in files {
         let Ok(text) = std::fs::read_to_string(&path) else { continue };

@@ -434,6 +434,17 @@ class AutomationPage(QWidget):
         )
         self.chk_sync_power.switch.toggled.connect(self._on_sync_power_toggled)
         ac_layout.addWidget(self.chk_sync_power)
+
+        self.prefer_ecores_battery_switch = M3SwitchRow(
+            "Prefer Efficiency Cores on Battery",
+            "Restricts background and user apps to efficiency cores while running on battery power.",
+            checked=bool(self.cfg.get("prefer_ecores_on_battery", False)),
+        )
+        self.prefer_ecores_battery_switch.switch.toggled.connect(
+            self._on_prefer_ecores_battery_toggled
+        )
+        self.prefer_ecores_battery_switch.setVisible(False)
+        ac_layout.addWidget(self.prefer_ecores_battery_switch)
         layout.addWidget(ac_card)
 
         # ── Card 2: ON PROFILE SWITCH — Keyboard Lighting ──
@@ -695,6 +706,15 @@ class AutomationPage(QWidget):
             self._update_swatch_style(pid, profile_rgb_for(self.cfg, pid))
         if self._load_config().get("profile_rgb_enabled"):
             self._apply_active_profile_rgb()
+
+    def _on_prefer_ecores_battery_toggled(self, checked: bool) -> None:
+        val = bool(checked)
+        try:
+            ipc_client.set_cpu_ecores(on_battery=val)
+        except Exception:  # noqa: BLE001
+            self._patch_config({"prefer_ecores_on_battery": val})
+        else:
+            self.cfg = {**self.cfg, "prefer_ecores_on_battery": val}
 
     def _on_sync_power_toggled(self, checked: bool) -> None:
         val = bool(checked)
@@ -1046,6 +1066,14 @@ class AutomationPage(QWidget):
             str(self.cfg.get("dgpu_power_mode", DGPU_MODE_OPTIMUS)) == DGPU_MODE_AUTO
         )
         self.auto_gate_switch.switch.blockSignals(False)
+
+        hybrid_cpu_supported = bool(caps.get("hybrid_cpu_supported", False)) if caps_ok else False
+        self.prefer_ecores_battery_switch.setVisible(hybrid_cpu_supported)
+        self.prefer_ecores_battery_switch.switch.blockSignals(True)
+        self.prefer_ecores_battery_switch.switch.setChecked(
+            bool(self.cfg.get("prefer_ecores_on_battery", False))
+        )
+        self.prefer_ecores_battery_switch.switch.blockSignals(False)
 
         mode = str(self.cfg.get("ac_profile_mode", "off"))
         self._ac_profile_mode = mode if mode in self._ac_mode_cards else "off"

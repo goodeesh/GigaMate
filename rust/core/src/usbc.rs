@@ -531,6 +531,16 @@ impl Usbc {
         Self::default()
     }
 
+    /// Active CPU power budget (W) when USB-C PD budgeting is currently
+    /// enforced, or `None` when not enforcing.
+    pub fn active_cpu_budget_w(&self) -> Option<u32> {
+        if self.applied {
+            self.applied_cpu_w.and_then(|w| u32::try_from(w).ok())
+        } else {
+            None
+        }
+    }
+
     pub fn fast_poll_needed(&self) -> bool {
         fast_poll_for(&self.last)
     }
