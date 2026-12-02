@@ -1,6 +1,6 @@
-# GigaMate 5.1.1 — User Guide
+# GigaMate 6.0.0 — User Guide
 
-This guide walks through every page and capability of **GigaMate Center**, the **System Tray**, and key **CLI** workflows in GigaMate 5.1.1.
+This guide walks through every page and capability of **GigaMate Center**, the **System Tray**, and key **CLI** workflows in GigaMate 6.0.0. GigaMate Center is a thin PyQt6 client; `gigamate-core` owns the hardware and serves it over JSON-RPC.
 
 ---
 
@@ -31,11 +31,12 @@ This guide walks through every page and capability of **GigaMate Center**, the *
   - Switching back to **Optimus** (or plugging in AC in **Auto** mode) restores ACPI power, verifies full PCIe link width (e.g. `PCIe 4.0 x8`), re-probes drivers, and restarts `nvidia-powerd` for full Dynamic Boost.
 
 > [!NOTE]
-> The **Auto-discovered ACPI** pill shows which firmware resource GigaMate found (`\_SB.PCI0.GPP9.PG00._OFF` etc.) along with a safety tooltip reminding that rail gating is firmware-dependent (verified on AERO X16 1VH). You can test discovery safely on your model via:
+> The **Auto-discovered ACPI** pill shows which firmware resource GigaMate found (`\_SB.PCI0.GPP9.PG00._OFF` etc.) along with a safety tooltip reminding that rail gating is firmware-dependent (verified on AERO X16 1VH). You can inspect discovery safely on your model via:
 > ```sh
-> gigamate gpu power probe
-> gigamate gpu power probe --live-test   # idle AC, no external displays attached
+> gigamate gpu status
+> gigamate doctor
 > ```
+> For a manual gate test, use battery power with no external displays attached: `gigamate gpu gate off`, then `gigamate gpu gate on` to confirm recovery.
 
 ### Sleep-Aware NVIDIA V/F Tuning
 
@@ -54,7 +55,7 @@ When plugged into a `>= 90 W` USB-C Power Delivery charger, NVIDIA drivers norma
 - **Configurable Safety Buffer (`15%–25%`, default `25%`, min `15 W`):** Reserves power for the display, chassis electronics, and VRM conversion losses, clamping CPU + GPU limits inside the remaining silicon budget.
 - **Closed-Loop Battery Drain Guard:** If sustained battery drain exceeds `3 W` for `5 s` (or battery drops below `15%`), GigaMate automatically trims CPU then GPU limits and steps back toward 30 W / 20 W.
 - **Automatic Stock Restoration:** Unplugging or switching back to barrel AC restores stock firmware limits immediately.
-- CLI: `gigamate gpu usbc-budget status`, `gigamate gpu usbc-budget on`, `gigamate gpu usbc-budget set 60`, `gigamate gpu usbc-budget buffer 20`.
+- CLI: `gigamate gpu usbc-budget` prints the current budget state as JSON; enable and tune it from the GPU page.
 
 ---
 

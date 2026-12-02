@@ -2,6 +2,9 @@
 
 Maintainer runbook for building, verifying, signing, and publishing GigaMate native packages (Arch/Pacman, Debian/Ubuntu APT, Fedora DNF, openSUSE Zypper) and GitHub Releases.
 
+> [!IMPORTANT]
+> `install.sh` is retired and no longer supported as of GigaMate 6.0.0. Do not attach it to new releases or document it as an install method. `uninstall.sh` stays for one release for systems installed by the legacy script.
+
 ---
 
 ## 1. One-Time Setup
@@ -89,14 +92,22 @@ This executes `build-packages` and `verify-packages` (running `./packaging/test-
 
 ## 3. Cutting a Release
 
-1. **Bump version** in [`src/gigamate/__init__.py`](../src/gigamate/__init__.py) (`__version__ = "X.Y.Z"`), and update any release notes / `README.md` version references if needed.
+1. **Bump the version** everywhere the single-root-`VERSION` scheme requires:
+   - [`VERSION`](../VERSION) — the source of truth.
+   - [`src/gigamate/__init__.py`](../src/gigamate/__init__.py) — `__version__ = "X.Y.Z"`.
+   - [`rust/Cargo.toml`](../rust/Cargo.toml) — `[workspace.package] version` (and the regenerated `rust/Cargo.lock`).
+   - [`src/gigamate_acpi/dkms.conf`](../src/gigamate_acpi/dkms.conf) — `PACKAGE_VERSION="X.Y.Z"`.
+   - [`src/gigamate_acpi/gigamate_acpi.c`](../src/gigamate_acpi/gigamate_acpi.c) — `#define DRIVER_VERSION "X.Y.Z"`.
+
+   [`tests/test_acpi_module_source.py`](../tests/test_acpi_module_source.py) reads the root `VERSION` file and **fails if any of those copies drift**, so the release cannot ship half-bumped. Update release notes and `README.md` / `docs/` version references as needed.
 2. **Run local tests** to confirm a clean tree:
    ```sh
    pytest -q
    ```
 3. **Commit, tag, and push:**
    ```sh
-   git add src/gigamate/__init__.py
+   git add VERSION src/gigamate/__init__.py rust/Cargo.toml rust/Cargo.lock \
+     src/gigamate_acpi/dkms.conf src/gigamate_acpi/gigamate_acpi.c
    git commit -m "chore(release): bump version to vX.Y.Z"
    git tag -a vX.Y.Z -m "GigaMate vX.Y.Z"
    git push origin main vX.Y.Z
@@ -104,10 +115,13 @@ This executes `build-packages` and `verify-packages` (running `./packaging/test-
 
 ### What CI Does Automatically on `v*` Tags
 
-1. **`build-packages`**: Builds `.deb` (Debian/Ubuntu), `.rpm` (Fedora & openSUSE), `.pkg.tar.zst` (Arch), `install.sh.sha256`, `gigamate.tar.gz.sha256`, and `SHA256SUMS`.
-2. **`verify-packages`**: Runs `./packaging/test-containers.sh` in clean containers for `ubuntu`, `fedora`, `opensuse`, and `arch` (install, migration check, CLI smoke test, and uninstall).
+1. **`build-packages`**: Builds `.deb` (Debian/Ubuntu), `.rpm` (Fedora & openSUSE), `.pkg.tar.zst` (Arch), `gigamate.tar.gz.sha256`, and `SHA256SUMS`.
+   - The `.deb` and `.rpm` packages are built inside a **`debian:12`** container, giving them a **glibc 2.36** runtime baseline; Arch packages are built in **`archlinux:base-devel`**.
+   - Prebuilt package architectures are explicit: **`amd64`** for Debian/Ubuntu, **`x86_64`** for Fedora and openSUSE RPM and Arch. `gigamate-dkms` stays architecture-independent (**`all`** for deb, **`noarch`** for RPM, **`any`** for Arch).
+   - Staging always uses the two-argument form `packaging/stage.sh <version> <out-dir>`; there is no install-method marker.
+2. **`verify-packages`**: Runs `./packaging/test-containers.sh` in clean containers for `ubuntu`, `fedora`, `opensuse`, and `arch` (install, legacy-config migration check, CLI smoke test, packaged Center UI launch, and uninstall).
 3. **`publish-release`**: Creates or updates the GitHub Release for `vX.Y.Z` and uploads all packages and checksums. Tags containing `-a`, `-b`, `-rc`, `alpha`, or `beta` are automatically marked as **prereleases**.
-4. **`publish-repos`** *(stable tags only, requires `GPG_PRIVATE_KEY`)*: Signs all packages and repository metadata via `./packaging/publish-repos.sh` and deploys the static tree to the `gh-pages` branch.
+4. **`publish-repos`** *(stable tags only, requires `GPG_PRIVATE_KEY`)*: Signs all packages and repository metadata via `./packaging/publish-repos.sh` and deploys the static tree to the `gh-pages` branch. The APT repository publishes **both `amd64` and `all`**, so clients should use `deb [arch=amd64 signed-by=...]`.
 
 ---
 
