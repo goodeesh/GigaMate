@@ -59,12 +59,13 @@ Discrete mobile GPUs (NVIDIA RTX and AMD Radeon) scale their TGP dynamically:
 
 ## Implementation
 
-The kernel module (`src/gigamate_acpi/gigamate_acpi.c`) exposes these as sysfs
-files at `/sys/devices/platform/gigamate_acpi/`. The Python layer
-(`src/gigamate/acpi.py`) reads/writes them.
+The kernel module (`src/gigamate_acpi/gigamate_acpi.c`, v6.0.0) exposes these as
+sysfs files at `/sys/devices/platform/gigamate_acpi/`. The Rust core
+(`rust/core/src/acpi.rs`) reads and writes them; GigaMate Center reaches them
+only through the daemon JSON-RPC API.
 
 Full ACPI command dispatch tables (all tested commands including failures)
-are documented in the original research notes at `docs/research.md` (legacy).
+are in this document; older notes remain in git history.
 
 ## EC Firmware Reverse Engineering (AERO X16 1VH, BIOS `FB0A` / EC `F00A`)
 
@@ -292,26 +293,22 @@ controls:
   raise idle power (see LACT #908), so GigaMate clears **all** controls when the
   GPU is awake but idle (`util == 0` for a grace period) and re-applies them when
   load returns.
-- Implemented in GigaMate as a privileged one-shot helper
-  (`data/gigamate-dgpu-nvml`, invoked via `pkexec` with an auto-grant polkit
-  rule) plus an unprivileged watcher (`src/gigamate/dgpu_tune.py`). The watcher
+- Implemented in GigaMate as the Rust privileged one-shot helper
+  (`rust/nvml-helper`, installed as `/usr/lib/gigamate/gigamate-dgpu-nvml` and
+  invoked via `pkexec` with an auto-grant polkit rule) plus the sleep-aware
+  tuning policy in `gigamate-core` (`rust/core/src/dgpu/tuning.rs`). The policy
   tracks the last applied offset/cap/memory pin (not just a boolean) so changing
   any value re-applies immediately, and publishes its state to
   `$XDG_RUNTIME_DIR/gigamate-dgpu.json` for cross-process status. Config keys:
   `dgpu_undervolt_{enabled,offset_mhz,auto}`,
-  `dgpu_max_clock_{enabled,mhz}`, `dgpu_mem_offset_{enabled,mhz}` and
-  `dgpu_telemetry`; CLI
-  `gigamate gpu undervolt <0-255|off|status>`,
-  `gigamate gpu maxclock <0-4000|off|status>`,
-  `gigamate gpu memoffset <-1000..2000|off|status>`,
-  `gigamate gpu telemetry <on|off|auto|status>` and
-  `gigamate gpu auto <on|off|status>`; Center controls (three sliders — one
-  Apply commits all of them — each with its own Reset), plus a Settings toggle
-  for `dgpu_undervolt_auto`. The helper reports a `helper_version` so an
-  out-of-date installed copy is detected instead of silently ignoring the
-  memory-clock argument.
+  `dgpu_max_clock_{enabled,mhz}` and `dgpu_mem_offset_{enabled,mhz}`. Center
+  exposes three sliders — one **Apply Tuning** commits all of them, each with
+  its own Reset — plus a Settings toggle for `dgpu_undervolt_auto`; the CLI
+  exposes `gigamate gpu tune apply` and `gigamate gpu tune reset`. The helper
+  reports a `helper_version` so an out-of-date installed copy is detected
+  instead of silently ignoring the memory-clock argument.
 - `dgpu_undervolt_auto` gates only **automatic** application on boot/wake/resume:
-  when off, the watcher never (re)applies by itself (it still clears on suspend
+  when off, the policy never (re)applies by itself (it still clears on suspend
   for safety), and an explicit Apply/CLI command applies immediately and persists
   until the next suspend.
 
@@ -355,9 +352,10 @@ It was removed again, for two reasons found while measuring it:
 
 Two rules came out of that, and both are enforced in code and tests:
 
-1. **Never call NVML while the dGPU is suspended.** `dgpu_tune.nvml_allowed()`
-   gates every UI path on `runtime_status == "active"` — a free sysfs read that
-   cannot itself wake anything. `probe_if_awake()` returns the cached or empty
+1. **Never call NVML while the dGPU is suspended.** The Rust tuning policy
+   (`rust/core/src/dgpu/tuning.rs`) gates every helper call on
+   `runtime_status == "active"` — a free sysfs read that cannot itself wake
+   anything. `probe_if_awake()` returns the cached or empty
    probe instead of spawning a helper, and reading the helper's version for a
    status label uses `cached_helper_version()` (which never probes) so a label
    cannot wake the GPU either.
@@ -443,7 +441,8 @@ A separate report on an A16 **CVH** states Gigabyte support called the 25 W CPU
 power limit "normal" — matching the same cap seen on the A16 CMH. This is EC/
 BIOS firmware policy; profiles never touch CPU power limits.
 
-See `docs/EXPERIMENTAL_MODELS.md` for the shipped/candidate/blocked registry.
+GigaMate 6.0.0 does not ship a static model registry: support is decided at
+runtime by the firmware/HID discovery described above.
 
 ---
 

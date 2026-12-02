@@ -1,6 +1,6 @@
-# GigaMate 5.2.2 — Zero-Profile Automatic Hardware Discovery
+# GigaMate 6.0.0 — Zero-Profile Automatic Hardware Discovery
 
-GigaMate 5.2.2 eliminates static laptop model JSON profiles (`profile_data/*.json`), manual calibration wizards, and `"experimental"` profile locks. Instead, every subsystem is discovered directly from live firmware, Linux sysfs, and HID descriptors at startup.
+GigaMate 6.0.0 eliminates static laptop model JSON profiles (`profile_data/*.json`), manual calibration wizards, and `"experimental"` profile locks. Instead, every subsystem is discovered directly from live firmware, Linux sysfs, and HID descriptors at startup by `gigamate-core`.
 
 ---
 
@@ -22,7 +22,7 @@ GigaMate's kernel module (`gigamate_acpi`) exposes two key sysfs interfaces for 
 
 ## 2. Keyboard RGB (HID LampArray `0x59`)
 
-GigaMate 5.2.2 uses standard **USB/HID LampArray (`Usage Page 0x59`)** exclusively for keyboard backlighting.
+GigaMate 6.0.0 uses standard **USB/HID LampArray (`Usage Page 0x59`)** exclusively for keyboard backlighting.
 
 - **Runtime Scanning:** Scans `/sys/class/hidraw/hidraw*` for Gigabyte/AORUS keyboards (`0x0414`, `0x1044`, `0x04D9:0x8105`) advertising HID Usage Page `0x05 0x59` with LampArray Reports `1`, `5`, and `6`.
 - **Validation:** Requires `lamp_count >= 1` before enabling RGB controls.
@@ -31,11 +31,11 @@ GigaMate 5.2.2 uses standard **USB/HID LampArray (`Usage Page 0x59`)** exclusive
 - **Diagnostics (`diagnose_lamparray`):** Reports structured statuses (`supported`, `permission_denied`, `unsupported_layout`, `unsupported_firmware`, `not_detected`, `error`) to pinpoint udev or firmware issues immediately in `gigamate doctor` and the UI.
 
 > [!NOTE]
-> Pre-2025 Gigabyte/AORUS keyboards that only speak the legacy vendor `0x08` protocol (without HID LampArray) are not supported in GigaMate 5.0.0. Owners of those models should use the final **GigaMate `v4.5.x`** release (`v4.5.3`).
+> Pre-2025 Gigabyte/AORUS keyboards that only speak the legacy vendor `0x08` protocol (without HID LampArray) are not supported in GigaMate 6.0.0. Owners of those models should use the final **GigaMate `v4.5.x`** release (`v4.5.3`).
 
 ---
 
-## 3. dGPU Power Gate (`data/gigamate-dgpu-gate` & `dgpu_gate.py`)
+## 3. dGPU Power Gate (`rust/gate-helper` & `rust/core/src/dgpu/`)
 
 GigaMate discovers and manages discrete GPU power state through ACPI and PCI sysfs topology:
 
@@ -44,7 +44,7 @@ GigaMate discovers and manages discrete GPU power state through ACPI and PCI sys
   - Verifies zero `connected` displays on dGPU DRM connectors (`display_connected`).
   - Wakes a runtime-suspended NVIDIA GPU cleanly (up to 45 s) before stopping `nvidia-powerd` to avoid cold GSP/FSP resume hangs, verifies zero open `/dev/nvidia*` or `/dev/snd/controlC*` holders (briefly pausing PipeWire/WirePlumber around PCI removal to prevent `snd_card_free()` `D`-state deadlocks), and runs an active confirmation dialog when apps hold the GPU.
 - **Cross-Laptop Wake & Recovery Isolation:**
-  - **Pause autoprobe + strictly-scoped SBR (`data/gigamate-dgpu-gate`):** On `gate-on`, pauses `/sys/bus/pci/drivers_autoprobe` during PCI rescan and only allows Secondary Bus Reset (`reset_subordinate`) when `_bridge_exclusively_hosts_unbound_dgpu()` proves zero bound drivers and no non-dGPU sibling functions/slots share that root bridge; otherwise falls back safely to non-destructive PCIe Link Retrain (`LNKCTL` bit 5).
+  - **Pause autoprobe + strictly-scoped SBR (`rust/gate-helper`):** On `gate-on`, pauses `/sys/bus/pci/drivers_autoprobe` during PCI rescan and only allows Secondary Bus Reset (`reset_subordinate`) when `_bridge_exclusively_hosts_unbound_dgpu()` proves zero bound drivers and no non-dGPU sibling functions/slots share that root bridge; otherwise it falls back safely to non-destructive PCIe Link Retrain (`LNKCTL` bit 5).
   - **Scoped `PG00._ON` timeout recovery (`gigamate_acpi.c`):** Raw EC `0x2D` (`EC0.DSMD`) recovery on `AE_AML_LOOP_TIMEOUT` is gated by `gigamate_is_aero_x16_ec_dsmd()` (requiring DMI `GIGABYTE` + `AERO X16` AND ACPI handle `\_SB.PCI0.SBRG.EC0.DSMD`), and `\_SB.ALIB(0x18, 1)` only runs when `\_SB.ALIB` exists on AMD platforms. Unknown laptops never receive raw writes to EC `0x2D`.
 - **Policy Modes:** **Optimus** *(safe default)*, **ECO** *(battery only)*, and **Auto** *(wake & restore on AC, prompt on battery unplug)*, plus automatic step-down from Performance/Gaming when gated off.
 
@@ -52,7 +52,7 @@ GigaMate discovers and manages discrete GPU power state through ACPI and PCI sys
 
 ## 4. Rust Core Daemon, SNI Tray & Wayland Idle Intelligence
 
-- **Architecture:** `gigamate-core` (Rust) runs all polling, AC/Battery profile automation, profile-linked RGB, idle backlight sleep, BMS periodic calibration, and dGPU policy, and exposes a StatusNotifierItem tray via `ksni` — eliminating GTK3 and `AppIndicator3`. GigaMate Center remains a PyQt6 client that talks to the daemon over IPC.
+- **Architecture:** `gigamate-core` (Rust) runs all polling, AC/Battery profile automation, profile-linked RGB, idle backlight sleep, BMS periodic calibration, and dGPU policy, exposes a StatusNotifierItem tray via `ksni`, and serves JSON-RPC on `$XDG_RUNTIME_DIR/gigamate-core.sock` — eliminating GTK3 and `AppIndicator3`. GigaMate Center remains a thin PyQt6 client that talks to the daemon over IPC.
 - **Idle Monitoring (`rust/core/src/idle.rs`):** Supports desktop session idle (KDE/GNOME/Mutter/D-Bus) as well as **Built-in keyboard & touchpad only** hardware filtering using `evdev` plus non-blocking `/dev/hidraw*` `input0` monitoring for compatibility with `EVIOCGRAB` key-remappers (**Toshy** / `xwaykeyz`) on Wayland.
 
 ---
@@ -66,5 +66,5 @@ GigaMate discovers and manages discrete GPU power state through ACPI and PCI sys
 
 ## 6. Battery Care & Sensors
 
-- **Battery Care (`src/gigamate/battery.py`):** Reads and writes both the `gigamate_acpi` threshold attribute (`/sys/devices/platform/gigamate_acpi/charge_limit`) and standard Linux `power_supply` sysfs (`charge_control_end_threshold` / `charge_control_start_threshold`) when exposed by the kernel, plus supervised one-time `100%` top-ups and periodic BMS calibration scheduling.
-- **Sensors (`src/gigamate/acpi.py`):** Reads CPU/socket temperatures, fan RPMs, and fan duty cycles directly from `gigamate_acpi` sysfs attributes.
+- **Battery Care (`rust/core/src/battery.rs`):** Reads and writes both the `gigamate_acpi` threshold attribute (`/sys/devices/platform/gigamate_acpi/charge_limit`) and standard Linux `power_supply` sysfs (`charge_control_end_threshold` / `charge_control_start_threshold`) when exposed by the kernel, plus supervised one-time `100%` top-ups and periodic BMS calibration scheduling.
+- **Sensors (`rust/core/src/acpi.rs`):** Reads CPU/socket temperatures, fan RPMs, and fan duty cycles directly from `gigamate_acpi` sysfs attributes.

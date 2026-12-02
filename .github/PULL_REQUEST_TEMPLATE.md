@@ -15,6 +15,8 @@
 ## Checklist
 
 - [ ] `QT_QPA_PLATFORM=offscreen pytest -q` passes with zero failures
-- [ ] `bash -n uninstall.sh` passes (if installer/packaging scripts were modified)
+- [ ] `cargo test --manifest-path rust/Cargo.toml --workspace` passes
+- [ ] `bash -n uninstall.sh` passes (if the retained uninstall script or packaging scripts were modified)
 - [ ] Relevant documentation updated (`README.md`, `docs/`)
+- [ ] Version bumps touch every synced copy (`VERSION`, `src/gigamate/__init__.py`, `rust/Cargo.toml`, `src/gigamate_acpi/dkms.conf`, `src/gigamate_acpi/gigamate_acpi.c`)
 - [ ] Changes stay focused and scoped without adding hardcoded per-laptop JSON profiles

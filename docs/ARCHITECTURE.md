@@ -1,7 +1,7 @@
 # GigaMate — Architecture & State Ownership
 
-**Status:** living document. Introduced with the single-owner reconcile refactor
-(`refactor/single-owner`). Update the matrices at the end of every stage.
+**Status:** living document. The single-owner Rust port is complete and shipped
+in **GigaMate 6.0.0**. Update the matrices whenever ownership changes.
 
 ## 1. Actors
 
@@ -10,15 +10,17 @@ same config file. This is the fact every bug in §3 grows from.
 
 | Actor | Process | Polls | Writes hardware? | Writes config? |
 |---|---|---|---|---|
-| Core daemon | `gigamate.service` (`gigamate-core`) | 5 s AC / 15 s battery / 2 s USB-C / 2 s dGPU | yes (profile automation, idle backlight, hotkeys, USB-C budget, dGPU gate & NVML tuning) | yes |
-| GigaMate Center | separate PyQt6 client (`gigamate center`) | 1 s config-mtime check while open | through the daemon IPC | through the daemon IPC |
-| CLI / helpers | one-shot CLI; privileged helpers via pkexec | — | through the daemon IPC or helpers | through the daemon IPC |
+| Core daemon | `gigamate.service` (`gigamate-core`, Rust) | 5 s AC / 15 s battery / 2 s USB-C / 2 s dGPU | yes (ACPI profiles, backlight, battery care, USB-C budget, dGPU gate & NVML tuning, hotkeys, OSD) | yes |
+| GigaMate Center | separate PyQt6 JSON-RPC client (`gigamate center`) | 1 s config-mtime check while open | through the daemon IPC | through the daemon IPC |
+| CLI / helpers | Rust `gigamate`; privileged `pkexec` helpers (`gigamate-dgpu-gate`, `gigamate-dgpu-nvml`, `gigamate-repair`) | — | through the daemon IPC or helpers | through the daemon IPC |
+| Kernel module | `gigamate_acpi` (C DKMS) | — | exposes ACPI/sysfs attributes only | no |
 
 Before the Rust port, the Python backend measured 68 `update_config()` call
 sites, 17 ACPI `set_profile()` call sites, and 36 backlight write call sites
 across four actors; shared writers were the source of repeated state-machine
-bugs. `gigamate-core` is now the only long-lived owner, and Center/CLI mutate
-intent through IPC.
+bugs. In 6.0.0, `gigamate-core` is the only long-lived owner and serves
+JSON-RPC on `$XDG_RUNTIME_DIR/gigamate-core.sock`; Center and CLI mutate intent
+through IPC, and the GUI has zero direct hardware imports.
 
 ## 2. Principles
 
@@ -44,13 +46,13 @@ intent through IPC.
 
 ## 3. Ownership matrix
 
-| Resource | Current writers | Target owner |
+| Resource | 6.0.0 owner | Client path |
 |---|---|---|
-| ACPI power profile | core automation, core user actions, Center dashboard/settings, CLI, dGPU policy step-down, USB-C budget restore | `ProfileController` in the core daemon |
-| Keyboard backlight | core idle auto-off, core brightness actions, profile colours, Center RGB page/dashboard, CLI, onboarding | `BacklightController` in the core daemon |
-| dGPU rail | core dGPU policy, Center GPU page, CLI, confirmation dialog, resume reconcile | `dgpu_gate` executor called by the core rail controller |
-| Charge thresholds / top-up | battery page, CLI, calibration | charge controller in the core daemon |
-| `config.json` | user intent plus observed state in one store | intent only; observed state lives in the runtime snapshot |
+| ACPI power profile | `ProfileController` in the core daemon | Center dashboard/settings, CLI, dGPU policy step-down, and USB-C budget restore all go through IPC |
+| Keyboard backlight | `BacklightController` in the core daemon | Center RGB page/dashboard, CLI, hotkeys, profile colours, and idle auto-off |
+| dGPU rail | `dgpu_gate` executor called by the core rail controller | Center GPU page, CLI, and the confirmation dialog |
+| Charge thresholds / top-up | charge controller in the core daemon | battery page, CLI, and periodic BMS calibration |
+| `config.json` | user intent only | observed state lives in the runtime snapshot |
 | `/run/gigamate-dgpu-gate.json`, `…-gate-ui.json`, `…-transition.json` | `dgpu_gate` + privileged helpers | unchanged — already owned |
 
 The core daemon routes all out-of-band policy writers (high-power profile
@@ -82,7 +84,7 @@ core display cadence, or lazy-import tricks that break the CI import check.
 
 A timer may only bound an **external physical process**, and must name the state
 that replaces the guess. When a named state exists, delete the timer. Current
-inventory (delete/keep decisions tracked stage by stage):
+inventory after the 6.0.0 port:
 
 | Constant | Bounds | Fate |
 |---|---|---|
@@ -98,14 +100,16 @@ inventory (delete/keep decisions tracked stage by stage):
 - Rust unit tests (`cargo test --workspace`) cover the ACPI/EC controller,
   automation, backlight, dGPU policy, USB-C budget, and update checks.
 - Python tests cover the PyQt6 UI, UI purity/layering, packaging invariants,
-  the ACPI module source, and the retained uninstall script.
+  the ACPI module source, the retained uninstall script, and the version sync
+  enforced by `tests/test_acpi_module_source.py` (root `VERSION` vs.
+  `src/gigamate/__init__.py`, `rust/Cargo.toml`, `dkms.conf`, and
+  `gigamate_acpi.c`).
 - `tests/test_layering.py` is a ratchet: UI modules may only talk to hardware
   through `gigamate.ui.ipc_client`, and the allowlist stays empty.
 
 ## 7. Release workflow
 
-All refactor work lands on `refactor/single-owner`, is built locally
-(`packaging/build-local-arch.sh`) and installed with `pacman -U` for a 3-day
-soak per stage. `main` moves only when the human approves; tags/releases are
-the human's decision. Full procedure: the execution plan
-`gigamate-single-owner-architecture-2026-11-29.md` (§5).
+The port shipped in **6.0.0**. Changes land on `main`, are built locally with
+`packaging/build-local-arch.sh` (or `packaging/stage.sh <version> <out-dir>`),
+and are installed with `pacman -U` for a soak period before a release. Tags and
+releases are the maintainer's decision. Full procedure: [docs/RELEASE.md](RELEASE.md).

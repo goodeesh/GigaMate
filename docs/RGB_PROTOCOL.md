@@ -1,8 +1,8 @@
 # RGB Keyboard Protocol
 
-## HID LampArray (`Usage Page 0x59`) — GigaMate 5.0+
+## HID LampArray (`Usage Page 0x59`) — GigaMate 6.0.0
 
-In GigaMate 5.0.0 and later, **HID LampArray (`Usage Page 0x59`)** is the sole keyboard RGB protocol. GigaMate scans `/sys/class/hidraw/hidraw*` at runtime with **zero `pyusb`**, **zero kernel driver detaching**, and **zero manual calibration**.
+GigaMate 6.0.0 uses **HID LampArray (`Usage Page 0x59`)** as the sole keyboard RGB protocol. The Rust `gigamate-core` daemon scans `/sys/class/hidraw/hidraw*` at runtime with **zero `pyusb`**, **zero kernel driver detaching**, and **zero manual calibration**.
 
 > [!NOTE]
 > Owners of pre-2025 Gigabyte/AORUS keyboards that do not expose HID LampArray (`Usage Page 0x59`) should use the final **GigaMate `v4.5.x`** release.
@@ -94,6 +94,6 @@ Reverse-engineering on `0414:8105` verified:
 
 ## References & Credits
 
-- **Teng Lin (PR #32)** — Introduced HID LampArray (`lamparray.py`) support and hidraw descriptor discovery (inspired by `gigabyte-kbd`).
+- **Teng Lin (PR #32)** — Introduced HID LampArray support and hidraw descriptor discovery (inspired by `gigabyte-kbd`).
 - **Paul Ridgway** — Original legacy `0x08` Aero 15 reverse engineering: https://blockdev.io/gigabyte-aero-w15-keyboard-and-linux-ubuntu/
-- Protocol implementation: `src/gigamate/lamparray.py`
+- Current protocol implementation: `rust/core/src/hid.rs` and `rust/core/src/backlight.rs`

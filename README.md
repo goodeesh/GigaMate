@@ -1,8 +1,8 @@
-# GigaMate 5.2.2
+# GigaMate 6.0.0
 
 **Zero-profile automatic hardware discovery and control center for modern Gigabyte & AORUS laptops on Linux.**
 
-GigaMate 5.2.2 discovers your laptop's ACPI power profiles, per-profile Watt limits, 24-bit HID LampArray keyboard lighting, discrete GPU power gate, hardware hotkeys, and battery charge thresholds directly from live firmware and Linux sysfs at startup — **with zero static laptop JSON files, zero manual calibration wizards, zero `pyusb` driver detaching, and a Rust core daemon + PyQt6 control center (no GTK3 or AppIndicator3 dependencies)**.
+GigaMate 6.0.0 discovers your laptop's ACPI power profiles, per-profile Watt limits, 24-bit HID LampArray keyboard lighting, discrete GPU power gate, hardware hotkeys, and battery charge thresholds directly from live firmware and Linux sysfs at startup — **with zero static laptop JSON files, zero manual calibration wizards, zero `pyusb` driver detaching, and a completed Rust backend (`gigamate-core` + `gigamate` CLI + `pkexec` helpers) behind a thin PyQt6 control center (no GTK3 or AppIndicator3 dependencies)**.
 
 ---
 
@@ -39,13 +39,18 @@ GigaMate Center automatically follows your desktop's **Dark & Light color scheme
 ## Important Compatibility & Safety Notices
 
 > [!IMPORTANT]
+> ### `install.sh` Is Retired
+> The legacy **`install.sh` script installer is retired and no longer supported**. It receives no fixes and must not be used to install GigaMate 6.0.0. Install a native package below, or build from the verified release source tarball. `uninstall.sh` remains available for one release so systems installed by the old script can be removed cleanly.
+> The only exception is the **pinned `v4.5.3` rollback command** in the next notice, which installs that legacy release and not GigaMate 6.0.0.
+
+> [!IMPORTANT]
 > ### Pre-2025 Legacy Models — Use GigaMate `v4.5.x`
 > GigaMate 5.0.0 dropped the legacy pre-2025 vendor `0x08` RGB protocol and static model JSON files (`profile_data/*.json`) in favor of pure automatic firmware/HID discovery.
-> If your laptop uses a pre-LampArray keyboard or a legacy BIOS without `WMBD(0xED)`, install or roll back to the final **`v4.5.x`** release (`v4.5.3`):
+> If your laptop uses a pre-LampArray keyboard or a legacy BIOS without `WMBD(0xED)`, install or roll back to the final **`v4.5.x`** release (`v4.5.3`) using the installer published with that release:
 > ```sh
 > curl -fsSL https://raw.githubusercontent.com/goodeesh/GigaMate/v4.5.3/install.sh | bash -s -- --tag v4.5.3
 > ```
-> See [Upgrading from v4.5.x & Rolling Back](docs/FAQ.md#upgrading-from-v45x--rolling-back) before upgrading.
+> See [Upgrading from v4.5.x & Rolling Back](docs/FAQ.md#2-upgrading-from-v45x--rolling-back) before upgrading.
 
 > [!WARNING]
 > ### Discrete GPU Power Gate (`ECO` / `Auto`) — Firmware-Dependent Hardware Notice
@@ -55,9 +60,17 @@ GigaMate Center automatically follows your desktop's **Dark & Light color scheme
 > - **Hardware testing scope:** Extensively verified on **GIGABYTE AERO X16 1VH** (AMD Strix Point + NVIDIA Blackwell RTX 5060 Max-Q). Other Gigabyte/AORUS models may behave differently depending on motherboard DSDT/EC firmware and PCIe bridge topology.
 > - **Cross-laptop kernel & bridge guards:** Model-specific EC timeout recovery (`EC0.DSMD`) in `gigamate_acpi` is strictly gated by DMI (`GIGABYTE` + `AERO X16`) + ACPI handle verification (`\_SB.PCI0.SBRG.EC0.DSMD`), and PCIe Secondary Bus Reset (`reset_subordinate`) only runs when the root port hosts **no bound drivers** and **no non-dGPU sibling devices**.
 > - **Expected hardware effects while gated off:** External HDMI/DisplayPort outputs wired directly to the dGPU stop working until restored; desktop audio pauses briefly (~0.5 s) while PipeWire/WirePlumber temporarily detaches the GPU HDMI audio node; Performance and Gaming profiles lock on battery because Dynamic Boost requires the dGPU.
-> - **Recovery:** On rare firmware hangs, a normal reboot restores the discrete GPU cleanly. See the [dGPU Power Gate Safety FAQ](docs/FAQ.md#dgpu-power-gate-safety--troubleshooting) for details.
+> - **Recovery:** On rare firmware hangs, a normal reboot restores the discrete GPU cleanly. See the [dGPU Power Gate Safety FAQ](docs/FAQ.md#3-dgpu-power-gate-safety--troubleshooting) for details.
 
 ---
+
+## What's New in 6.0.0
+
+- **Rust backend port complete:** `gigamate-core` is now the single owner of hardware and policy — ACPI/firmware discovery, power profiles, keyboard backlight, AC/battery automation, battery care and calibration, USB-C PD budgeting, the dGPU gate and NVML tuning, idle handling, hotkeys, OSD via KDE/D-Bus, and a StatusNotifierItem tray via `ksni`. It serves JSON-RPC over `$XDG_RUNTIME_DIR/gigamate-core.sock`; GigaMate Center is a thin PyQt6 JSON-RPC client with zero direct hardware imports.
+- **All-native executables:** `gigamate` (CLI), `gigamate-core` (daemon), and the privileged `pkexec` helpers `gigamate-dgpu-gate`, `gigamate-dgpu-nvml`, and `gigamate-repair` are Rust binaries. `gigamate_acpi` remains the live C DKMS kernel module (v6.0.0).
+- **`install.sh` retired:** the legacy script installer is no longer supported. Use a native package or the verified release source tarball; `uninstall.sh` is retained for one release for legacy script installs, and the pinned `v4.5.3` installer remains only as the rollback path for pre-LampArray / non-WMBD hardware.
+- **`x86_64` native packages:** prebuilt `apt`, `dnf`, `zypper`, and `pacman` packages target `x86_64` (`amd64` for `.deb`, `x86_64` for Fedora/openSUSE RPM and Arch) and are built on a **Debian 12 (glibc 2.36) baseline** for deb/rpm and on `archlinux:base-devel` for Arch. `gigamate-dkms` remains architecture-independent (`all` / `noarch` / `any`).
+- **One `VERSION` file:** `6.0.0` is sourced from the root `VERSION` file and kept in sync across `src/gigamate/__init__.py`, `rust/Cargo.toml`, `src/gigamate_acpi/dkms.conf`, and `src/gigamate_acpi/gigamate_acpi.c`.
 
 ## What's New in 5.2.x
 
@@ -99,7 +112,10 @@ GigaMate Center automatically follows your desktop's **Dark & Light color scheme
 
 ## Installation & Upgrading
 
-GigaMate 5.2+ is distributed as native packages for Arch, Debian/Ubuntu, Fedora, and openSUSE, plus a release source tarball for distributions without a native package (Void, Gentoo, NixOS, aarch64) or users who prefer to build from source. Both paths install the same components — the app, the `gigamate-core` daemon, `gigamate-dkms`, udev/polkit rules, desktop entries, and user services.
+GigaMate 6.0.0 is distributed as prebuilt native packages for Arch, Debian/Ubuntu, Fedora, and openSUSE, plus a release source tarball for distributions without a native package (Void, Gentoo, NixOS, aarch64) or users who prefer to build from source. Both paths install the same components — GigaMate Center, the `gigamate` CLI, the `gigamate-core` daemon, the `pkexec` helpers, `gigamate-dkms`, udev/polkit rules, desktop entries, and user services.
+
+> [!NOTE]
+> Prebuilt native packages are **`x86_64` only** (`amd64` for Debian/Ubuntu `.deb`, `x86_64` for Fedora and openSUSE RPM, and `x86_64` for Arch). The deb/rpm packages are built on a **Debian 12 (glibc 2.36) baseline**, and Arch packages are built in `archlinux:base-devel`. `gigamate-dkms` is architecture-independent (`all` / `noarch` / `any`). On **aarch64** or any distro without a native package, use the source-tarball path below.
 
 | | **Native package (recommended)** | **Source tarball (manual)** |
 | :-- | :-- | :-- |
@@ -122,7 +138,7 @@ KEY=$(mktemp) && curl -fsSL https://goodeesh.github.io/GigaMate/repo/gigamate.as
 ```sh
 curl -fsSL https://goodeesh.github.io/GigaMate/repo/gigamate.gpg | sudo tee /usr/share/keyrings/gigamate.gpg >/dev/null && echo "deb [arch=amd64 signed-by=/usr/share/keyrings/gigamate.gpg] https://goodeesh.github.io/GigaMate/repo/apt stable main" | sudo tee /etc/apt/sources.list.d/gigamate.list >/dev/null && sudo apt update && sudo apt install -y gigamate
 ```
-*(Upgrading from an older APT setup that used `arch=all`? Re-run the command above so `/etc/apt/sources.list.d/gigamate.list` uses `arch=amd64`. Note that the legacy `install.sh` script has been retired and is no longer supported.)*
+*(The APT repository publishes both `amd64` and `all`. Upgrading from an older setup that used `arch=all`? Re-run the command above so `/etc/apt/sources.list.d/gigamate.list` uses `arch=amd64`.)*
 
 #### Fedora
 
@@ -144,7 +160,7 @@ sudo rpm --import https://goodeesh.github.io/GigaMate/repo/gigamate.asc && sudo 
 Use this path on **Void Linux, Gentoo, NixOS, aarch64**, or any distribution without a native GigaMate package. Install the build dependencies for your distro first: Python 3.10+ with PyQt6, a Rust toolchain, `dkms`, your kernel headers, and the usual C build tools. Then download a tagged release, verify its published checksum, and stage the install trees:
 
 ```sh
-VERSION=5.2.2
+VERSION=6.0.0
 curl -fL -o gigamate.tar.gz "https://github.com/goodeesh/GigaMate/archive/refs/tags/v${VERSION}.tar.gz"
 curl -fsSL -o gigamate.tar.gz.sha256 "https://github.com/goodeesh/GigaMate/releases/download/v${VERSION}/gigamate.tar.gz.sha256"
 sha256sum -c gigamate.tar.gz.sha256
@@ -152,6 +168,7 @@ tar xf gigamate.tar.gz
 cd "GigaMate-${VERSION}"
 
 # Build the app and DKMS trees into a staging directory
+# Usage: packaging/stage.sh <version> <out-dir>
 ./packaging/stage.sh "${VERSION}" /tmp/gigamate-stage
 ```
 
@@ -177,14 +194,14 @@ systemctl --user enable --now gigamate.service
 - **Native packages:** update through your distro's package manager (`sudo pacman -Syu`, `sudo apt update && sudo apt upgrade`, `sudo dnf upgrade gigamate gigamate-dkms`, or `sudo zypper update gigamate gigamate-dkms`). When a new release is available, GigaMate Center shows the latest version.
 - **Source tarball:** download the new tag and repeat the staging/install steps above. Your `~/.config/gigamate/config.json` and profiles are preserved.
 
-### Upgrading from `v4.5.x` → `v5.x`
+### Upgrading from `v4.5.x` → `v6.0.0`
 
-Upgrading (by installing a native `v5.2.2` package over your existing setup, or by rebuilding from the source tarball) preserves `~/.config/gigamate/config.json` (your colour, brightness, charge threshold, GPU offsets, and idle settings) and leaves your old `~/.config/gigamate/profiles/` folder untouched on disk in case you ever decide to roll back.
+Upgrading (by installing a native `v6.0.0` package over your existing setup, or by rebuilding from the source tarball) preserves `~/.config/gigamate/config.json` (your colour, brightness, charge threshold, GPU offsets, and idle settings) and leaves your old `~/.config/gigamate/profiles/` folder untouched on disk in case you ever decide to roll back.
 
 **What changes automatically during the upgrade:**
-1. The always-on backend moves from the legacy GTK3/`AppIndicator3`/`pyusb` stack to the Rust `gigamate-core` daemon plus a PyQt6 GigaMate Center (native installs clean up legacy script-installer user/system files).
+1. The always-on backend is the Rust `gigamate-core` daemon (single owner of automation, profiles, backlight, dGPU policy, and the SNI tray), with a thin PyQt6 GigaMate Center as its JSON-RPC client (native installs clean up legacy script-installer user/system files).
 2. `gigamate_acpi` rebuilds via DKMS for every installed kernel (running kernel first) and prunes stale unreferenced DKMS versions.
-3. If the old installer detects a **pre-LampArray keyboard** or a **non-`WMBD(0xED)` BIOS**, it prints a compatibility notice with the exact `v4.5.3` rollback command.
+3. If the daemon detects a **pre-LampArray keyboard** or a **non-`WMBD(0xED)` BIOS**, it prints a compatibility notice with the exact `v4.5.3` rollback command.
 
 ### Rolling Back to `v4.5.3`
 
@@ -194,7 +211,7 @@ If you own a pre-2025 laptop or prefer `v4.5.x`, roll back at any time using the
 curl -fsSL https://raw.githubusercontent.com/goodeesh/GigaMate/v4.5.3/install.sh | bash -s -- --tag v4.5.3
 ```
 
-Because GigaMate 5.x preserves unknown `v4.x` keys on disk inside `config.json` and never deletes `~/.config/gigamate/profiles/`, rolling back restores your `v4.5.3` configuration automatically.
+Because GigaMate 6.x preserves unknown `v4.x` keys on disk inside `config.json` and never deletes `~/.config/gigamate/profiles/`, rolling back restores your `v4.5.3` configuration automatically.
 
 ### Secure Boot Systems
 
@@ -212,8 +229,8 @@ Reboot and choose **Enroll MOK** in the EFI prompt. After kernel upgrades, if th
 - **Source tarball:** stop the service, remove the DKMS module, then delete the staged files:
   ```sh
   systemctl --user disable --now gigamate.service 2>/dev/null || true
-  sudo dkms remove -m gigamate_acpi -v 5.2.2 --all
-  sudo rm -rf /usr/lib/gigamate /usr/src/gigamate_acpi-5.2.2
+  sudo dkms remove -m gigamate_acpi -v 6.0.0 --all
+  sudo rm -rf /usr/lib/gigamate /usr/src/gigamate_acpi-6.0.0
   sudo rm -f /usr/bin/gigamate /usr/bin/gigamate-core /usr/bin/gigamate-center \
     /usr/lib/systemd/user/gigamate.service /usr/lib/modules-load.d/gigamate_acpi.conf \
     /usr/lib/udev/rules.d/70-gigamate.rules /usr/lib/udev/rules.d/99-gigamate-dgpu-ac.rules \
@@ -226,7 +243,7 @@ Reboot and choose **Enroll MOK** in the EFI prompt. After kernel upgrades, if th
   sudo udevadm control --reload-rules && sudo udevadm trigger
   systemctl --user daemon-reload
   ```
-- **Legacy script installs:** run `./uninstall.sh` from the release that installed it (kept for one release).
+- **Legacy script installs:** run `./uninstall.sh` from the release that installed it. It is retained for one release only; `install.sh` is retired and no longer supported.
 
 Remove remaining user configuration (optional):
 
