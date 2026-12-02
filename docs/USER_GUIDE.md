@@ -1,6 +1,6 @@
-# GigaMate 5.1.1 — User Guide
+# GigaMate 5.2.2 — User Guide
 
-This guide walks through every page and capability of **GigaMate Center**, the **System Tray**, and key **CLI** workflows in GigaMate 5.1.1.
+This guide walks through every page and capability of **GigaMate Center**, the **System Tray**, and key **CLI** workflows in GigaMate 5.2.2.
 
 ---
 
@@ -123,31 +123,27 @@ Organizes every background rule into four clear Trigger → Action cards:
 
 ## 7. System Tray & CLI Quick Cheat Sheet
 
-### PyQt6 System Tray (`gigamate-tray` / `gigamate.service`)
+### StatusNotifierItem Tray (`gigamate-core` / `gigamate.service`)
 
-Right-clicking (or left-clicking) the tray icon gives instant access to:
-- **GigaMate Center...** — Launch or raise the GUI window
-- **Live Status Line** — Active CPU temperature, fan RPMs, and AC/Battery state
-- **Power Profile** — Radio selector showing enabled profiles (locking Performance/Gaming cleanly when dGPU is gated off)
-- **Backlight** submenu — Instant presets (`Off`, `5%`, `50%`, `100%`)
-- **Update Available** banner (when a newer tagged GitHub release exists)
+The daemon exposes a StatusNotifierItem tray icon (KDE Plasma speaks this natively; other desktops need an SNI host such as a `statusnotifier` applet):
+- **Click / activate** — Launch or raise GigaMate Center.
+- **Tooltip** — Live CPU/socket temperature, fan RPM, active profile, and AC/Battery state; it also shows `Switching dGPU power…` during a rail transition.
+- **Icon** — Reflects the active profile and update availability when a newer tagged GitHub release exists.
 
 ### Useful One-Liner Commands
 
 ```sh
-gigamate status                          # Full hardware summary
-gigamate profile balanced                # Switch EC profile (quiet/balanced/performance/gaming)
+gigamate status                          # Full hardware snapshot (JSON)
+gigamate profile set balanced            # Switch EC profile (quiet/balanced/performance/gaming)
 gigamate rgb static "#14b8a6" 75         # Set custom 24-bit colour at 75% brightness
 gigamate rgb brightness-cycle            # Cycle backlight (Off / 15% / 50% / 100%)
-gigamate rgb idle 60                     # Auto-sleep keyboard backlight after 60s idle
-gigamate battery --limit 80              # Set 80% daily charge threshold
-gigamate battery --topup                 # Charge to 100% once, then restore limit
-gigamate gpu power eco                   # Cut dGPU rail on battery (prompts/checks safety)
-gigamate gpu usbc-budget on              # Enable opt-in USB-C PD power budget (>= 90 W)
-gigamate gpu power optimus               # Wake dGPU back onto PCI bus (full link width)
-gigamate gpu undervolt 150               # Set +150 MHz sleep-aware Core V/F offset
-gigamate gpu maxclock 2450               # Cap GPU boost clock at 2450 MHz
-gigamate gpu memoffset 400               # Set +400 MHz VRAM V/F offset
+gigamate battery limit 80                # Set 80% daily charge threshold
+gigamate battery topup start             # Charge to 100% once, then restore limit
+gigamate gpu mode eco                    # Cut dGPU rail on battery (prompts/checks safety)
+gigamate gpu usbc-budget                 # Show opt-in USB-C PD power-budget state (>= 90 W)
+gigamate gpu mode optimus                # Wake dGPU back onto PCI bus (full link width)
+gigamate gpu tune apply                  # Apply staged sleep-aware core/boost/VRAM tuning
+gigamate gpu tune reset                  # Return NVIDIA V/F tuning to stock
 gigamate doctor                          # Full diagnostics for troubleshooting
 gigamate repair                          # Rebuild & reload gigamate_acpi for running kernel
 ```

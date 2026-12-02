@@ -188,6 +188,32 @@ fn scale_channel(channel: u8, pct: i64) -> u8 {
     quotient.clamp(1, 255) as u8
 }
 
+/// Vendor-control hidraw node (USB interface 2) that carries Fn hotkey reports.
+pub fn find_vendor_node() -> Option<Keyboard> {
+    let entries = std::fs::read_dir("/sys/class/hidraw").ok()?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let uevent = std::fs::read_to_string(path.join("device/uevent")).unwrap_or_default();
+        let hid_id = uevent
+            .lines()
+            .find_map(|l| l.strip_prefix("HID_ID="))
+            .unwrap_or("");
+        let vendor = hid_id.split(':').nth(1).unwrap_or("");
+        if u32::from_str_radix(vendor, 16).ok() != Some(0x0414) {
+            continue;
+        }
+        // USB interface number lives beside bInterfaceNumber under the hid dev.
+        let iface = std::fs::read_to_string(path.join("device/../bInterfaceNumber"))
+            .ok()
+            .and_then(|s| u8::from_str_radix(s.trim(), 16).ok());
+        if iface == Some(2) {
+            let node = path.file_name()?.to_string_lossy().to_string();
+            return Some(Keyboard { path: format!("/dev/{node}") });
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -238,30 +264,4 @@ mod tests {
         let (_, wide) = set_reports(300, 1, 2, 3, 100);
         assert_eq!(&wide[4..6], &[43, 1]); // (count - 1) & 0xff, >> 8
     }
-}
-
-/// Vendor-control hidraw node (USB interface 2) that carries Fn hotkey reports.
-pub fn find_vendor_node() -> Option<Keyboard> {
-    let entries = std::fs::read_dir("/sys/class/hidraw").ok()?;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let uevent = std::fs::read_to_string(path.join("device/uevent")).unwrap_or_default();
-        let hid_id = uevent
-            .lines()
-            .find_map(|l| l.strip_prefix("HID_ID="))
-            .unwrap_or("");
-        let vendor = hid_id.split(':').nth(1).unwrap_or("");
-        if u32::from_str_radix(vendor, 16).ok() != Some(0x0414) {
-            continue;
-        }
-        // USB interface number lives beside bInterfaceNumber under the hid dev.
-        let iface = std::fs::read_to_string(path.join("device/../bInterfaceNumber"))
-            .ok()
-            .and_then(|s| u8::from_str_radix(s.trim(), 16).ok());
-        if iface == Some(2) {
-            let node = path.file_name()?.to_string_lossy().to_string();
-            return Some(Keyboard { path: format!("/dev/{node}") });
-        }
-    }
-    None
 }

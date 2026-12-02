@@ -1,4 +1,4 @@
-//! GigaMate core daemon (Rust) — replaces the PyQt6 tray daemon.
+//! GigaMate core daemon (Rust) — owns the always-on automation and SNI tray.
 
 mod acpi;
 mod automation;

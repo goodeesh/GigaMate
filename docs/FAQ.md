@@ -1,4 +1,4 @@
-# GigaMate 5.1.1 — Frequently Asked Questions (FAQ)
+# GigaMate 5.2.2 — Frequently Asked Questions (FAQ)
 
 ## Contents
 
@@ -15,8 +15,8 @@
 
 ## 1. Hardware Compatibility
 
-### Which laptops are supported by GigaMate 5.1.1?
-GigaMate 5.1.1 targets modern Gigabyte and AORUS laptops whose firmware and keyboard expose standard auto-discoverable interfaces:
+### Which laptops are supported by GigaMate 5.2.2?
+GigaMate 5.2.2 targets modern Gigabyte and AORUS laptops whose firmware and keyboard expose standard auto-discoverable interfaces:
 - **Thermal & Power Profiles:** ACPI `AMW0` device exposing `WMBD(0xED)` in the DSDT (inspected safely via `gigamate_acpi`'s `wmbd_aml` sysfs attribute).
 - **Keyboard Backlighting:** USB/HID keyboards advertising **HID LampArray (`Usage Page 0x59`)** with Reports `1`, `5`, and `6` (zero `pyusb` required).
 - **Battery Charge Threshold:** Exposed via `gigamate_acpi` (`/sys/devices/platform/gigamate_acpi/charge_limit`) or standard Linux `power_supply` sysfs (`charge_control_end_threshold`).
@@ -41,13 +41,13 @@ If your keyboard uses the legacy vendor `0x08` protocol without HID LampArray, o
 
 ### Is upgrading from `v4.5.x` to `v5.0.0` safe? Will my settings survive?
 Yes:
-- Whether you install a native distro package (`apt`, `dnf`, `zypper`, or `pacman`) or run `./install.sh --update` (`gigamate update`), `~/.config/gigamate/config.json` is preserved and `~/.config/gigamate/profiles/` is never deleted.
-- Installing a native package over an older `install.sh` setup automatically cleans up legacy `~/.local/bin/gigamate*` launchers, user units, and `/etc/` rules so nothing shadows the packaged binaries.
+- Whether you install a native distro package (`apt`, `dnf`, `zypper`, or `pacman`) or rebuild from the release source tarball, `~/.config/gigamate/config.json` is preserved and `~/.config/gigamate/profiles/` is never deleted.
+- Installing a native package over an older script-based install automatically cleans up legacy `~/.local/bin/gigamate*` launchers, user units, and `/etc/` rules so nothing shadows the packaged binaries.
 - All common preferences (`colour`, `brightness`, `startup_apply`, `idle_off_enabled`, `idle_timeout_sec`, `charge_limit`, `dgpu_undervolt_*`, `dgpu_power_mode`, `hotkey_overrides`) carry forward cleanly.
-- If `install.sh` detects a pre-LampArray keyboard or missing `WMBD(0xED)` profile table after upgrading, it prints a compatibility banner showing the exact `v4.5.3` rollback command.
+- If the legacy installer detects a pre-LampArray keyboard or missing `WMBD(0xED)` profile table after upgrading, it prints a compatibility banner showing the exact `v4.5.3` rollback command.
 
 ### Why did 5.0.0 drop GTK3 and `AppIndicator3`?
-Previously, GigaMate mixed a GTK3/`AppIndicator3` system tray with a PyQt6 control center and ran automation logic inside the tray process, leading to stale menu labels, `(dGPU off)` lockouts, and heavy C library dependencies. v5.0.0 splits background logic into a pure-Python daemon (`gigamate.daemon`) and wraps it in a stateless PyQt6 `QSystemTrayIcon` (`gigamate.tray`), unifying the entire stack on Python 3.10+ + PyQt6 + `evdev`.
+Previously, GigaMate mixed a GTK3/`AppIndicator3` system tray with a PyQt6 control center and ran automation logic inside the tray process, leading to stale menu labels, `(dGPU off)` lockouts, and heavy C library dependencies. v5.0.0 split background logic into a dedicated daemon with a stateless Qt tray, and v5.2.0 moved that always-on layer to the Rust `gigamate-core` daemon, which owns automation and exposes a StatusNotifierItem tray via `ksni`. GigaMate Center remains a PyQt6 client and talks to the daemon over IPC.
 
 ### How do I roll back to `v4.5.3`?
 ```sh
@@ -93,7 +93,7 @@ The discrete GPU exposes an HDMI/DP HDA audio controller (`.1`). If PipeWire/Wir
 
 ### What if a wake fails, Dynamic Boost drops to 50 W, or PCIe link width is stuck at `x4`?
 1. Run `gigamate gpu status` and `nvidia-smi -q -d POWER` / `cat /sys/bus/pci/devices/<bdf>/current_link_width` (after waking the GPU).
-2. Ensure the updated `gigamate_acpi` module and `/usr/lib/gigamate/gigamate-dgpu-gate` helper from v5.0.0 are installed (`gigamate repair` / `./install.sh --update`).
+2. Ensure the updated `gigamate_acpi` module and `/usr/lib/gigamate/gigamate-dgpu-gate` helper from v5.0.0 are installed (`gigamate repair`, or reinstall `gigamate-dkms` / rebuild from the source tarball).
 3. If the NVIDIA kernel driver wedged mid-transition (`Reason: wedged`), **reboot the laptop** to reset the GPU cleanly — GigaMate pauses further gating retries until reboot so it won't loop on a wedged device.
 
 ---
@@ -101,7 +101,7 @@ The discrete GPU exposes an HDMI/DP HDA audio controller (`.1`). If PipeWire/Wir
 ## 4. GPU Performance & Sleep-Aware V/F Tuning
 
 ### Do V/F undervolt, boost clock cap, and VRAM offset wake a sleeping dGPU?
-**No.** Both GigaMate Center (`GpuPage`) and the background watcher (`gigamate-dgpu-watch` / `gigamate-dgpu.service`) read `/sys/bus/pci/devices/*/power/runtime_status` purely from sysfs and read cached state from disk. NVML is **only** touched while the dGPU is already awake and active (`active`), and offsets are cleared back to stock when idle or before sleep so runtime `D3cold` power saving keeps working normally.
+**No.** Both GigaMate Center (`GpuPage`) and the `gigamate-core` dGPU policy loop read `/sys/bus/pci/devices/*/power/runtime_status` purely from sysfs and read cached state from disk. NVML is **only** touched while the dGPU is already awake and active (`active`), and offsets are cleared back to stock when idle or before sleep so runtime `D3cold` power saving keeps working normally.
 
 ### Why didn't moving a slider on the GPU page change my clocks immediately?
 Moving **Core V/F Offset**, **Max Boost Cap**, or **VRAM Clock** stages changes locally until you click **Apply Tuning** (making a single atomic config update and helper call). Clicking **Reset** beside any individual control immediately resets that control back to stock.
@@ -180,5 +180,5 @@ Include all three of the following when opening an issue at <https://github.com/
 2. Full output of **`gigamate profile report`** (and **`gigamate gpu power probe`** if reporting dGPU gating)
 3. Daemon logs if related to tray, idle sleep, hotkeys, or GPU watcher:
    ```sh
-   journalctl --user -u gigamate.service -u gigamate-dgpu.service -n 100 --no-pager
+   journalctl --user -u gigamate.service -n 100 --no-pager
    ```

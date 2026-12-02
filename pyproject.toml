@@ -40,7 +40,7 @@ Repository = "https://github.com/goodeesh/GigaMate"
 where = ["src"]
 
 [tool.setuptools.dynamic]
-version = {attr = "gigamate.__version__"}
+version = {file = ["VERSION"]}
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]

@@ -91,9 +91,10 @@ fn detect_dmi_identity(battery_present: bool) -> (String, bool) {
 
     if is_gigabyte {
         if let Some(chassis) = read_dmi("chassis_type").and_then(|s| s.parse::<i64>().ok()) {
-            if (3..=7).contains(&chassis) || matches!(chassis, 17 | 23 | 24) {
-                is_gigabyte = false;
-            } else if matches!(chassis, 1 | 2) && !battery_present {
+            let desktop_like = (3..=7).contains(&chassis)
+                || matches!(chassis, 17 | 23 | 24)
+                || (matches!(chassis, 1 | 2) && !battery_present);
+            if desktop_like {
                 is_gigabyte = false;
             }
         }

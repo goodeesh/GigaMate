@@ -120,9 +120,9 @@ pub(crate) fn detect_power_source() -> PowerSourceInfo {
         .map(|v| v == 1);
     let kind = if ac_online && fw_usbc == Some(false) {
         "barrel_ac"
-    } else if usbc_online && (is_pd || fw_usbc == Some(true)) {
-        "usbc_pd"
-    } else if ac_online && fw_usbc == Some(true) {
+    } else if (usbc_online && (is_pd || fw_usbc == Some(true)))
+        || (ac_online && fw_usbc == Some(true))
+    {
         "usbc_pd"
     } else if ac_online {
         "barrel_ac"

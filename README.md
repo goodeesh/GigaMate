@@ -1,8 +1,8 @@
-# GigaMate 5.1.1
+# GigaMate 5.2.2
 
 **Zero-profile automatic hardware discovery and control center for modern Gigabyte & AORUS laptops on Linux.**
 
-GigaMate 5.1.1 discovers your laptop's ACPI power profiles, per-profile Watt limits, 24-bit HID LampArray keyboard lighting, discrete GPU power gate, hardware hotkeys, and battery charge thresholds directly from live firmware and Linux sysfs at startup — **with zero static laptop JSON files, zero manual calibration wizards, zero `pyusb` driver detaching, and a pure-Python + PyQt6 stack (no GTK3 or AppIndicator3 dependencies)**.
+GigaMate 5.2.2 discovers your laptop's ACPI power profiles, per-profile Watt limits, 24-bit HID LampArray keyboard lighting, discrete GPU power gate, hardware hotkeys, and battery charge thresholds directly from live firmware and Linux sysfs at startup — **with zero static laptop JSON files, zero manual calibration wizards, zero `pyusb` driver detaching, and a Rust core daemon + PyQt6 control center (no GTK3 or AppIndicator3 dependencies)**.
 
 ---
 
@@ -59,14 +59,17 @@ GigaMate Center automatically follows your desktop's **Dark & Light color scheme
 
 ---
 
-## What's New in 5.1.1
+## What's New in 5.2.x
+
+- **Rust core daemon (`gigamate-core`):** the always-on backend now lives in a single Rust process that owns AC/battery automation, idle backlight, hardware hotkeys, dGPU rail policy and NVML tuning, battery calibration, USB-C PD budgeting, the IPC socket, and a StatusNotifierItem tray (via `ksni`). GigaMate Center remains a PyQt6 client.
+- **Native CLI and helpers:** `gigamate`, `gigamate-dgpu-gate`, `gigamate-dgpu-nvml`, and `gigamate-repair` are Rust binaries; `gigamate state dump` exposes desired, observed, and gate state as JSON.
+- **Parity and reliability fixes:** the USB-C budget no longer takes over the fan profile, charge-cap enforcement only runs while enabled, resume/AC-return re-asserts correctly, and profile cycling matches the previous behavior.
+
+## What's New in 5.1.x
 
 - **Keyboard backlight idle timeout keeps working after a profile switch:** an AC/DC profile change repaints the keyboard in the new profile colour without any user input, which used to leave the idle monitor latched in its "idle" state — the panel stayed lit until the next keypress. The monitor now re-asserts the off state once per idle timeout, and an automatic profile switch while the panel is idle-dimmed keeps it dark instead of flashing on.
-
-## What's New in 5.1.0
-
 - **AC profile switching after a gated dGPU wakes up:** plugging in AC while the dGPU rail was gated off no longer leaves the laptop on the battery profile. The deferred AC profile now waits out the rail-on transition (10-45 s) instead of expiring on a fixed 20 s wall clock, and a missed switch is logged instead of failing silently.
-- **Display refreshes can no longer eat an AC edge:** tray/menu refreshes that do not run automation leave the AC state shadow untouched, so a background repaint between two polls can no longer hide a plug event from the profile automation.
+- **Display refreshes can no longer eat an AC edge:** background display refreshes that do not run automation leave the AC state shadow untouched, so a repaint between two polls can no longer hide a plug event from the profile automation.
 
 ## What's New in 5.0.1
 
@@ -80,13 +83,13 @@ GigaMate Center automatically follows your desktop's **Dark & Light color scheme
 
 - **Zero-Profile Firmware & HID Discovery:** Inspects `WMBD(0xED)` AML bytecode and `\_SB.NPCF` via `gigamate_acpi` (`wmbd_aml`), validates BIOS support automatically, and discovers 2, 3, or 4 firmware profiles plus per-profile CPU sustained/burst, GPU TGP, Dynamic Boost, and combined Watt limits.
 - **Aero Instrument UI with Dark & Light Modes:** Responsive Material-inspired interface with circular thermal arc gauges, thermal sparklines, interactive Power Envelope budget bars, live V/F curve plots, Battery Tank meter, and automatic KDE/GNOME **Dark & Light** theme following.
-- **Pure-Python Daemon & Stateless PyQt6 System Tray:** Replaced the legacy GTK3 / `AppIndicator3` monolith with `gigamate.daemon` + Qt6 `QSystemTrayIcon` (zero `PyGObject` or GTK3 dependency required).
+- **Dedicated Daemon & Stateless Qt System Tray:** Replaced the legacy GTK3 / `AppIndicator3` monolith with a dedicated background daemon plus a Qt system tray icon (zero `PyGObject` or GTK3 dependency required).
 - **dGPU Power Gate & Recovery (`Optimus` / `ECO` / `Auto`):**
   - Wakes suspended NVIDIA GPUs cleanly before stopping `nvidia-powerd`, verifies zero open `/dev/nvidia*` or ALSA holders, removes PCI functions before cutting ACPI power, and supports interactive holder confirmation (`DgpuGateConfirmDialog`).
   - Restores full PCIe link width (up to Gen4 `x8` / `x16`) on wake via autoprobe pause + unbound-only SBR/LNKCTL retrain + AERO X16 `PG00._ON` timeout recovery.
 - **Sleep-Aware NVIDIA V/F Tuning:** Core V/F curve offset (`0..+255 MHz`), Boost clock cap flattening, and VRAM clock offset (`-1000..+2000 MHz`) applied only while the dGPU is awake and paused cleanly when sleeping or gated off.
 - **Opt-In USB-C PD Power Budget:** Safely overrides NVIDIA's 30 W "Undersized Power Source" cap on `>= 90 W` USB-C PD chargers with a configurable `15%–25%` system safety buffer (default `25%`), bounded CPU <-> GPU power split, closed-loop battery drain auto-trim, and stock restoration on unplug.
-- **Hardware Hotkeys & Native Multi-Distro Packages:** Built-in Fn keyboard backlight cycling (`Off` / `15%` / `50%` / `100%`) with OSD feedback, plus GPG-signed native `apt`, `dnf`, `zypper`, and `pacman` repositories with transparent migration from `install.sh`.
+- **Hardware Hotkeys & Native Multi-Distro Packages:** Built-in Fn keyboard backlight cycling (`Off` / `15%` / `50%` / `100%`) with OSD feedback, plus GPG-signed native `apt`, `dnf`, `zypper`, and `pacman` repositories with transparent migration from the legacy script installer.
 - **Automation Hub & Wayland Idle Intelligence:**
   - **Off / Follow System / GigaMate-Driven** AC/Battery rule engine with locked system power sync in GigaMate-Driven mode and reversible TLP / KDE PowerDevil / `power-profiles-daemon` hand-off.
   - **Built-in keyboard & touchpad only** idle mode (plus `/dev/hidraw*` `input0` bypass for **Toshy** / `xwaykeyz`) so docked external keyboards don't unexpectedly trigger laptop backlight wake.
@@ -96,12 +99,12 @@ GigaMate Center automatically follows your desktop's **Dark & Light color scheme
 
 ## Installation & Upgrading
 
-GigaMate 5.0+ can be installed two ways. Both install the same components — the app, `gigamate-dkms`, udev/polkit rules, desktop entries and user services — so pick the path that matches how you want updates delivered.
+GigaMate 5.2+ is distributed as native packages for Arch, Debian/Ubuntu, Fedora, and openSUSE, plus a release source tarball for distributions without a native package (Void, Gentoo, NixOS, aarch64) or users who prefer to build from source. Both paths install the same components — the app, the `gigamate-core` daemon, `gigamate-dkms`, udev/polkit rules, desktop entries, and user services.
 
-| | **Native package (recommended)** | **`install.sh` (from source)** |
+| | **Native package (recommended)** | **Source tarball (manual)** |
 | :-- | :-- | :-- |
-| Install | one command per distro below | one `curl \| bash` command |
-| Updates | your distro's package manager | `gigamate update` |
+| Install | one command per distro below | extract the release tarball and run `packaging/stage.sh` |
+| Updates | your distro's package manager | repeat the build/install steps with the new tag |
 | Adds a repository | yes — releases arrive with system updates | no |
 
 ### Option 1 — Native packages (recommended)
@@ -133,61 +136,64 @@ sudo rpm --import https://goodeesh.github.io/GigaMate/repo/gigamate.asc && sudo 
 ```
 
 > [!TIP]
-> **Migrating from `install.sh`?** Just install the native `gigamate` package above. The package post-install hook automatically cleans up legacy `install.sh` files (`~/.local/bin/gigamate*` including `pipx` symlinks, user systemd units, udev/polkit rules, and old DKMS entries) while **preserving `~/.config/gigamate/`** intact. On Arch/CachyOS, pass `--overwrite '/usr/lib/gigamate/*,/usr/share/polkit-1/actions/org.gigamate.*,/usr/src/gigamate_acpi-*/*'` to `pacman` on the first migration so it cleanly takes ownership of the files previously placed by `install.sh`.
+> **Migrating from the legacy script installer?** Just install the native `gigamate` package above. The package post-install hook automatically cleans up files left by the retired script installer (`~/.local/bin/gigamate*` including `pipx` symlinks, user systemd units, udev/polkit rules, and old DKMS entries) while **preserving `~/.config/gigamate/`** intact. On Arch/CachyOS, pass `--overwrite '/usr/lib/gigamate/*,/usr/share/polkit-1/actions/org.gigamate.*,/usr/src/gigamate_acpi-*/*'` to `pacman` on the first migration so it cleanly takes ownership of the files previously placed by that installer.
 
-### Option 2 — One-line installer (`install.sh`)
+### Option 2 — Source tarball (distros without native packages)
 
-For unsupported distros or source checkouts. It fetches the latest stable release tarball (verifying the published checksum), installs distro dependencies with `sudo`, installs GigaMate via `pipx`, builds the DKMS module, installs udev/polkit rules, desktop entries and the dGPU helpers, then enables and starts the user services.
-
-It does **not** add a native package repository. Updates are handled by:
+Use this path on **Void Linux, Gentoo, NixOS, aarch64**, or any distribution without a native GigaMate package. Install the build dependencies for your distro first: Python 3.10+ with PyQt6, a Rust toolchain, `dkms`, your kernel headers, and the usual C build tools. Then download a tagged release, verify its published checksum, and stage the install trees:
 
 ```sh
-gigamate update
+VERSION=5.2.2
+curl -fL -o gigamate.tar.gz "https://github.com/goodeesh/GigaMate/archive/refs/tags/v${VERSION}.tar.gz"
+curl -fsSL -o gigamate.tar.gz.sha256 "https://github.com/goodeesh/GigaMate/releases/download/v${VERSION}/gigamate.tar.gz.sha256"
+sha256sum -c gigamate.tar.gz.sha256
+tar xf gigamate.tar.gz
+cd "GigaMate-${VERSION}"
+
+# Build the app and DKMS trees into a staging directory
+./packaging/stage.sh "${VERSION}" /tmp/gigamate-stage
 ```
 
-Install with:
+Install the staged trees system-wide and register the ACPI module:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/goodeesh/GigaMate/main/install.sh | bash
+sudo cp -a /tmp/gigamate-stage/app/usr/. /usr/
+sudo cp -a /tmp/gigamate-stage/dkms/usr/. /usr/
+sudo dkms add -m gigamate_acpi -v "${VERSION}"
+sudo dkms build -m gigamate_acpi -v "${VERSION}"
+sudo dkms install -m gigamate_acpi -v "${VERSION}" --force
+
+sudo udevadm control --reload-rules && sudo udevadm trigger
+systemctl --user daemon-reload
+systemctl --user enable --now gigamate.service
 ```
-
-<details>
-<summary><strong>Prefer to clone and inspect the script first?</strong></summary>
-
-```sh
-git clone https://github.com/goodeesh/GigaMate.git
-cd GigaMate
-./install.sh
-```
-
-</details>
 
 > [!NOTE]
-> Run `install.sh` as your **normal desktop user** (never with `sudo ./install.sh`). The script installs Python packages and systemd user units in user space, and only invokes `sudo` for system dependencies, DKMS module build, `/etc/udev/rules.d/`, and `/usr/lib/gigamate/` helpers.
+> NixOS and other immutable distributions should reuse the staged trees in their own package recipe instead of copying into `/usr`. The Arch `PKGBUILD` in [`packaging/arch/`](packaging/arch/) is a compact reference for the file layout and runtime dependencies.
 
 ### Updating
 
-- **Native packages:** update through your distro's package manager (`sudo pacman -Syu`, `sudo apt update && sudo apt upgrade`, `sudo dnf upgrade gigamate gigamate-dkms`, or `sudo zypper update gigamate gigamate-dkms`). When a new release is available, the GigaMate tray shows the exact command for your install method.
-- **`install.sh` installs:** run `gigamate update`, or from a local checkout `git pull && ./install.sh --update`.
+- **Native packages:** update through your distro's package manager (`sudo pacman -Syu`, `sudo apt update && sudo apt upgrade`, `sudo dnf upgrade gigamate gigamate-dkms`, or `sudo zypper update gigamate gigamate-dkms`). When a new release is available, GigaMate Center shows the latest version.
+- **Source tarball:** download the new tag and repeat the staging/install steps above. Your `~/.config/gigamate/config.json` and profiles are preserved.
 
-### Upgrading from `v4.5.x` → `v5.0.x`
+### Upgrading from `v4.5.x` → `v5.x`
 
-Upgrading (either by installing a native `v5.1.1` package over your existing `install.sh` setup, or via `gigamate update`) preserves `~/.config/gigamate/config.json` (your colour, brightness, charge threshold, GPU offsets, and idle settings) and leaves your old `~/.config/gigamate/profiles/` folder untouched on disk in case you ever decide to roll back.
+Upgrading (by installing a native `v5.2.2` package over your existing setup, or by rebuilding from the source tarball) preserves `~/.config/gigamate/config.json` (your colour, brightness, charge threshold, GPU offsets, and idle settings) and leaves your old `~/.config/gigamate/profiles/` folder untouched on disk in case you ever decide to roll back.
 
 **What changes automatically during the upgrade:**
-1. System packages switch from GTK3/`AppIndicator3`/`pyusb` to **PyQt6** (native installs clean up legacy `install.sh` user/system files; `install.sh` upgrades migrate into an isolated `--system-site-packages` `pipx` environment).
+1. The always-on backend moves from the legacy GTK3/`AppIndicator3`/`pyusb` stack to the Rust `gigamate-core` daemon plus a PyQt6 GigaMate Center (native installs clean up legacy script-installer user/system files).
 2. `gigamate_acpi` rebuilds via DKMS for every installed kernel (running kernel first) and prunes stale unreferenced DKMS versions.
-3. If `install.sh` detects a **pre-LampArray keyboard** or a **non-`WMBD(0xED)` BIOS**, it displays a prominent compatibility notice at the end with the exact `v4.5.3` rollback command.
+3. If the old installer detects a **pre-LampArray keyboard** or a **non-`WMBD(0xED)` BIOS**, it prints a compatibility notice with the exact `v4.5.3` rollback command.
 
 ### Rolling Back to `v4.5.3`
 
-If you own a pre-2025 laptop or prefer `v4.5.x`, roll back cleanly at any time:
+If you own a pre-2025 laptop or prefer `v4.5.x`, roll back at any time using the legacy installer published with that release:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/goodeesh/GigaMate/v4.5.3/install.sh | bash -s -- --tag v4.5.3
 ```
 
-Because GigaMate 5.0 preserves unknown `v4.x` keys on disk inside `config.json` and never deletes `~/.config/gigamate/profiles/`, rolling back restores your `v4.5.3` configuration automatically.
+Because GigaMate 5.x preserves unknown `v4.x` keys on disk inside `config.json` and never deletes `~/.config/gigamate/profiles/`, rolling back restores your `v4.5.3` configuration automatically.
 
 ### Secure Boot Systems
 
@@ -202,10 +208,24 @@ Reboot and choose **Enroll MOK** in the EFI prompt. After kernel upgrades, if th
 ### Uninstalling
 
 - **Native packages:** Remove `gigamate` and `gigamate-dkms` with your package manager (e.g. `sudo pacman -Rns gigamate gigamate-dkms`, `sudo apt remove gigamate gigamate-dkms`, `sudo dnf remove gigamate gigamate-dkms`, or `sudo zypper rm gigamate gigamate-dkms`).
-- **`install.sh` installs:**
+- **Source tarball:** stop the service, remove the DKMS module, then delete the staged files:
   ```sh
-  ./uninstall.sh
+  systemctl --user disable --now gigamate.service 2>/dev/null || true
+  sudo dkms remove -m gigamate_acpi -v 5.2.2 --all
+  sudo rm -rf /usr/lib/gigamate /usr/src/gigamate_acpi-5.2.2
+  sudo rm -f /usr/bin/gigamate /usr/bin/gigamate-core /usr/bin/gigamate-center \
+    /usr/lib/systemd/user/gigamate.service /usr/lib/modules-load.d/gigamate_acpi.conf \
+    /usr/lib/udev/rules.d/70-gigamate.rules /usr/lib/udev/rules.d/99-gigamate-dgpu-ac.rules \
+    /usr/lib/udev/rules.d/99-gigamate-smartshift.rules \
+    /usr/share/polkit-1/actions/org.gigamate.*.policy \
+    /usr/share/polkit-1/rules.d/50-gigamate.rules \
+    /usr/share/applications/gigamate*.desktop
+  sudo rm -f /usr/share/icons/hicolor/scalable/apps/gigamate*.svg \
+    /usr/share/icons/hicolor/scalable/apps/checkbox-checked.svg
+  sudo udevadm control --reload-rules && sudo udevadm trigger
+  systemctl --user daemon-reload
   ```
+- **Legacy script installs:** run `./uninstall.sh` from the release that installed it (kept for one release).
 
 Remove remaining user configuration (optional):
 
@@ -221,33 +241,30 @@ Run `gigamate --help` or `gigamate <subcommand> --help` for full options.
 
 | Command | Description |
 | :--- | :--- |
-| `gigamate center` *(or `gigamate gui`)* | Launch **GigaMate Center** GUI |
-| `gigamate tray` | Start the PyQt6 system tray & automation daemon |
-| `gigamate status` | Show model, keyboard RGB, ACPI temperatures/fans, active profile, Watt limits & dGPU state |
+| `gigamate center` | Launch or focus **GigaMate Center** |
+| `gigamate tray` / `gigamate daemon` | Start the `gigamate-core` daemon (SNI tray + automation) |
+| `gigamate status` | Show the live hardware snapshot (temperatures, fans, profile, Watt limits, RGB & dGPU state) as JSON |
+| `gigamate state [dump]` | Dump daemon state (desired, observed, and power-gate state) as JSON |
 | `gigamate doctor` | Run full diagnostics (`gigamate_acpi`, `wmbd_aml`, `diagnose_lamparray`, udev ACLs, polkit, services) |
-| `gigamate detect [--acpi]` | Detect keyboard HID and probe ACPI interfaces |
-| `gigamate profile [NAME \| set NAME \| cycle \| report]` | Show, set (`quiet`/`balanced`/`performance`/`gaming`), cycle, or print hardware discovery report |
-| `gigamate rgb static <COLOUR\|#RRGGBB> [5..100]` | Set 24-bit keyboard colour and brightness percentage (`0` turns off) |
+| `gigamate profile set <0..3\|NAME>` / `next` / `report` | Set (`quiet`/`balanced`/`performance`/`gaming`), cycle, or print the hardware discovery report |
+| `gigamate rgb set\|static <#RRGGBB> [5..100]` | Set 24-bit keyboard colour and brightness percentage (`0` turns off) |
 | `gigamate rgb off` | Turn keyboard backlight off |
-| `gigamate rgb detect` / `gigamate rgb cycle` | Scan for LampArray keyboards or cycle palette colours |
 | `gigamate rgb brightness-cycle` | Cycle keyboard backlight brightness (`Off` / `15%` / `50%` / `100%`) with OSD |
-| `gigamate rgb idle <off\|10\|30\|60\|120\|300\|900>` | Configure keyboard idle auto-off timeout in seconds |
+| `gigamate rgb diagnose` | Diagnose HID LampArray keyboard detection |
 | `gigamate gpu status` | Show discrete GPU state, runtime PM, power gate & Dynamic Boost / SmartShift |
-| `gigamate gpu power <status\|optimus\|eco\|auto\|off\|on\|probe\|sync>` | Manage dGPU power gate (`--live-test` with `probe`; `--force-close` with `off`/`eco`/`auto`) |
-| `gigamate gpu usbc-budget [status\|on\|off\|set W\|buffer PCT]` | Manage opt-in USB-C PD power budget (`30–150 W` GPU target, `15–25%` buffer) |
-| `gigamate gpu undervolt [0..255\|off\|status]` | Configure sleep-aware NVIDIA Core V/F offset (`--probe`, `--auto`, `--no-auto`) |
-| `gigamate gpu maxclock [MHz\|off\|status]` | Configure sleep-aware NVIDIA boost clock cap (`--probe`) |
-| `gigamate gpu memoffset [-1000..2000\|off\|status]` | Configure sleep-aware NVIDIA VRAM V/F offset (`--probe`) |
-| `gigamate battery [--limit 40..100] [--topup \| --cancel-topup]` | View battery health, set charge cap, run 100% top-up, or configure `--auto-topup on\|off` |
-| `gigamate hotkeys [list \| watch]` | Inspect hardware hotkey signatures or stream raw HID events |
-| `gigamate repair [--status]` | Rebuild and reload `gigamate_acpi` for the running kernel via polkit helper |
-| `gigamate update [--check] [--yes]` | Check for or apply updates from GitHub releases |
+| `gigamate gpu mode <optimus\|eco\|auto>` | Set the dGPU power mode |
+| `gigamate gpu gate off [--force]\|on\|cancel` | Control the dGPU PCI power gate |
+| `gigamate gpu usbc-budget` | Show opt-in USB-C PD power-budget state (`30–150 W` GPU target, `15–25%` buffer) |
+| `gigamate gpu tune apply\|reset` | Apply or reset sleep-aware NVIDIA V/F tuning (Core, boost cap, VRAM) |
+| `gigamate battery limit <40..100>` / `off` / `topup start\|cancel` | Set/disable the charge cap or run a 100% top-up |
+| `gigamate repair [status]` | Rebuild and reload `gigamate_acpi` for the running kernel via polkit helper |
+| `gigamate version` | Print the installed version |
 
 ---
 
 ## Documentation
 
-- **[User Guide](docs/USER_GUIDE.md)** — Walkthrough of every page, setting, tray menu action, and workflow.
+- **[User Guide](docs/USER_GUIDE.md)** — Walkthrough of every page, setting, tray behavior, and workflow.
 - **[Frequently Asked Questions (FAQ)](docs/FAQ.md)** — Hardware support, `v4.5.x` upgrades, dGPU Power Gate safety, Wayland/Toshy idle detection, TLP/PowerDevil sync, and troubleshooting.
 - **[Hardware Discovery Architecture](docs/HARDWARE_DISCOVERY.md)** — Deep dive into `WMBD(0xED)` AML parsing, `NPCF`, HID LampArray, dGPU PCIe/ACPI topology, and safety guards.
 - **[RGB Protocol Notes](docs/RGB_PROTOCOL.md)** — HID LampArray `Usage Page 0x59` report layout, udev `uaccess` permissions, and historical `0x08` reference.

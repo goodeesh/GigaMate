@@ -64,7 +64,7 @@ fn py_escape(value: &str) -> String {
             '\u{0c}' => out.push_str("\\f"),
             c => {
                 let n = c as u32;
-                if n < 0x20 || n > 0x7e {
+                if !(0x20..=0x7e).contains(&n) {
                     if n <= 0xffff {
                         out.push_str(&format!("\\u{:04x}", n));
                     } else {
@@ -297,7 +297,7 @@ fn find_source(usr_src: &str) -> (Option<String>, Option<String>) {
             continue;
         }
         let key = version_key(&name[SRC_PREFIX.len()..]);
-        if best.as_ref().map_or(true, |(_, best_key)| key > *best_key) {
+        if best.as_ref().is_none_or(|(_, best_key)| key > *best_key) {
             best = Some((name, key));
         }
     }
@@ -523,7 +523,7 @@ fn cmd_repair() -> i32 {
                     module_loaded(),
                     &steps,
                     "gigamate_acpi module source not found under /usr/src. \
-                     Re-run install.sh to install the kernel module, then repair again.",
+                     Reinstall the gigamate-dkms package (or rebuild from the source tarball), then repair again.",
                 ),
                 2,
             )

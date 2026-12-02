@@ -14,6 +14,8 @@ pub fn state_path() -> PathBuf {
     runtime_dir().join(format!("gigamate-state-{}.json", uid()))
 }
 
+// Retained for the upcoming UI/IPC GPU status surface.
+#[allow(dead_code)]
 pub fn gpu_bdf() -> Option<String> {
     let entries = std::fs::read_dir("/sys/bus/pci/devices").ok()?;
     for entry in entries.flatten() {
@@ -29,6 +31,8 @@ pub fn gpu_bdf() -> Option<String> {
     None
 }
 
+// Retained for the upcoming UI/IPC GPU status surface.
+#[allow(dead_code)]
 pub fn gpu_runtime_status() -> Option<String> {
     let bdf = gpu_bdf()?;
     read_trim(&Path::new("/sys/bus/pci/devices").join(bdf).join("power/runtime_status"))

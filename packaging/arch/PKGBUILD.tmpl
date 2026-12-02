@@ -12,7 +12,7 @@ source=("@SOURCE_URL@")
 sha256sums=('@SOURCE_SHA256@')
 
 build() {
-    "$srcdir/@SRC_SUBDIR@/packaging/stage.sh" "$pkgver" "@INSTALL_METHOD@" "$srcdir/stage"
+    "$srcdir/@SRC_SUBDIR@/packaging/stage.sh" "$pkgver" "$srcdir/stage"
 }
 
 package_gigamate() {

@@ -147,6 +147,9 @@ pub fn on_active(state: &mut BacklightState, cfg: &JsonValue) -> Option<Backligh
 }
 
 /// After a profile switch the panel was repainted; keep the idle dim dark.
+// Used by the backlight unit tests; the profile-switch caller lands with the
+// upcoming UI/IPC work.
+#[allow(dead_code)]
 pub fn on_profile_applied(
     state: &BacklightState,
     _cfg: &JsonValue,

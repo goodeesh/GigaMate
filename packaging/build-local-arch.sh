@@ -8,11 +8,11 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 if [[ $# -ge 1 && -n "$1" ]]; then
     VERSION="$1"
 else
-    VERSION="$(sed -nE 's/^__version__[[:space:]]*=[[:space:]]*["'\'']([^"'\'']+)["'\'']/\1/p' "$REPO_ROOT/src/gigamate/__init__.py" | head -n 1)"
+    VERSION="$(tr -d '[:space:]' < "$REPO_ROOT/VERSION")"
 fi
 
 if [[ -z "$VERSION" ]]; then
-    echo "Error: could not determine version from src/gigamate/__init__.py" >&2
+    echo "Error: could not determine version from $REPO_ROOT/VERSION" >&2
     exit 1
 fi
 
@@ -55,7 +55,6 @@ sed \
     -e "s|@SOURCE_URL@|${TARBALL_NAME}|g" \
     -e "s|@SOURCE_SHA256@|${SHA256}|g" \
     -e "s|@SRC_SUBDIR@|${SRC_SUBDIR}|g" \
-    -e "s|@INSTALL_METHOD@|pacman|g" \
     "$REPO_ROOT/packaging/arch/PKGBUILD.tmpl" > "$BUILD_DIR/PKGBUILD"
 
 cp "$REPO_ROOT/packaging/arch/gigamate.install" "$BUILD_DIR/gigamate.install"

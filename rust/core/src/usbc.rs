@@ -102,6 +102,8 @@ fn round_pct(watts: i64, pct: i64) -> i64 {
     ((watts as f64) * (pct as f64 / 100.0)).round() as i64
 }
 
+// Envelope inputs mirror the caller's config/sysfs fields one-to-one.
+#[allow(clippy::too_many_arguments)]
 fn compute_budget_envelope(
     detected_w: Option<i64>,
     default_tgp_w: Option<i64>,
@@ -741,12 +743,10 @@ impl Usbc {
 
         let desired_raw = cfg_i64(&cfg, "usbc_gpu_budget_w")
             .filter(|v| *v != 0)
-            .unwrap_or_else(|| {
-                if env.default_gpu_w != 0 {
-                    env.default_gpu_w
-                } else {
-                    55
-                }
+            .unwrap_or(if env.default_gpu_w != 0 {
+                env.default_gpu_w
+            } else {
+                55
             });
         let (target_gpu_w, target_cpu_w, ladder) = if env.supported {
             let (gpu, cpu) = clamp_split(desired_raw, &env);
@@ -764,10 +764,9 @@ impl Usbc {
             && runtime == "active";
 
         let trim_max_level = ladder.len().saturating_sub(1) as i64;
-        let mut mode = "off".to_string();
+        let mode: String;
 
-        if !should_engage {
-            if self.applied {
+        if !should_engage {            if self.applied {
                 // Never act while the rail is gated; keep the applied budget
                 // tracked so the stock profile is restored once it wakes.
                 if !gated {

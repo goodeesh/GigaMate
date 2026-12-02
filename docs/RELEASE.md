@@ -57,7 +57,7 @@ Build `gigamate` and `gigamate-dkms` locally from your working tree into `dist/a
 ./packaging/build-local-arch.sh
 ```
 
-To live-test installation (or migration from `install.sh`) on CachyOS/Arch:
+To live-test installation (or migration from the legacy script installer) on CachyOS/Arch:
 
 ```sh
 # Optional pre-test config snapshot (migration never deletes ~/.config/gigamate)
@@ -69,7 +69,7 @@ sudo pacman -U dist/arch/gigamate-dkms-*.pkg.tar.zst dist/arch/gigamate-[0-9]*.p
 # Verify DKMS, CLI, user services, and doctor diagnostics
 which gigamate
 dkms status
-systemctl --user status gigamate.service gigamate-dgpu.service
+systemctl --user status gigamate.service
 gigamate doctor
 ```
 
@@ -89,14 +89,15 @@ This executes `build-packages` and `verify-packages` (running `./packaging/test-
 
 ## 3. Cutting a Release
 
-1. **Bump version** in [`src/gigamate/__init__.py`](../src/gigamate/__init__.py) (`__version__ = "X.Y.Z"`), and update any release notes / `README.md` version references if needed.
+1. **Bump the version** in [`VERSION`](../VERSION), [`src/gigamate/__init__.py`](../src/gigamate/__init__.py) (`__version__ = "X.Y.Z"`), [`rust/Cargo.toml`](../rust/Cargo.toml) (`[workspace.package] version`), and `src/gigamate_acpi/dkms.conf` (`PACKAGE_VERSION`). Update any release notes / `README.md` version references if needed.
 2. **Run local tests** to confirm a clean tree:
    ```sh
-   pytest -q
+   QT_QPA_PLATFORM=offscreen python -m pytest tests/ -q
+   cargo test --manifest-path rust/Cargo.toml --workspace
    ```
 3. **Commit, tag, and push:**
    ```sh
-   git add src/gigamate/__init__.py
+   git add VERSION src/gigamate/__init__.py rust/Cargo.toml rust/Cargo.lock src/gigamate_acpi/dkms.conf
    git commit -m "chore(release): bump version to vX.Y.Z"
    git tag -a vX.Y.Z -m "GigaMate vX.Y.Z"
    git push origin main vX.Y.Z
@@ -104,7 +105,7 @@ This executes `build-packages` and `verify-packages` (running `./packaging/test-
 
 ### What CI Does Automatically on `v*` Tags
 
-1. **`build-packages`**: Builds `.deb` (Debian/Ubuntu), `.rpm` (Fedora & openSUSE), `.pkg.tar.zst` (Arch), `install.sh.sha256`, `gigamate.tar.gz.sha256`, and `SHA256SUMS`.
+1. **`build-packages`**: Builds `.deb` (Debian/Ubuntu), `.rpm` (Fedora & openSUSE), `.pkg.tar.zst` (Arch), `gigamate.tar.gz.sha256`, and `SHA256SUMS`.
 2. **`verify-packages`**: Runs `./packaging/test-containers.sh` in clean containers for `ubuntu`, `fedora`, `opensuse`, and `arch` (install, migration check, CLI smoke test, and uninstall).
 3. **`publish-release`**: Creates or updates the GitHub Release for `vX.Y.Z` and uploads all packages and checksums. Tags containing `-a`, `-b`, `-rc`, `alpha`, or `beta` are automatically marked as **prereleases**.
 4. **`publish-repos`** *(stable tags only, requires `GPG_PRIVATE_KEY`)*: Signs all packages and repository metadata via `./packaging/publish-repos.sh` and deploys the static tree to the `gh-pages` branch.
@@ -121,11 +122,12 @@ If anything fails or looks wrong during local verification, a prerelease, or a r
 # 1. Remove the native packages (pacman removes /usr files and DKMS hook removes module)
 sudo pacman -Rns gigamate gigamate-dkms
 
-# 2. Switch back to a known-good branch or tag and re-run install.sh
+# 2. Switch back to a known-good branch or tag and rebuild/reinstall the native packages
 git checkout main
-./install.sh
+./packaging/build-local-arch.sh
+sudo pacman -U dist/arch/gigamate-dkms-*.pkg.tar.zst dist/arch/gigamate-[0-9]*.pkg.tar.zst
 
-# 3. Restore config backup only if needed (install.sh already preserves ~/.config/gigamate)
+# 3. Restore config backup only if needed (the package hook already preserves ~/.config/gigamate)
 # cp -a ~/.config/gigamate.pre-pkg-backup/. ~/.config/gigamate/
 ```
 
@@ -153,4 +155,4 @@ git checkout main
      git push --force-with-lease origin gh-pages
      git checkout main
      ```
-   - Or, if no prior stable repo existed yet, disable GitHub Pages temporarily in **Settings → Pages** and ship via `install.sh` with zero user impact.
+   - Or, if no prior stable repo existed yet, disable GitHub Pages temporarily in **Settings → Pages** and ship the packages directly through the GitHub Release assets with zero user impact.

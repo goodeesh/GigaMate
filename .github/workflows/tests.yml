@@ -6,6 +6,21 @@ on:
     branches: [main]
 
 jobs:
+  rust:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust stable + clippy
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - name: Rust tests
+        run: |
+          cargo test --manifest-path rust/Cargo.toml --workspace
+      - name: Rust clippy (deny warnings)
+        run: |
+          cargo clippy --manifest-path rust/Cargo.toml --workspace --all-targets -- -D warnings
+
   test:
     # Pinned rather than ubuntu-latest: when the `latest` alias rolled over to
     # Ubuntu 26.04, actions/python-versions had no builds for the older
@@ -29,9 +44,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            libegl1 libgl1 libxkbcommon-x11-0 \
-            python3-gi gir1.2-gtk-3.0 gir1.2-appindicator3-0.1 \
-            python3-usb python3-evdev
+            libegl1 libgl1 libxkbcommon-x11-0
 
       - name: Install dependencies
         run: |
@@ -41,11 +54,11 @@ jobs:
 
       - name: Run tests
         run: |
-          python -m pytest tests/ -v -rs --strict-markers
+          QT_QPA_PLATFORM=offscreen python -m pytest tests/ -v -rs --strict-markers
 
-      - name: Verify daemon and tray imports
+      - name: Verify UI import
         run: |
-          QT_QPA_PLATFORM=offscreen python -c "import gigamate.daemon, gigamate.tray; print('daemon + tray imports OK')"
+          QT_QPA_PLATFORM=offscreen python -c "import gigamate.ui; print('UI import OK')"
 
   lint:
     runs-on: ubuntu-latest
@@ -58,13 +71,6 @@ jobs:
         run: |
           pip install ruff
           ruff check src tests --select E9,F63,F7,F82
-
-      - name: "Ruff (controllers: no silent failures)"
-        # Scoped to the new controllers package: repo-wide S110 would fail on
-        # ~95 pre-existing bare `except: pass` sites. The `|| true` is removed
-        # when the package is created (plan task T2a.1).
-        run: |
-          ruff check src/gigamate/controllers --select S110,BLE001 || true
 
   kernel-module:
     runs-on: ubuntu-latest

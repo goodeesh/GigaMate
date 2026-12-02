@@ -1,21 +1,19 @@
 #!/usr/bin/env bash
 # Canonical FHS staging script for GigaMate native packages (deb, rpm, pacman).
-# Usage: packaging/stage.sh <version> <install-method> <out-dir>
+# Usage: packaging/stage.sh <version> <out-dir>
 set -euo pipefail
 
 usage() {
-    echo "Usage: $0 <version> <install-method> <out-dir>" >&2
-    echo "  <install-method>: apt | dnf | zypper | pacman" >&2
+    echo "Usage: $0 <version> <out-dir>" >&2
 }
 
-if [[ $# -ne 3 ]]; then
+if [[ $# -ne 2 ]]; then
     usage
     exit 2
 fi
 
 VERSION="$1"
-INSTALL_METHOD="$2"
-OUT_DIR="$3"
+OUT_DIR="$2"
 
 if [[ -z "$VERSION" ]]; then
     echo "Error: <version> must be non-empty" >&2
@@ -28,15 +26,6 @@ if [[ ! "$VERSION" =~ ^[A-Za-z0-9._~+-]+$ ]]; then
     usage
     exit 2
 fi
-
-case "$INSTALL_METHOD" in
-    apt|dnf|zypper|pacman) ;;
-    *)
-        echo "Error: invalid <install-method>: '$INSTALL_METHOD'" >&2
-        usage
-        exit 2
-        ;;
-esac
 
 if [[ -z "$OUT_DIR" ]]; then
     echo "Error: <out-dir> must be non-empty" >&2
@@ -63,11 +52,7 @@ find "$APP/usr/lib/gigamate/py" -type f \( -name '*.pyc' -o -name '*.pyo' \) -de
 find "$APP/usr/lib/gigamate/py" -type d -exec chmod 0755 {} +
 find "$APP/usr/lib/gigamate/py" -type f -exec chmod 0644 {} +
 
-# 2. Install-method marker
-printf '%s\n' "$INSTALL_METHOD" > "$APP/usr/lib/gigamate/install-method"
-chmod 0644 "$APP/usr/lib/gigamate/install-method"
-
-# 3. Executable Python launchers in /usr/bin/
+# 2. Executable Python launchers in /usr/bin/
 write_launcher() {
     local name="$1"
     local module="$2"
@@ -95,48 +80,54 @@ EOF
 
 write_launcher "gigamate-center" "gigamate.ui" "run_gui"
 
-# 4. Rust CLI, unified core daemon, and privileged helpers
+# 3. Rust CLI, unified core daemon, and privileged helpers
+# Build online by default so a cold checkout can fetch crates; set
+# CARGO_OFFLINE=1 to force a fully offline (pre-populated) build.
 RUST_TARGET="$(mktemp -d)"
 trap 'rm -rf "$RUST_TARGET"' EXIT
-( cd "$REPO_ROOT" && GIGAMATE_VERSION="$VERSION" cargo build --release --offline \
-    --workspace --manifest-path rust/Cargo.toml --target-dir "$RUST_TARGET" >/dev/null )
+CARGO_ARGS=(build --release)
+if [[ "${CARGO_OFFLINE:-0}" == "1" ]]; then
+    CARGO_ARGS+=(--offline)
+fi
+CARGO_ARGS+=(--workspace --manifest-path rust/Cargo.toml --target-dir "$RUST_TARGET")
+( cd "$REPO_ROOT" && GIGAMATE_VERSION="$VERSION" cargo "${CARGO_ARGS[@]}" >/dev/null )
 for helper in gigamate-dgpu-gate gigamate-dgpu-nvml gigamate-repair; do
     install -Dm0755 "$RUST_TARGET/release/$helper" "$APP/usr/lib/gigamate/$helper"
 done
 install -Dm0755 "$RUST_TARGET/release/gigamate" "$APP/usr/bin/gigamate"
 install -Dm0755 "$RUST_TARGET/release/gigamate-core" "$APP/usr/bin/gigamate-core"
 
-# 5. Systemd user unit (unified gigamate-core daemon)
+# 4. Systemd user unit (unified gigamate-core daemon)
 mkdir -p "$APP/usr/lib/systemd/user"
 sed 's|^ExecStart=.*|ExecStart=/usr/bin/gigamate-core|' \
     "$REPO_ROOT/data/gigamate.service" \
     > "$APP/usr/lib/systemd/user/gigamate.service"
 chmod 0644 "$APP/usr/lib/systemd/user/gigamate.service"
 
-# 6. Systemd user preset
+# 5. Systemd user preset
 install -Dm0644 "$REPO_ROOT/data/90-gigamate.preset" \
     "$APP/usr/lib/systemd/user-preset/90-gigamate.preset"
 
-# 7. Udev rules
+# 6. Udev rules
 for rule in 70-gigamate.rules 99-gigamate-dgpu-ac.rules 99-gigamate-smartshift.rules; do
     install -Dm0644 "$REPO_ROOT/data/$rule" "$APP/usr/lib/udev/rules.d/$rule"
 done
 
-# 8. Polkit actions
+# 7. Polkit actions
 for policy in org.gigamate.dgpu.policy org.gigamate.dgpu-gate.policy org.gigamate.repair.policy; do
     install -Dm0644 "$REPO_ROOT/data/$policy" "$APP/usr/share/polkit-1/actions/$policy"
 done
 
-# 9. Consolidated Polkit rule
+# 8. Consolidated Polkit rule
 install -Dm0644 "$REPO_ROOT/data/50-gigamate.rules" \
     "$APP/usr/share/polkit-1/rules.d/50-gigamate.rules"
 
-# 10. Desktop entries
+# 9. Desktop entries
 for desktop in gigamate.desktop gigamate-center.desktop; do
     install -Dm0644 "$REPO_ROOT/data/$desktop" "$APP/usr/share/applications/$desktop"
 done
 
-# 11. SVG icons (including checkbox-checked.svg)
+# 10. SVG icons (including checkbox-checked.svg)
 mkdir -p "$APP/usr/share/icons/hicolor/scalable/apps"
 shopt -s nullglob
 for svg in "$REPO_ROOT"/data/*.svg; do

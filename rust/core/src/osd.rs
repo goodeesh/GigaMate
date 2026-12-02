@@ -64,12 +64,10 @@ fn show_profile_sync(name: &str, desc: &str, icon: &str) -> bool {
     };
     let summary = format!("Power Profile: {name}");
     if kde_first {
-        kde_osd(&kde_text, icon)
-            || notification(&summary, &body, icon, "gigamate-profile-osd")
-    } else {
-        notification(&summary, &body, icon, "gigamate-profile-osd")
-            || kde_osd(&kde_text, icon)
+        return kde_osd(&kde_text, icon)
+            || notification(&summary, &body, icon, "gigamate-profile-osd");
     }
+    notification(&summary, &body, icon, "gigamate-profile-osd") || kde_osd(&kde_text, icon)
 }
 
 fn show_backlight_sync(pct: i64, icon: &str) -> bool {
@@ -85,12 +83,11 @@ fn show_backlight_sync(pct: i64, icon: &str) -> bool {
         .to_lowercase();
     let kde_first = desktop.contains("kde") || desktop.contains("plasma");
     if kde_first {
-        kde_osd(&text, icon)
-            || notification("Keyboard Backlight", &label, icon, "gigamate-backlight-osd")
-    } else {
-        notification("Keyboard Backlight", &label, icon, "gigamate-backlight-osd")
-            || kde_osd(&text, icon)
+        return kde_osd(&text, icon)
+            || notification("Keyboard Backlight", &label, icon, "gigamate-backlight-osd");
     }
+    notification("Keyboard Backlight", &label, icon, "gigamate-backlight-osd")
+        || kde_osd(&text, icon)
 }
 
 /// Fire-and-forget wrapper: the D-Bus round-trip may block on a slow or

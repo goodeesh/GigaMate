@@ -32,6 +32,8 @@ use crate::world::read_trim;
 
 pub const MIN_TIMEOUT_SEC: u32 = 10;
 pub const MAX_TIMEOUT_SEC: u32 = 1800;
+// Public config default, kept for the upcoming UI/IPC settings surface.
+#[allow(dead_code)]
 pub const DEFAULT_TIMEOUT_SEC: u32 = 60;
 /// Upper bound for the idle re-assert gap (C2): keeps out-of-band backlight
 /// writes from relighting the panel without user input.
@@ -105,6 +107,9 @@ pub fn reassert_gap_sec(timeout_sec: u32, hot_dispatches: u32) -> u32 {
 /// monotonic time, or the previous idle-dispatch instant when probing the
 /// re-assert window). Returns `None` while that instant is still before the
 /// deadline and `Some(deadline)` once it is reached.
+// Used by the idle-monitor tests today and by the upcoming UI/IPC cadence
+// consumer; keep the pure helper available.
+#[allow(dead_code)]
 pub fn next_dispatch_due(
     last_activity: f64,
     last_idle: f64,
@@ -159,10 +164,7 @@ fn is_input_device(sysfs_dir: &Path) -> bool {
         return false;
     }
     let ev = device_ev_mask(sysfs_dir);
-    if ev != 0 && ev & 0x07 == 0 {
-        return false;
-    }
-    true
+    ev == 0 || ev & 0x07 != 0
 }
 
 fn device_phys(sysfs_dir: &Path) -> String {
@@ -372,7 +374,6 @@ struct State {
 
 struct Shared {
     stop: std::sync::Arc<AtomicBool>,
-    disabled: bool,
     timeout_sec: u32,
     start: Instant,
     state: Mutex<State>,
@@ -422,7 +423,6 @@ impl IdleMonitor {
         let timeout_sec = cfg.clamped_timeout();
         let shared = Arc::new(Shared {
             stop: std::sync::Arc::new(AtomicBool::new(false)),
-            disabled: cfg.disabled,
             timeout_sec,
             start: Instant::now(),
             state: Mutex::new(State {

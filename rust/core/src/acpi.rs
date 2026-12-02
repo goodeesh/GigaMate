@@ -282,12 +282,14 @@ impl Acpi {
     // ── sysfs backend ──────────────────────────────────────────
 
     fn read_state_module(&self) -> FanState {
-        let mut state = FanState::default();
-        state.temp_cpu = plausible(self.read_sysfs_int("temp1_input"), 0, 150);
-        state.temp_socket = plausible(self.read_sysfs_int("temp2_input"), 0, 150);
-        state.fan1_rpm = plausible(self.read_sysfs_int("fan1_input"), 0, 20000);
-        state.fan2_rpm = plausible(self.read_sysfs_int("fan2_input"), 0, 20000);
-        state.duty_cpu = plausible(self.read_sysfs_int("pwm1"), 0, 100);
+        let mut state = FanState {
+            temp_cpu: plausible(self.read_sysfs_int("temp1_input"), 0, 150),
+            temp_socket: plausible(self.read_sysfs_int("temp2_input"), 0, 150),
+            fan1_rpm: plausible(self.read_sysfs_int("fan1_input"), 0, 20000),
+            fan2_rpm: plausible(self.read_sysfs_int("fan2_input"), 0, 20000),
+            duty_cpu: plausible(self.read_sysfs_int("pwm1"), 0, 100),
+            ..Default::default()
+        };
         let prof = self.read_sysfs_int("profile");
         if let Some(id) = prof.filter(|id| (PROFILE_MIN..=PROFILE_MAX).contains(id)) {
             state.profile = Some(id);
@@ -302,14 +304,15 @@ impl Acpi {
     // ── acpi_call backend (/proc/acpi/call) ────────────────────
 
     fn read_state_acpi_call(&self) -> FanState {
-        let mut state = FanState::default();
-        state.temp_cpu = plausible(self.wmbc_read(0xE1), 0, 150);
-        state.temp_socket = plausible(self.wmbc_read(0xE2), 0, 150);
-        state.fan1_rpm = plausible(self.wmbc_read(0xE4), 0, 20000);
-        state.fan2_rpm = plausible(self.wmbc_read(0xE5), 0, 20000);
-        state.duty_cpu = plausible(self.wmbc_read(0x46), 0, 100);
-        // No known WMBC command to read current profile; leave as None.
-        state
+        FanState {
+            temp_cpu: plausible(self.wmbc_read(0xE1), 0, 150),
+            temp_socket: plausible(self.wmbc_read(0xE2), 0, 150),
+            fan1_rpm: plausible(self.wmbc_read(0xE4), 0, 20000),
+            fan2_rpm: plausible(self.wmbc_read(0xE5), 0, 20000),
+            duty_cpu: plausible(self.wmbc_read(0x46), 0, 100),
+            // No known WMBC command to read current profile; leave as None.
+            ..Default::default()
+        }
     }
 
     /// Call WMBC (read) via `/proc/acpi/call` and parse the result.

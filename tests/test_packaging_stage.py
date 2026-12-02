@@ -27,7 +27,7 @@ def _mode(path: Path) -> int:
 
 def test_stage_fhs_layout_and_permissions(tmp_path: Path) -> None:
     res = subprocess.run(
-        [str(STAGE_SH), "5.0.0", "pacman", str(tmp_path)],
+        [str(STAGE_SH), "5.0.0", str(tmp_path)],
         capture_output=True,
         text=True,
         check=False,
@@ -44,34 +44,24 @@ def test_stage_fhs_layout_and_permissions(tmp_path: Path) -> None:
     # Python package staged under /usr/lib/gigamate/py/gigamate/ without bytecode
     py_pkg = app / "usr" / "lib" / "gigamate" / "py" / "gigamate"
     assert (py_pkg / "__init__.py").is_file()
-    assert (py_pkg / "cli.py").is_file()
+    assert (py_pkg / "__main__.py").is_file()
     assert (py_pkg / "ui" / "__init__.py").is_file()
     assert list(py_pkg.rglob("__pycache__")) == []
     assert list(py_pkg.rglob("*.pyc")) == []
     assert list(py_pkg.rglob("*.pyo")) == []
 
-    # install-method marker
-    method_file = app / "usr" / "lib" / "gigamate" / "install-method"
-    assert method_file.read_text(encoding="utf-8") == "pacman\n"
-    assert _mode(method_file) == 0o644
+    # No install-method marker is staged anymore.
+    assert not (app / "usr" / "lib" / "gigamate" / "install-method").exists()
 
-    # 4 executable launchers in /usr/bin/ (the watcher is the Rust binary;
-    # its Python fallback stays as gigamate-dgpu-watch-python)
-    expected_launchers = {
-        "gigamate": ("gigamate.cli", "main"),
-        "gigamate-tray": ("gigamate.tray", "main"),
-        "gigamate-center": ("gigamate.ui", "run_gui"),
-        "gigamate-dgpu-watch-python": ("gigamate.dgpu_tune", "run_watcher"),
-    }
-    for name, (mod, fn) in expected_launchers.items():
-        launcher = app / "usr" / "bin" / name
-        assert launcher.is_file(), f"Missing launcher {name}"
-        assert _mode(launcher) == 0o755
-        text = launcher.read_text(encoding="utf-8")
-        assert text.startswith("#!/usr/bin/python3\n")
-        assert "/usr/lib/gigamate/py" in text
-        assert f"from {mod} import {fn}" in text
-        assert f"raise SystemExit({fn}())" in text
+    # The Center launcher stays Python; the CLI is the Rust binary.
+    launcher = app / "usr" / "bin" / "gigamate-center"
+    assert launcher.is_file(), "Missing launcher gigamate-center"
+    assert _mode(launcher) == 0o755
+    text = launcher.read_text(encoding="utf-8")
+    assert text.startswith("#!/usr/bin/python3\n")
+    assert "/usr/lib/gigamate/py" in text
+    assert "from gigamate.ui import run_gui" in text
+    assert "raise SystemExit(run_gui())" in text
 
     # 3 privileged helpers in /usr/lib/gigamate/
     for helper in ("gigamate-dgpu-gate", "gigamate-dgpu-nvml", "gigamate-repair"):
@@ -79,25 +69,20 @@ def test_stage_fhs_layout_and_permissions(tmp_path: Path) -> None:
         assert p.is_file(), f"Missing helper {helper}"
         assert _mode(p) == 0o755
 
-    # Systemd user units with rewritten ExecStart
-    tray_unit = app / "usr" / "lib" / "systemd" / "user" / "gigamate.service"
-    dgpu_unit = app / "usr" / "lib" / "systemd" / "user" / "gigamate-dgpu.service"
-    assert _mode(tray_unit) == 0o644
-    assert _mode(dgpu_unit) == 0o644
-    assert "ExecStart=/usr/bin/gigamate-core" in tray_unit.read_text(encoding="utf-8")
-    assert ".local/bin" not in tray_unit.read_text(encoding="utf-8")
+    # Single systemd user unit with rewritten ExecStart (gigamate-core is the
+    # only daemon; the legacy gigamate-dgpu.service is no longer shipped).
+    unit = app / "usr" / "lib" / "systemd" / "user" / "gigamate.service"
+    assert _mode(unit) == 0o644
+    unit_text = unit.read_text(encoding="utf-8")
+    assert "ExecStart=/usr/bin/gigamate-core" in unit_text
+    assert ".local/bin" not in unit_text
+    assert not (app / "usr" / "lib" / "systemd" / "user" / "gigamate-dgpu.service").exists()
     core_bin = app / "usr" / "bin" / "gigamate-core"
     assert core_bin.is_file() and _mode(core_bin) == 0o755
     assert core_bin.read_bytes()[:4] == b"\x7fELF"
-    tray_py_unit = app / "usr" / "lib" / "systemd" / "user" / "gigamate-tray-python.service"
-    assert "ExecStart=/usr/bin/gigamate-tray" in tray_py_unit.read_text(encoding="utf-8")
-    watcher_bin = app / "usr" / "bin" / "gigamate-dgpu-watch"
-    assert watcher_bin.is_file() and _mode(watcher_bin) == 0o755
-    assert watcher_bin.read_bytes()[:4] == b"\x7fELF"
-    assert "ExecStart=/usr/bin/gigamate-dgpu-watch" in dgpu_unit.read_text(encoding="utf-8")
-    fallback_unit = app / "usr" / "lib" / "systemd" / "user" / "gigamate-dgpu-python.service"
-    assert "ExecStart=/usr/bin/gigamate-dgpu-watch-python" in fallback_unit.read_text(encoding="utf-8")
-    assert ".local/bin" not in dgpu_unit.read_text(encoding="utf-8")
+    cli_bin = app / "usr" / "bin" / "gigamate"
+    assert cli_bin.is_file() and _mode(cli_bin) == 0o755
+    assert cli_bin.read_bytes()[:4] == b"\x7fELF"
 
     # Systemd user preset
     preset = app / "usr" / "lib" / "systemd" / "user-preset" / "90-gigamate.preset"
@@ -158,7 +143,7 @@ def test_stage_fhs_layout_and_permissions(tmp_path: Path) -> None:
 
 def test_staged_launcher_executes_cli_help(tmp_path: Path) -> None:
     subprocess.run(
-        [str(STAGE_SH), "5.0.0", "pacman", str(tmp_path)],
+        [str(STAGE_SH), "5.0.0", str(tmp_path)],
         check=True,
         capture_output=True,
         text=True,
@@ -167,7 +152,7 @@ def test_staged_launcher_executes_cli_help(tmp_path: Path) -> None:
     env = dict(os.environ)
     env["PYTHONPATH"] = ""
     res = subprocess.run(
-        ["python3", str(launcher), "--help"],
+        [str(launcher), "--help"],
         env=env,
         capture_output=True,
         text=True,
@@ -182,14 +167,12 @@ def test_staged_launcher_executes_cli_help(tmp_path: Path) -> None:
     [
         [],
         ["5.0.0"],
-        ["5.0.0", "pacman"],
-        ["", "pacman", "/tmp/out"],
-        ["5.0.0;rm -rf /", "pacman", "/tmp/out"],
-        ["5.0.0/bad", "pacman", "/tmp/out"],
-        ["5.0.0 bad", "pacman", "/tmp/out"],
-        ["5.0.0", "invalid-method", "/tmp/out"],
-        ["5.0.0", "pip", "/tmp/out"],
-        ["5.0.0", "pacman", ""],
+        ["5.0.0", "/tmp/out", "pacman"],
+        ["", "/tmp/out"],
+        ["5.0.0;rm -rf /", "/tmp/out"],
+        ["5.0.0/bad", "/tmp/out"],
+        ["5.0.0 bad", "/tmp/out"],
+        ["5.0.0", ""],
     ],
 )
 def test_stage_invalid_args_exit_nonzero(args: list[str]) -> None:
@@ -285,6 +268,29 @@ def test_postrm_app_action_branching(
     calls = log_file.read_text(encoding="utf-8") if log_file.exists() else ""
     disable_line = "systemctl --global disable gigamate.service gigamate-dgpu.service"
     assert (disable_line in calls) is expect_disable
+    assert "udevadm control --reload-rules" in calls
+
+
+def test_postinst_app_enables_only_gigamate_service(tmp_path: Path) -> None:
+    min_bin = _make_minimal_bin(tmp_path)
+    log_file = tmp_path / "calls.log"
+    _make_recording_stub(min_bin, "systemctl", log_file)
+    _make_recording_stub(min_bin, "udevadm", log_file)
+
+    res = subprocess.run(
+        [str(SCRIPTS_DIR / "postinst-app.sh")],
+        env={"PATH": str(min_bin)},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 0, res.stderr
+    calls = log_file.read_text(encoding="utf-8") if log_file.exists() else ""
+    # Only the unified core unit is enabled/restarted; the legacy dGPU unit is
+    # left to the guarded ~/.config/systemd/user cleanup loop.
+    assert "systemctl --global enable gigamate.service" in calls
+    assert "systemctl --global enable gigamate.service gigamate-dgpu.service" not in calls
+    assert "systemctl --user try-restart gigamate.service gigamate-dgpu.service" not in calls
     assert "udevadm control --reload-rules" in calls
 
 

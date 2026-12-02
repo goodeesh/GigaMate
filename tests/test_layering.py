@@ -1,9 +1,10 @@
 """Import layering: UI modules must not talk to hardware modules directly.
 
-Ratchet: ``VIOLATIONS_ALLOWED`` is the frozen list of violations captured on
-the day this test landed. The list may only shrink — adding an entry means a
-new UI module bypassed the daemon owner (see docs/ARCHITECTURE.md, principle
-P4). Remove entries as the IPC-client migration (Stage 4) lands.
+The IPC-client migration is complete: the Rust core owns every hardware module
+and the PyQt6 UI is only allowed to talk to it through ``gigamate.ui.ipc_client``.
+The allowlist is therefore empty and must stay that way — adding an entry means
+a new UI module bypassed the daemon owner (see docs/ARCHITECTURE.md, principle
+P4).
 """
 
 from __future__ import annotations
@@ -15,16 +16,10 @@ SRC = Path(__file__).resolve().parents[1] / "src" / "gigamate"
 
 HARDWARE_MODULES = ("protocol", "lamparray", "acpi", "dgpu_gate", "battery")
 
-# Frozen 2026-11-29 from `python -m tests.test_layering` on main @ 5.1.1.
-VIOLATIONS_ALLOWED: dict[str, list[str]] = {
-    "ui/dgpu_gate_dialog.py": ["battery"],
-    "ui/onboarding.py": ["battery", "lamparray"],
-    "ui/pages/automation_page.py": ["battery"],
-    "ui/pages/battery_page.py": ["battery"],
-    "ui/pages/dashboard_page.py": ["acpi", "battery"],
-    "ui/pages/gpu_page.py": ["acpi", "battery"],
-    "ui/pages/rgb_page.py": ["lamparray", "protocol"],
-}
+# Frozen 2026-11-29 from `python -m tests.test_layering` on main.
+# Emptied once the IPC-client migration landed: no UI module may import a
+# hardware module directly any more.
+VIOLATIONS_ALLOWED: dict[str, list[str]] = {}
 
 
 def _hardware_imports(path: Path) -> list[str]:

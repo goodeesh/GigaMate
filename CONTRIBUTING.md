@@ -2,7 +2,7 @@
 
 Thank you for helping improve GigaMate!
 
-GigaMate 5.1.1 uses **zero-profile automatic hardware discovery** — there are no static laptop model JSON files (`profile_data/*.json`), no `gigamate calibrate` wizard, and no `"experimental"` profile locks. Contributions focus on automatic hardware discovery, the `gigamate_acpi` kernel driver, safe dGPU power gating, the Aero Instrument UI & PyQt6 tray/daemon, and tests.
+GigaMate 5.2.2 uses **zero-profile automatic hardware discovery** — there are no static laptop model JSON files (`profile_data/*.json`), no `gigamate calibrate` wizard, and no `"experimental"` profile locks. Contributions focus on automatic hardware discovery, the `gigamate_acpi` kernel driver, safe dGPU power gating, the Aero Instrument UI, the Rust core daemon & SNI tray, and tests.
 
 ---
 
@@ -15,7 +15,7 @@ When opening an issue for hardware detection, power profiles, RGB, dGPU power-ga
 3. **Hardware Discovery Report:** Include `gigamate profile report` (and `gigamate gpu power probe` if reporting discrete GPU power-gating behavior).
 4. **Daemon Logs (if applicable):**
    ```sh
-   journalctl --user -u gigamate.service -u gigamate-dgpu.service -n 100 --no-pager
+   journalctl --user -u gigamate.service -n 100 --no-pager
    ```
 
 ---
@@ -35,9 +35,9 @@ When opening an issue for hardware detection, power profiles, RGB, dGPU power-ga
    ```sh
    QT_QPA_PLATFORM=offscreen pytest -q
    ```
-3. Validate installer scripts:
+3. Validate the retained uninstall script:
    ```sh
-   bash -n install.sh uninstall.sh
+   bash -n uninstall.sh
    ```
 4. Keep changes focused and ensure `pytest` passes with zero failures before opening a pull request.
 
@@ -47,5 +47,5 @@ When opening an issue for hardware detection, power profiles, RGB, dGPU power-ga
 
 - **`gigamate_acpi` Kernel Driver:** Improving DSDT `WMBD(0xED)` parsing, `NPCF` handling, fan/thermal/battery sysfs attributes, and cross-kernel compatibility.
 - **Automatic Hardware Discovery & Safety:** Enhancing HID LampArray (`Usage Page 0x59`) probing, safe dGPU ACPI `_OFF`/`_PS3` & PCIe link-width recovery, and battery charge-threshold sysfs support (see [docs/HARDWARE_DISCOVERY.md](docs/HARDWARE_DISCOVERY.md)).
-- **UI, Daemon & Automation:** Improvements to the **Aero Instrument Center** (Dark & Light themes), Automation rules (AC/Battery 3-mode selector, TLP/PowerDevil hand-off), **Settings → Input & Desktop Shortcuts** hardware capture, and the pure-Python daemon + PyQt6 tray.
+- **UI, Daemon & Automation:** Improvements to the **Aero Instrument Center** (Dark & Light themes), Automation rules (AC/Battery 3-mode selector, TLP/PowerDevil hand-off), **Settings → Input & Desktop Shortcuts** hardware capture, and the Rust `gigamate-core` daemon + SNI tray.
 - **Documentation & Tests:** Keeping docs accurate and expanding `pytest` coverage in the existing `tests/test_*.py` suites.

@@ -471,7 +471,11 @@ mod tests {
         std::fs::write(acpi.join("charge_limit"), "80\n").unwrap();
         std::fs::write(battery.join("charge_control_end_threshold"), "80\n").unwrap();
 
-        assert!(apply_charge_limit_at(85, &acpi, &[battery.clone()]));
+        assert!(apply_charge_limit_at(
+            85,
+            &acpi,
+            std::slice::from_ref(&battery)
+        ));
         assert_eq!(
             std::fs::read_to_string(acpi.join("charge_limit")).unwrap(),
             "85\n"

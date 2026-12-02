@@ -1,5 +1,5 @@
 name: "gigamate"
-arch: "noarch"
+arch: "x86_64"
 platform: "linux"
 version: "${VERSION}"
 section: "utils"
@@ -11,7 +11,6 @@ license: "MIT"
 depends:
   - "python3 >= 3.10"
   - "python3-pyqt6"
-  - "python3-evdev"
   - "polkit"
   - "gigamate-dkms"
 contents:

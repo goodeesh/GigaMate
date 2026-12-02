@@ -11,7 +11,7 @@ on:
         type: boolean
         default: true
       version:
-        description: "Version override without leading 'v' (defaults to src/gigamate/__init__.py)"
+        description: "Version override without leading 'v' (defaults to VERSION)"
         type: string
         default: ""
 
@@ -43,7 +43,7 @@ jobs:
             VERSION="${INPUT_VERSION#v}"
             TAG="v${VERSION}"
           else
-            VERSION="$(sed -nE 's/^__version__[[:space:]]*=[[:space:]]*["'\'']([^"'\'']+)["'\'']/\1/p' src/gigamate/__init__.py | head -n 1)"
+            VERSION="$(tr -d '[:space:]' < VERSION)"
             TAG="v${VERSION}"
           fi
 
@@ -64,49 +64,63 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           echo "Resolved VERSION=${VERSION} TAG=${TAG} IS_PRERELEASE=${IS_PRERELEASE}"
 
-      - name: Install nFPM
-        env:
-          NFPM_VERSION: "2.41.1"
-        run: |
-          set -euo pipefail
-          curl -fL --proto '=https' -o /tmp/nfpm.tar.gz \
-            "https://github.com/goreleaser/nfpm/releases/download/v${NFPM_VERSION}/nfpm_${NFPM_VERSION}_Linux_x86_64.tar.gz"
-          tar -xzf /tmp/nfpm.tar.gz -C /tmp nfpm
-          sudo install -Dm0755 /tmp/nfpm /usr/local/bin/nfpm
-          rm -f /tmp/nfpm /tmp/nfpm.tar.gz
-          nfpm --version
-
-      - name: Build deb and rpm packages with nFPM
+      - name: Build deb and rpm packages with nFPM in debian:12
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           set -euo pipefail
-          mkdir -p dist/deb dist/fedora dist/opensuse dist/arch
+          mkdir -p dist
+          docker run --rm \
+            -v "${PWD}:/repo" \
+            -w /repo \
+            -e "VERSION=${VERSION}" \
+            debian:12 \
+            bash -euo pipefail -c '
+              export DEBIAN_FRONTEND=noninteractive
+              apt-get update
+              apt-get install -y --no-install-recommends \
+                curl ca-certificates build-essential pkg-config libudev-dev python3
 
-          run_nfpm() {
-            local cfg="$1" packager="$2" target="$3" stage_dir="$4"
-            local rendered
-            rendered="$(mktemp /tmp/nfpm-XXXXXX.yaml)"
-            VERSION="$VERSION" STAGE_DIR="$stage_dir" python3 -c \
-              'import os, sys; sys.stdout.write(os.path.expandvars(open(sys.argv[1]).read()))' \
-              "$cfg" > "$rendered"
-            nfpm package --config "$rendered" --packager "$packager" --target "$target"
-            rm -f "$rendered"
-          }
+              curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+              export PATH="$HOME/.cargo/bin:$PATH"
 
-          ./packaging/stage.sh "$VERSION" apt /tmp/stage-apt
-          run_nfpm packaging/nfpm/gigamate-deb.yaml deb dist/deb/ /tmp/stage-apt
-          run_nfpm packaging/nfpm/gigamate-dkms-deb.yaml deb dist/deb/ /tmp/stage-apt
+              NFPM_VERSION="2.41.1"
+              curl -fL --proto "=https" -o /tmp/nfpm.tar.gz \
+                "https://github.com/goreleaser/nfpm/releases/download/v${NFPM_VERSION}/nfpm_${NFPM_VERSION}_Linux_x86_64.tar.gz"
+              tar -xzf /tmp/nfpm.tar.gz -C /tmp nfpm
+              install -Dm0755 /tmp/nfpm /usr/local/bin/nfpm
+              rm -f /tmp/nfpm /tmp/nfpm.tar.gz
+              nfpm --version
 
-          ./packaging/stage.sh "$VERSION" dnf /tmp/stage-dnf
-          run_nfpm packaging/nfpm/gigamate-fedora.yaml rpm "dist/fedora/gigamate-${VERSION}-1.fedora.noarch.rpm" /tmp/stage-dnf
-          run_nfpm packaging/nfpm/gigamate-dkms-fedora.yaml rpm "dist/fedora/gigamate-dkms-${VERSION}-1.fedora.noarch.rpm" /tmp/stage-dnf
+              mkdir -p dist/deb dist/fedora dist/opensuse dist/arch
 
-          ./packaging/stage.sh "$VERSION" zypper /tmp/stage-zypper
-          run_nfpm packaging/nfpm/gigamate-opensuse.yaml rpm "dist/opensuse/gigamate-${VERSION}-1.opensuse.noarch.rpm" /tmp/stage-zypper
-          run_nfpm packaging/nfpm/gigamate-dkms-opensuse.yaml rpm "dist/opensuse/gigamate-dkms-${VERSION}-1.opensuse.noarch.rpm" /tmp/stage-zypper
+              run_nfpm() {
+                local cfg="$1" packager="$2" target="$3"
+                local rendered
+                rendered="$(mktemp /tmp/nfpm-XXXXXX.yaml)"
+                VERSION="$VERSION" STAGE_DIR=/tmp/stage python3 -c \
+                  "import os, sys; sys.stdout.write(os.path.expandvars(open(sys.argv[1]).read()))" \
+                  "$cfg" > "$rendered"
+                nfpm package --config "$rendered" --packager "$packager" --target "$target"
+                rm -f "$rendered"
+              }
 
-      - name: Build install.sh and source tarball checksums
+              # install-method is gone: deb, fedora and opensuse share one staged tree
+              ./packaging/stage.sh "$VERSION" /tmp/stage
+
+              run_nfpm packaging/nfpm/gigamate-deb.yaml deb dist/deb/
+              run_nfpm packaging/nfpm/gigamate-dkms-deb.yaml deb dist/deb/
+
+              run_nfpm packaging/nfpm/gigamate-fedora.yaml rpm "dist/fedora/gigamate-${VERSION}-1.fedora.x86_64.rpm"
+              run_nfpm packaging/nfpm/gigamate-dkms-fedora.yaml rpm "dist/fedora/gigamate-dkms-${VERSION}-1.fedora.noarch.rpm"
+
+              run_nfpm packaging/nfpm/gigamate-opensuse.yaml rpm "dist/opensuse/gigamate-${VERSION}-1.opensuse.x86_64.rpm"
+              run_nfpm packaging/nfpm/gigamate-dkms-opensuse.yaml rpm "dist/opensuse/gigamate-dkms-${VERSION}-1.opensuse.noarch.rpm"
+
+              chmod -R a+rX dist/deb dist/fedora dist/opensuse
+            '
+
+      - name: Build source tarball checksum
         id: tarball
         env:
           TAG: ${{ steps.version.outputs.tag }}
@@ -114,7 +128,6 @@ jobs:
           REF: ${{ github.ref }}
         run: |
           set -euo pipefail
-          sha256sum install.sh | sed 's#  .*#  install.sh#' > dist/install.sh.sha256
 
           if [[ "$REF" == refs/tags/v* ]]; then
             curl -fL --proto '=https' -o /tmp/gigamate.tar.gz \
@@ -133,7 +146,6 @@ jobs:
           fi
 
           echo "sha256=${TARBALL_SHA256}" >> "$GITHUB_OUTPUT"
-          cat dist/install.sh.sha256
           [[ -f dist/gigamate.tar.gz.sha256 ]] && cat dist/gigamate.tar.gz.sha256 || true
 
       - name: Build Arch packages in archlinux:base-devel
@@ -171,7 +183,6 @@ jobs:
                 -e "s|@SOURCE_URL@|${TARBALL_NAME}|g" \
                 -e "s|@SOURCE_SHA256@|${LOCAL_SHA256}|g" \
                 -e "s|@SRC_SUBDIR@|${SRC_SUBDIR}|g" \
-                -e "s|@INSTALL_METHOD@|pacman|g" \
                 /repo/packaging/arch/PKGBUILD.tmpl > "${PACMAN_DIR}/PKGBUILD"
               cp /repo/packaging/arch/gigamate.install "${PACMAN_DIR}/gigamate.install"
               chown -R builder:builder "$PACMAN_DIR"
@@ -249,7 +260,6 @@ jobs:
             gh release create "$TAG" --repo "$GH_REPO" --generate-notes "${extra[@]}"
 
           gh release upload "$TAG" --repo "$GH_REPO" \
-            dist/install.sh.sha256 \
             dist/gigamate.tar.gz.sha256 \
             dist/SHA256SUMS \
             dist/deb/*.deb \

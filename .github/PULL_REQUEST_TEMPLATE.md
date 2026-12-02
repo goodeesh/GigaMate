@@ -15,6 +15,6 @@
 ## Checklist
 
 - [ ] `QT_QPA_PLATFORM=offscreen pytest -q` passes with zero failures
-- [ ] `bash -n install.sh uninstall.sh` passes (if installer/packaging scripts were modified)
+- [ ] `bash -n uninstall.sh` passes (if installer/packaging scripts were modified)
 - [ ] Relevant documentation updated (`README.md`, `docs/`)
 - [ ] Changes stay focused and scoped without adding hardcoded per-laptop JSON profiles

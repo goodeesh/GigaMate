@@ -369,6 +369,8 @@ pub fn conflicts() -> (Vec<String>, bool) {
 }
 
 /// Sleep helper so callers can rate-limit detection.
+// Retained for the upcoming UI/IPC detection loop.
+#[allow(dead_code)]
 pub fn detect_backoff() -> Duration {
     Duration::from_secs(5)
 }

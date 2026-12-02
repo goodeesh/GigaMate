@@ -41,6 +41,9 @@ const STA_METHODS: [&str; 2] = ["_STA", "_PSC"];
 const KNOWN_QUIRKS: [&str; 2] = ["remove_before_off", "off_before_remove"];
 const MANAGED_POWER_DAEMONS: [&str; 1] = ["nvidia-powerd"];
 
+// Retained for the upcoming powerd-stop path; the current gate flow uses
+// `POWERD_STOP_WAIT_SEC` only in documentation.
+#[allow(dead_code)]
 const POWERD_STOP_WAIT_SEC: f64 = 60.0;
 const WAKE_DEADLINE_SEC: f64 = 45.0;
 const HOLDERS_DRAIN_SEC: f64 = 3.0;
@@ -708,7 +711,7 @@ fn verify_audio_sibling(gpu_bdf: &str, audio_bdf: Option<&str>) -> Option<String
     if !is_valid_bdf(audio) {
         return None;
     }
-    if &audio[..audio.len() - 1] != &gpu_bdf[..gpu_bdf.len() - 1] || audio == gpu_bdf {
+    if audio[..audio.len() - 1] != gpu_bdf[..gpu_bdf.len() - 1] || audio == gpu_bdf {
         return None;
     }
     let dev = format!("{}/{}", PCI_DEVICES, audio);
@@ -1262,10 +1265,7 @@ fn wake_bridge_to_d0(bridge_bdf: Option<&str>, wait_sec: f64) -> bool {
     while Instant::now() < deadline {
         let pstate = read_text(&format!("{}/power_state", bdir));
         let rstatus = read_text(&format!("{}/power/runtime_status", bdir));
-        let rstatus_ok = match rstatus.as_deref() {
-            Some("active") | None => true,
-            _ => false,
-        };
+        let rstatus_ok = matches!(rstatus.as_deref(), Some("active") | None);
         if pstate.as_deref() == Some("D0") && rstatus_ok {
             return true;
         }
@@ -1412,19 +1412,20 @@ fn ensure_full_pcie_link_width(
         if is_valid_bdf(bridge) && cur > 0 && cur < max {
             let sbr_safe = bridge_exclusively_hosts_unbound_dgpu(bridge, gpu_bdf);
             let sbr_path = format!("{}/{}/reset_subordinate", PCI_DEVICES, bridge);
-            if allow_sbr && sbr_safe && Path::new(&sbr_path).exists() {
-                if write_value(&sbr_path, "1").is_ok() {
-                    let deadline = Instant::now() + Duration::from_secs_f64(2.0);
-                    while Instant::now() < deadline {
-                        if let Some(new_w) = read_int_sysfs(&format!("{}/current_link_width", tdir))
-                        {
-                            cur_w = Some(new_w);
-                            if new_w >= max {
-                                break;
-                            }
+            if allow_sbr
+                && sbr_safe
+                && Path::new(&sbr_path).exists()
+                && write_value(&sbr_path, "1").is_ok()
+            {
+                let deadline = Instant::now() + Duration::from_secs_f64(2.0);
+                while Instant::now() < deadline {
+                    if let Some(new_w) = read_int_sysfs(&format!("{}/current_link_width", tdir)) {
+                        cur_w = Some(new_w);
+                        if new_w >= max {
+                            break;
                         }
-                        sleep_secs(0.1);
                     }
+                    sleep_secs(0.1);
                 }
             }
             if cur_w.unwrap_or(0) < max {
@@ -1544,6 +1545,8 @@ fn cmd_prepare_off(bdf: &str, allow_active: bool) -> i32 {
     )
 }
 
+// The argument list mirrors the gate-off CLI/flags one-to-one.
+#[allow(clippy::too_many_arguments)]
 fn cmd_gate_off(
     bdf: &str,
     path: &str,
@@ -1913,9 +1916,6 @@ fn cmd_gate_on(
     let mut rescan_err: Option<String> = None;
     let mut link_width: Option<i64> = None;
     let mut max_link_width: Option<i64> = None;
-    let mut ok_eval = false;
-    let mut eval_err: Option<String> = None;
-    let mut backend = eval_backend();
 
     // Pause PCI driver autoprobe for the whole bring-up; always restored below.
     let mut autoprobe_prev: Option<String> = None;
@@ -1928,10 +1928,7 @@ fn cmd_gate_on(
 
     wake_bridge_to_d0(bridge_bdf.as_deref(), 2.0);
 
-    let (ok, _raw, b, err) = eval_acpi_method(&full_on);
-    ok_eval = ok;
-    backend = b;
-    eval_err = err;
+    let (ok_eval, _raw, backend, eval_err) = eval_acpi_method(&full_on);
     if ok_eval {
         sleep_secs(0.2);
     }

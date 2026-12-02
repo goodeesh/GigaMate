@@ -10,15 +10,15 @@ same config file. This is the fact every bug in §3 grows from.
 
 | Actor | Process | Polls | Writes hardware? | Writes config? |
 |---|---|---|---|---|
-| Tray daemon | `gigamate.service` (`gigamate-tray`) | 5 s AC / 15 s battery / 2 s USB-C active | yes (profile automation, idle backlight, hotkeys, USB-C budget) | yes |
-| GigaMate Center | child of the tray (`gigamate center`) | 1 s config-mtime check while open | yes (dashboard profile, RGB page, charge page, onboarding) | yes |
-| dGPU watcher | `gigamate-dgpu.service` (`gigamate-dgpu-watch`) | 2 s active / 5 s suspended | yes (rail gate, NVML tuning, high-power profile step-down) | yes |
-| CLI / helpers | one-shot, pkexec-root helpers | — | yes | yes |
+| Core daemon | `gigamate.service` (`gigamate-core`) | 5 s AC / 15 s battery / 2 s USB-C / 2 s dGPU | yes (profile automation, idle backlight, hotkeys, USB-C budget, dGPU gate & NVML tuning) | yes |
+| GigaMate Center | separate PyQt6 client (`gigamate center`) | 1 s config-mtime check while open | through the daemon IPC | through the daemon IPC |
+| CLI / helpers | one-shot CLI; privileged helpers via pkexec | — | through the daemon IPC or helpers | through the daemon IPC |
 
-Measured today: 68 `update_config()` call sites, 17 ACPI `set_profile()` call
-sites, 36 backlight write call sites across these four actors. 44 of 153
-commits are `fix(...)`, and the last three shipped bugs all came from one actor
-writing behind another actor's state machine.
+Before the Rust port, the Python backend measured 68 `update_config()` call
+sites, 17 ACPI `set_profile()` call sites, and 36 backlight write call sites
+across four actors; shared writers were the source of repeated state-machine
+bugs. `gigamate-core` is now the only long-lived owner, and Center/CLI mutate
+intent through IPC.
 
 ## 2. Principles
 
@@ -29,8 +29,8 @@ writing behind another actor's state machine.
   (`$XDG_RUNTIME_DIR/gigamate-state-*.json`) that nobody reads back to decide.
 - **P3 Preconditions, not blind windows.** A controller that cannot act records
   `blocked_reason` and retries next tick. It never expires user intent.
-- **P4 One writer per resource.** After Stage 3 the daemon is the only process
-  writing profile and backlight; Center/CLI become IPC clients in Stage 4.
+- **P4 One writer per resource.** `gigamate-core` is the only process writing
+  profile and backlight; Center and the CLI are IPC clients.
 - **P5 Errors are data.** Controller state carries `last_error`, surfaced by
   `gigamate state dump`. No new bare `except Exception: pass`.
 - **P6 Events first, polling as a safety net.** Anything an event can deliver
@@ -46,21 +46,20 @@ writing behind another actor's state machine.
 
 | Resource | Current writers | Target owner |
 |---|---|---|
-| ACPI power profile | daemon automation, daemon user actions, Center dashboard/settings, CLI, watcher `_step_down_high_power_profile`, `usbc_power._restore_stock`, `apply_hardware_settings` (tray **and** Center) | `ProfileController` in the daemon (Stage 2) |
-| Keyboard backlight | daemon idle auto-off, daemon brightness actions, `hardware.apply_profile` profile colours, Center RGB page/dashboard, CLI, onboarding | `BacklightController` in the daemon (Stage 3) |
-| dGPU rail | watcher policy, tray menu, Center GPU page, CLI, confirmation dialog, resume reconcile | `dgpu_gate` executor called by the daemon's rail controller (Stage 4) |
-| Charge thresholds / top-up | battery page, CLI, calibration | charge controller (Stage 5) |
-| `config.json` | 68 sites; user intent and observed state mixed in one store | intent only; observed moves to the runtime snapshot (Stages 2–3) |
+| ACPI power profile | core automation, core user actions, Center dashboard/settings, CLI, dGPU policy step-down, USB-C budget restore | `ProfileController` in the core daemon |
+| Keyboard backlight | core idle auto-off, core brightness actions, profile colours, Center RGB page/dashboard, CLI, onboarding | `BacklightController` in the core daemon |
+| dGPU rail | core dGPU policy, Center GPU page, CLI, confirmation dialog, resume reconcile | `dgpu_gate` executor called by the core rail controller |
+| Charge thresholds / top-up | battery page, CLI, calibration | charge controller in the core daemon |
+| `config.json` | user intent plus observed state in one store | intent only; observed state lives in the runtime snapshot |
 | `/run/gigamate-dgpu-gate.json`, `…-gate-ui.json`, `…-transition.json` | `dgpu_gate` + privileged helpers | unchanged — already owned |
 
-Known out-of-band writers (documented, not yet fixed): the watcher's
-`_step_down_high_power_profile` and `usbc_power._restore_stock` write the EC
-profile directly. Stage 4 routes them through the owner.
+The core daemon routes all out-of-band policy writers (high-power profile
+step-down and USB-C budget restore) through the single owner.
 
 ## 4. Efficiency budget (always-on code)
 
-The tray, the watcher, and (when open) Center run 24/7 on battery. Steady-state
-costs measured before the refactor:
+`gigamate-core` and (when open) Center run 24/7 on battery. Steady-state costs
+measured before the refactor:
 
 - Every automation tick re-reads and re-parses `config.json`, although the same
   tick already performed an mtime-guarded reload.
@@ -69,7 +68,7 @@ costs measured before the refactor:
   firmware (cached per ACPI-controller lifetime from Stage 1).
 - The idle re-assert writes HID every idle timeout while idle (8 640 writes/day
   at the default 10 s), backing off to ≤60 s in Stage 3b (≈1 440/day).
-- The dGPU watcher wakes every 2 s even when its policy tick is a no-op.
+- The core dGPU policy tick wakes every 2 s even when it is a no-op.
 
 Rules: one config read per tick (passed down in `ReconcileContext`); reconcile
 is due-gated (events + a 30 s safety deadline), display ticks do not carry
@@ -77,7 +76,7 @@ automation work; published state is change-detected; static firmware is cached.
 
 Forbidden "optimizations": caching `is_transition_in_progress()` /
 `is_gated_off()` across ticks (correctness-critical locks), lengthening the
-tray display cadence, or lazy-import tricks that break the CI import check.
+core display cadence, or lazy-import tricks that break the CI import check.
 
 ## 5. Timing constants need a reason
 
@@ -96,12 +95,12 @@ inventory (delete/keep decisions tracked stage by stage):
 
 ## 6. Testing model
 
-- Unit tests mock at the function boundary; they verify wiring, not outcomes.
-- Scenario tests (`tests/test_scenarios.py`) drive the real daemon against
-  in-memory fakes (`tests/fakes/`) with a deterministic `FakeClock`. Every
-  historical power/backlight bug is pinned there (SC-01 … SC-16).
-- `tests/test_layering.py` is a ratchet: UI modules may only shrink their
-  allowlist of direct hardware imports.
+- Rust unit tests (`cargo test --workspace`) cover the ACPI/EC controller,
+  automation, backlight, dGPU policy, USB-C budget, and update checks.
+- Python tests cover the PyQt6 UI, UI purity/layering, packaging invariants,
+  the ACPI module source, and the retained uninstall script.
+- `tests/test_layering.py` is a ratchet: UI modules may only talk to hardware
+  through `gigamate.ui.ipc_client`, and the allowlist stays empty.
 
 ## 7. Release workflow
 

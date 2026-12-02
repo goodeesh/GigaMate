@@ -662,7 +662,7 @@ mod tests {
         let mut tuner = Tuner::new();
         tuner.tick(&mut io, &desired(100), false, false);
         assert_eq!(io.apply_args, vec![(100, 0, 0)]);
-        assert_eq!(tuner.status().applied, true);
+        assert!(tuner.status().applied);
         assert_eq!(tuner.status().offset_mhz, Some(100));
     }
 
@@ -691,7 +691,7 @@ mod tests {
         io.t = 1120.0;
         tuner.tick(&mut io, &desired(100), false, false);
         assert_eq!(count(&io, "clear"), 1);
-        assert_eq!(tuner.status().applied, false);
+        assert!(!tuner.status().applied);
 
         // Busy again: re-apply after the next poll.
         io.get = HelperJson::obj(vec![
@@ -701,7 +701,7 @@ mod tests {
         io.t = 1180.0;
         tuner.tick(&mut io, &desired(100), false, false);
         assert_eq!(count(&io, "apply"), 2);
-        assert_eq!(tuner.status().applied, true);
+        assert!(tuner.status().applied);
     }
 
     #[test]
@@ -750,7 +750,7 @@ mod tests {
         // Suspend forgets the applied state; a forced wake re-applies it.
         io.t = 1001.0;
         tuner.tick(&mut io, &d, true, false);
-        assert_eq!(tuner.status().applied, false);
+        assert!(!tuner.status().applied);
         io.t = 1002.0;
         tuner.tick(&mut io, &d, false, true);
         assert_eq!(count(&io, "apply"), 2);
@@ -764,7 +764,7 @@ mod tests {
         io.t = 1001.0;
         tuner.tick(&mut io, &desired(0), false, false);
         assert_eq!(count(&io, "clear"), 1);
-        assert_eq!(tuner.status().applied, false);
+        assert!(!tuner.status().applied);
         assert_eq!(tuner.status().offset_mhz, None);
     }
 

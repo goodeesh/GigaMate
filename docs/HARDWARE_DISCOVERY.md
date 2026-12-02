@@ -1,6 +1,6 @@
-# GigaMate 5.1.1 — Zero-Profile Automatic Hardware Discovery
+# GigaMate 5.2.2 — Zero-Profile Automatic Hardware Discovery
 
-GigaMate 5.1.1 eliminates static laptop model JSON profiles (`profile_data/*.json`), manual calibration wizards, and `"experimental"` profile locks. Instead, every subsystem is discovered directly from live firmware, Linux sysfs, and HID descriptors at startup.
+GigaMate 5.2.2 eliminates static laptop model JSON profiles (`profile_data/*.json`), manual calibration wizards, and `"experimental"` profile locks. Instead, every subsystem is discovered directly from live firmware, Linux sysfs, and HID descriptors at startup.
 
 ---
 
@@ -22,7 +22,7 @@ GigaMate's kernel module (`gigamate_acpi`) exposes two key sysfs interfaces for 
 
 ## 2. Keyboard RGB (HID LampArray `0x59`)
 
-GigaMate 5.1.1 uses standard **USB/HID LampArray (`Usage Page 0x59`)** exclusively for keyboard backlighting.
+GigaMate 5.2.2 uses standard **USB/HID LampArray (`Usage Page 0x59`)** exclusively for keyboard backlighting.
 
 - **Runtime Scanning:** Scans `/sys/class/hidraw/hidraw*` for Gigabyte/AORUS keyboards (`0x0414`, `0x1044`, `0x04D9:0x8105`) advertising HID Usage Page `0x05 0x59` with LampArray Reports `1`, `5`, and `6`.
 - **Validation:** Requires `lamp_count >= 1` before enabling RGB controls.
@@ -50,10 +50,10 @@ GigaMate discovers and manages discrete GPU power state through ACPI and PCI sys
 
 ---
 
-## 4. Pure-Python Daemon, PyQt6 Tray & Wayland Idle Intelligence
+## 4. Rust Core Daemon, SNI Tray & Wayland Idle Intelligence
 
-- **Architecture:** `src/gigamate/daemon.py` runs all polling, AC/Battery profile automation, profile-linked RGB, idle backlight sleep, and BMS periodic calibration in pure Python, while `src/gigamate/tray.py` provides a stateless PyQt6 `QSystemTrayIcon` shell — eliminating GTK3 and `AppIndicator3`.
-- **Idle Monitoring (`src/gigamate/idle.py`):** Supports desktop session idle (KDE/GNOME/Mutter/D-Bus) as well as **Built-in keyboard & touchpad only** hardware filtering using `evdev` plus non-blocking `/dev/hidraw*` `input0` monitoring for compatibility with `EVIOCGRAB` key-remappers (**Toshy** / `xwaykeyz`) on Wayland.
+- **Architecture:** `gigamate-core` (Rust) runs all polling, AC/Battery profile automation, profile-linked RGB, idle backlight sleep, BMS periodic calibration, and dGPU policy, and exposes a StatusNotifierItem tray via `ksni` — eliminating GTK3 and `AppIndicator3`. GigaMate Center remains a PyQt6 client that talks to the daemon over IPC.
+- **Idle Monitoring (`rust/core/src/idle.rs`):** Supports desktop session idle (KDE/GNOME/Mutter/D-Bus) as well as **Built-in keyboard & touchpad only** hardware filtering using `evdev` plus non-blocking `/dev/hidraw*` `input0` monitoring for compatibility with `EVIOCGRAB` key-remappers (**Toshy** / `xwaykeyz`) on Wayland.
 
 ---
 

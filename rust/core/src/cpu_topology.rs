@@ -17,7 +17,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CpuTopology {
     pub hybrid_supported: bool,
     pub label: String,
@@ -25,19 +25,6 @@ pub struct CpuTopology {
     pub performance_cpus: String,
     pub efficiency_threads: usize,
     pub performance_threads: usize,
-}
-
-impl Default for CpuTopology {
-    fn default() -> Self {
-        Self {
-            hybrid_supported: false,
-            label: String::new(),
-            efficiency_cpus: String::new(),
-            performance_cpus: String::new(),
-            efficiency_threads: 0,
-            performance_threads: 0,
-        }
-    }
 }
 
 /// Discover hybrid CPU topology from the live `/sys` filesystem.

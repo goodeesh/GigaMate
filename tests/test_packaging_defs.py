@@ -83,13 +83,12 @@ def _load_yaml(path: Path) -> dict[str, Any]:
 EXPECTED_NFPM: dict[str, dict[str, Any]] = {
     "gigamate-deb.yaml": {
         "name": "gigamate",
-        "arch": "all",
+        "arch": "amd64",
         "section": "utils",
         "stage_src": "${STAGE_DIR}/app/usr/",
         "depends": [
             "python3 (>= 3.10)",
             "python3-pyqt6",
-            "python3-evdev",
             "polkitd | policykit-1",
             "gigamate-dkms",
         ],
@@ -115,13 +114,12 @@ EXPECTED_NFPM: dict[str, dict[str, Any]] = {
     },
     "gigamate-fedora.yaml": {
         "name": "gigamate",
-        "arch": "noarch",
+        "arch": "x86_64",
         "section": "utils",
         "stage_src": "${STAGE_DIR}/app/usr/",
         "depends": [
             "python3 >= 3.10",
             "python3-pyqt6",
-            "python3-evdev",
             "polkit",
             "gigamate-dkms",
         ],
@@ -148,13 +146,12 @@ EXPECTED_NFPM: dict[str, dict[str, Any]] = {
     },
     "gigamate-opensuse.yaml": {
         "name": "gigamate",
-        "arch": "noarch",
+        "arch": "x86_64",
         "section": "utils",
         "stage_src": "${STAGE_DIR}/app/usr/",
         "depends": [
             "python3 >= 3.10",
             "(python3-qt6 or python3-PyQt6)",
-            "python3-evdev",
             "polkit",
             "gigamate-dkms",
         ],
@@ -239,7 +236,11 @@ def test_arch_pkgbuild_template() -> None:
     assert "package_gigamate()" in text
     assert "package_gigamate-dkms()" in text
     assert "install=gigamate.install" in text
-    assert "packaging/stage.sh" in text
+    assert (
+        '"$srcdir/@SRC_SUBDIR@/packaging/stage.sh" "$pkgver" "$srcdir/stage"'
+        in text
+    )
+    assert "@INSTALL_METHOD@" not in text
     assert (
         text.count(
             'install -Dm644 "$srcdir/@SRC_SUBDIR@/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"'
@@ -252,7 +253,6 @@ def test_arch_pkgbuild_template() -> None:
         "@SOURCE_URL@",
         "@SOURCE_SHA256@",
         "@SRC_SUBDIR@",
-        "@INSTALL_METHOD@",
     ):
         assert placeholder in text, f"Missing placeholder {placeholder} in PKGBUILD.tmpl"
 
@@ -469,7 +469,6 @@ bash -n <<< "${{@: -1}}"
         assert image in text
         assert install_cmd in text
         assert remove_cmd in text
-        assert f'test "$(cat /usr/lib/gigamate/install-method)" = "{method}"' in text
         assert "test ! -e /etc/udev/rules.d/70-gigamate.rules" in text
         assert "test -f /etc/polkit-1/rules.d/50-gigamate-repair.rules.pre-pkg.bak" in text
         assert "test -f /usr/lib/udev/rules.d/70-gigamate.rules" in text
@@ -478,7 +477,6 @@ bash -n <<< "${{@: -1}}"
         assert "/usr/bin/gigamate --help >/dev/null" in text
         assert "/usr/bin/gigamate version" in text
         assert "test ! -e /usr/bin/gigamate" in text
-        assert "test ! -e /usr/lib/gigamate/install-method" in text
 
 
 def test_publish_repos_script_syntax_and_executable() -> None:
@@ -565,8 +563,8 @@ def test_release_workflow_structure_and_gating() -> None:
             assert "GPG_PRIVATE_KEY" not in job_yaml, f"GPG_PRIVATE_KEY leaked into {job_name}"
         assert "AUR_SSH_PRIVATE_KEY" not in job_yaml, f"AUR secret leaked into {job_name}"
 
-    # Preserve install.sh fallback checksum assets
-    assert "install.sh.sha256" in raw
+    # Source tarball checksum asset is published; the legacy script installer is retired
+    assert "install.sh" not in raw
     assert "gigamate.tar.gz.sha256" in raw
 
     # Regression checks: non-interactive GPG import in release.yml and batch gpg.conf + rpmsign in publish-repos.sh

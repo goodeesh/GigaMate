@@ -38,7 +38,7 @@ pub fn fetch_latest_version() -> Option<String> {
 pub fn is_newer(latest: &str, current: &str) -> bool {
     let parse = |v: &str| -> Vec<u64> {
         v.trim_start_matches('v')
-            .split(|c: char| c == '.' || c == '-' || c == '+')
+            .split(['.', '-', '+'])
             .take(3)
             .map(|p| p.parse::<u64>().unwrap_or(0))
             .collect()
@@ -56,6 +56,8 @@ pub fn is_newer(latest: &str, current: &str) -> bool {
 
 /// Sleep helper for the caller's loop; kept here so the timeout constant and
 /// the fetch live together.
+// Retained for the upcoming UI/IPC update-check loop.
+#[allow(dead_code)]
 pub fn fetch_backoff() -> Duration {
     Duration::from_secs(FETCH_TIMEOUT_SEC)
 }

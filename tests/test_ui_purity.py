@@ -223,6 +223,9 @@ class TestUiPurity(unittest.TestCase):
 
         with tempfile.TemporaryDirectory(prefix="gigamate-offline-test-") as tmpdir:
             with mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": tmpdir}):
+                # A real daemon may be running on the developer's machine and a
+                # previous test may have populated the read cache.
+                ipc_client.invalidate_cache()
                 self.assertFalse(ipc_client.core_socket_path().exists())
                 self.assertFalse(ipc_client.is_daemon_running())
 

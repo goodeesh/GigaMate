@@ -124,7 +124,7 @@ _gigamate_cleanup_sudo_user_legacy() {
 
 _gigamate_post_install_or_upgrade() {
     local f
-    # 1. Guarded cleanup of legacy /etc/ files installed by install.sh
+    # 1. Guarded cleanup of legacy /etc/ files from the retired script installer
     for f in \
         /etc/udev/rules.d/70-gigamate.rules \
         /etc/udev/rules.d/99-gigamate-dgpu-ac.rules \

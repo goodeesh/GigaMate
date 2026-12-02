@@ -210,7 +210,7 @@ class DashboardPage(QWidget):
             title="ACPI Kernel Driver Not Loaded",
             body=(
                 "Hardware fan control and live telemetry require the gigamate_acpi kernel driver. "
-                "Re-run install.sh (it installs the module for every kernel), or try: sudo modprobe gigamate_acpi."
+                "Reinstall gigamate-dkms (it rebuilds the module for every kernel), or try: sudo modprobe gigamate_acpi."
             ),
             tone="warning",
             icon="warning",
@@ -858,7 +858,7 @@ class DashboardPage(QWidget):
                 self.wb_title.setText("ACPI Kernel Driver (gigamate_acpi) Not Loaded")
                 self.wb_desc.setText(
                     "Hardware fan profiles and live telemetry require the gigamate_acpi kernel module. "
-                    "Re-run install.sh (it installs the module for every kernel), or try: sudo modprobe gigamate_acpi."
+                    "Reinstall gigamate-dkms (it rebuilds the module for every kernel), or try: sudo modprobe gigamate_acpi."
                 )
             else:
                 self.acpi_warning_box.set_tone("info", "info")
