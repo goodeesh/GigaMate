@@ -1,6 +1,6 @@
-# GigaMate 6.0.0 — User Guide
+# GigaMate 6.0.1 — User Guide
 
-This guide walks through every page and capability of **GigaMate Center**, the **System Tray**, and key **CLI** workflows in GigaMate 6.0.0. GigaMate Center is a thin PyQt6 client; `gigamate-core` owns the hardware and serves it over JSON-RPC.
+This guide walks through every page and capability of **GigaMate Center**, the **System Tray**, and key **CLI** workflows in GigaMate 6.0.1. GigaMate Center is a thin PyQt6 client; `gigamate-core` owns the hardware and serves it over JSON-RPC.
 
 ---
 

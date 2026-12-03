@@ -1,4 +1,4 @@
-# GigaMate 6.0.0 — Frequently Asked Questions (FAQ)
+# GigaMate 6.0.1 — Frequently Asked Questions (FAQ)
 
 ## Contents
 

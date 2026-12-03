@@ -1,4 +1,4 @@
-# GigaMate 6.0.0
+# GigaMate 6.0.1
 
 **Zero-profile automatic hardware discovery and control center for modern Gigabyte & AORUS laptops on Linux.**
 
@@ -63,6 +63,13 @@ GigaMate Center automatically follows your desktop's **Dark & Light color scheme
 > - **Recovery:** On rare firmware hangs, a normal reboot restores the discrete GPU cleanly. See the [dGPU Power Gate Safety FAQ](docs/FAQ.md#3-dgpu-power-gate-safety--troubleshooting) for details.
 
 ---
+
+## What's New in 6.0.1
+
+- **Safe cold-boot dGPU auto gate-off:** `gigamate-core` now enforces a default **45-second** post-boot settle window (`GIGAMATE_GATE_SETTLE_SEC`, overridable in the environment) before attempting automatic battery dGPU gate-off, preventing `nvidia-modeset` teardown hangs during early boot.
+- **Non-blocking helper timeout:** If `gigamate-dgpu-gate` ever hangs in a kernel syscall behind `pkexec`, `gigamate-core` now uses a bounded reap poll on timeout instead of blocking forever in `wait()`, so the UI transition overlay always clears cleanly.
+- **ACPI rail `_STA` verification on gate-off:** `gigamate-dgpu-gate` now verifies that `PG00._STA` (or `_PSC`) actually transitions to OFF after cutting the rail (retrying `_OFF` once if needed). If the rail stays powered on, it rescans PCI and reports `rail_still_on` instead of falsely marking the dGPU as gated off while it silently draws ~15 W.
+- **Post-suspend/resume rail re-verification:** On wake from sleep (`PrepareForSleep` resume), `gigamate-core` runs `gigamate-dgpu-gate reapply-off` whenever the dGPU is gated off, automatically re-cutting the rail if firmware re-powered `PG00` across suspend.
 
 ## What's New in 6.0.0
 
@@ -160,7 +167,7 @@ sudo rpm --import https://goodeesh.github.io/GigaMate/repo/gigamate.asc && sudo 
 Use this path on **Void Linux, Gentoo, NixOS, aarch64**, or any distribution without a native GigaMate package. Install the build dependencies for your distro first: Python 3.10+ with PyQt6, a Rust toolchain, `dkms`, your kernel headers, and the usual C build tools. Then download a tagged release, verify its published checksum, and stage the install trees:
 
 ```sh
-VERSION=6.0.0
+VERSION=6.0.1
 curl -fL -o gigamate.tar.gz "https://github.com/goodeesh/GigaMate/archive/refs/tags/v${VERSION}.tar.gz"
 curl -fsSL -o gigamate.tar.gz.sha256 "https://github.com/goodeesh/GigaMate/releases/download/v${VERSION}/gigamate.tar.gz.sha256"
 sha256sum -c gigamate.tar.gz.sha256
@@ -229,8 +236,8 @@ Reboot and choose **Enroll MOK** in the EFI prompt. After kernel upgrades, if th
 - **Source tarball:** stop the service, remove the DKMS module, then delete the staged files:
   ```sh
   systemctl --user disable --now gigamate.service 2>/dev/null || true
-  sudo dkms remove -m gigamate_acpi -v 6.0.0 --all
-  sudo rm -rf /usr/lib/gigamate /usr/src/gigamate_acpi-6.0.0
+  sudo dkms remove -m gigamate_acpi -v 6.0.1 --all
+  sudo rm -rf /usr/lib/gigamate /usr/src/gigamate_acpi-6.0.1
   sudo rm -f /usr/bin/gigamate /usr/bin/gigamate-core /usr/bin/gigamate-center \
     /usr/lib/systemd/user/gigamate.service /usr/lib/modules-load.d/gigamate_acpi.conf \
     /usr/lib/udev/rules.d/70-gigamate.rules /usr/lib/udev/rules.d/99-gigamate-dgpu-ac.rules \
