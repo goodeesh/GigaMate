@@ -1,14 +1,14 @@
 Package: gigamate-dkms
-Version: 6.0.0
+Version: 6.0.1
 Architecture: all
 Maintainer: adriansc <goodeesh@users.noreply.github.com>
 Installed-Size: 34
 Depends: dkms, make, gcc | clang
-Filename: pool/main/gigamate-dkms_6.0.0_all.deb
-Size: 10168
-MD5sum: 7ccbebe700edf06b8988f4aae74efad3
-SHA1: 0ad007b2c03f30047a2d78e2d723a1fab295a0d2
-SHA256: 91b96533b2301ace9fa19acb6ddf0be9f21dc8a56a4f1c3e30ba0e98ae45f46e
+Filename: pool/main/gigamate-dkms_6.0.1_all.deb
+Size: 10172
+MD5sum: ad2b84b879627cd7be8b7fadcf33947b
+SHA1: f3edf26194c9d78b0fa7f6058829c41f25b93800
+SHA256: 7711f4f34bb6cb813489d7b65ba783602afd582cc4b518dbcd99af0a77a6c5b0
 Section: kernel
 Priority: optional
 Homepage: https://github.com/goodeesh/GigaMate
