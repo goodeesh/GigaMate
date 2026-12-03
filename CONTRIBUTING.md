@@ -15,7 +15,7 @@ When opening an issue for hardware detection, power profiles, RGB, dGPU power-ga
 3. **Hardware Discovery Report:** Include `gigamate profile report` (and `gigamate gpu status` if reporting discrete GPU power-gating behavior).
 4. **Daemon Logs (if applicable):**
    ```sh
-   journalctl --user -u gigamate.service -u gigamate-dgpu.service -n 100 --no-pager
+   journalctl --user -u gigamate.service -n 100 --no-pager
    ```
 
 ---
@@ -36,9 +36,9 @@ When opening an issue for hardware detection, power profiles, RGB, dGPU power-ga
    QT_QPA_PLATFORM=offscreen pytest -q
    cargo test --manifest-path rust/Cargo.toml --workspace
    ```
-3. Validate installer scripts:
+3. Validate the retained uninstall script:
    ```sh
-   bash -n install.sh uninstall.sh
+   bash -n uninstall.sh
    ```
 4. Keep changes focused and ensure both test suites pass with zero failures before opening a pull request. The version is sourced from the root `VERSION` file and enforced across `src/gigamate/__init__.py`, `rust/Cargo.toml`, `src/gigamate_acpi/dkms.conf`, and `src/gigamate_acpi/gigamate_acpi.c` by `tests/test_acpi_module_source.py`; bump all of them together.
 

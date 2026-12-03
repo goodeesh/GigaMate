@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import time
-from typing import Dict, Optional
+from typing import Any, Dict, Optional
 
 from PyQt6.QtCore import QSize, Qt, QTimer, pyqtSignal
 from PyQt6.QtWidgets import (
@@ -15,15 +15,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from ... import dgpu_gate
-from ...battery import (
-    cancel_topup,
-    evaluate_calibration_state,
-    get_battery_manager,
-    start_topup,
-)
-from ...config import load as load_config, update_config
-from .. import icons
+from .. import icons, ipc_client
 from ..theme import THEME
 from ..widgets import (
     ArcGaugeWidget,
@@ -45,7 +37,6 @@ class BatteryPage(QWidget):
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
-        self.battery_mgr = get_battery_manager()
         self._applied_limit: int = 80
         self._accent_hex: str = THEME.primary
         self._last_pct: int = 0
@@ -70,14 +61,9 @@ class BatteryPage(QWidget):
         )
 
     def _on_battery_tick(self) -> None:
-        """Timer entry point that skips work while the page is hidden or switching."""
+        """Timer entry point that skips work while the page is hidden."""
         if not self.isVisible():
             return
-        try:
-            if dgpu_gate.is_transition_in_progress():
-                return
-        except Exception:  # noqa: BLE001
-            pass
         self._refresh_battery_data()
 
     def _init_ui(self) -> None:
@@ -320,28 +306,39 @@ class BatteryPage(QWidget):
         # Initial load
         self.reload_from_config()
 
-    def _resolve_applied_limit(self, cfg: dict) -> int:
+    def _resolve_applied_limit(
+        self,
+        cfg: Dict[str, Any],
+        bat: Optional[Dict[str, Any]] = None,
+    ) -> int:
         """Resolve the currently active hardware/config charge limit."""
-        hw_limit = None
+        bat = bat if isinstance(bat, dict) else {}
+        topup_active = bool(bat.get("topup_active", cfg.get("charge_topup_active", False)))
+        hw_limit = bat.get("limit")
+        limit_enabled = bat.get("limit_enabled")
+        if not topup_active and isinstance(limit_enabled, bool):
+            if not limit_enabled:
+                return 100
+            if (
+                isinstance(hw_limit, int)
+                and not isinstance(hw_limit, bool)
+                and 40 <= hw_limit <= 100
+            ):
+                return hw_limit
         try:
-            hw_limit = self.battery_mgr.get_charge_limit()
-        except Exception:
-            hw_limit = None
-        topup_active = bool(cfg.get("charge_topup_active", False))
-        if (
-            isinstance(hw_limit, int)
-            and not isinstance(hw_limit, bool)
-            and 40 <= hw_limit <= 100
-            and not topup_active
-        ):
-            return hw_limit
-        return int(cfg.get("charge_limit", 80)) if cfg.get("charge_limit_enabled", False) else 100
+            raw = int(cfg.get("charge_limit", 80) or 80)
+        except (TypeError, ValueError):
+            raw = 80
+        return max(40, min(100, raw)) if cfg.get("charge_limit_enabled", False) else 100
 
-    def _sync_cal_pill(self, cfg: dict) -> None:
+    def _sync_cal_pill(self, cfg: Dict[str, Any]) -> None:
         """Update the header Auto-Calibration link pill from config."""
         auto_cal = bool(cfg.get("charge_calibration_auto", False))
         if auto_cal:
-            days = int(cfg.get("charge_calibration_interval_days", 30))
+            try:
+                days = int(cfg.get("charge_calibration_interval_days", 30) or 30)
+            except (TypeError, ValueError):
+                days = 30
             self.cal_link_pill.setText(f"Auto-Calibration: {days}d ↗")
         else:
             self.cal_link_pill.setText("Auto-Calibration: OFF ↗")
@@ -375,7 +372,13 @@ class BatteryPage(QWidget):
             )
             self.limit_status_label.setText(f"Active threshold: {self._applied_limit}%")
 
-    def _sync_topup_button(self, topup_active: bool, info) -> None:
+    def _sync_topup_button(
+        self,
+        topup_active: bool,
+        capacity: int,
+        status: str = "",
+        ac_online: bool = True,
+    ) -> None:
         """Update the One-Shot 100% Top-Up button and status caption."""
         limit_active = self._applied_limit < 100
         if topup_active:
@@ -386,13 +389,31 @@ class BatteryPage(QWidget):
             )
             self.topup_btn.setEnabled(True)
             self.topup_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            self.topup_status_label.setStyleSheet(
-                f"color: {THEME.info}; font-size: 12px; font-weight: 500;"
-            )
-            self.topup_status_label.setText(
-                f"Top-Up active — charging to 100% ({info.capacity}%), "
-                f"will restore {self._applied_limit}% automatically"
-            )
+            status_low = (status or "").strip().lower()
+            if ac_online and status_low == "not charging" and 95 <= capacity < 100:
+                self.topup_status_label.setStyleSheet(
+                    f"color: {THEME.warning}; font-size: 12px; font-weight: 500;"
+                )
+                self.topup_status_label.setText(
+                    f"Top-Up active ({capacity}%) — EC holds charge above 94% "
+                    f"(unplug briefly to ~94% to force 100%, or cancel)"
+                )
+            elif not ac_online:
+                self.topup_status_label.setStyleSheet(
+                    f"color: {THEME.info}; font-size: 12px; font-weight: 500;"
+                )
+                self.topup_status_label.setText(
+                    f"Top-Up armed ({capacity}%) — plug in AC to charge to 100%, "
+                    f"then auto-restore {self._applied_limit}%"
+                )
+            else:
+                self.topup_status_label.setStyleSheet(
+                    f"color: {THEME.info}; font-size: 12px; font-weight: 500;"
+                )
+                self.topup_status_label.setText(
+                    f"Top-Up active — charging to 100% ({capacity}%), "
+                    f"will restore {self._applied_limit}% automatically"
+                )
         elif not limit_active:
             self.topup_btn.setText("Charge to 100% Once")
             self.topup_btn.setProperty("class", "TonalButton")
@@ -420,23 +441,45 @@ class BatteryPage(QWidget):
         self.topup_btn.style().polish(self.topup_btn)
 
     def reload_from_config(self) -> None:
-        """Reload charge limit and calibration pill state from config."""
-        cfg = load_config()
-        self._applied_limit = self._resolve_applied_limit(cfg)
-        saved_limit = int(cfg.get("charge_limit", 80))
+        """Reload charge limit and calibration pill state via gigamate-core IPC."""
+        snap = ipc_client.snapshot()
+        if snap.get("ok"):
+            cfg = snap.get("config") if isinstance(snap.get("config"), dict) else {}
+            bat = snap.get("battery") if isinstance(snap.get("battery"), dict) else {}
+        else:
+            cfg_res = ipc_client.get_config()
+            cfg = (
+                cfg_res.get("config")
+                if cfg_res.get("ok") and isinstance(cfg_res.get("config"), dict)
+                else {}
+            )
+            bat = {}
+
+        self._applied_limit = self._resolve_applied_limit(cfg, bat)
+        try:
+            saved_limit = max(40, min(100, int(cfg.get("charge_limit", 80) or 80)))
+        except (TypeError, ValueError):
+            saved_limit = 80
         self.limit_slider.blockSignals(True)
         self._set_slider_value(saved_limit)
         self.limit_slider.blockSignals(False)
         self._sync_cal_pill(cfg)
         self._sync_limit_action_state()
-        self._refresh_battery_data()
+        if snap.get("ok"):
+            self._apply_snapshot(snap)
 
     def _on_topup_clicked(self) -> None:
-        cfg = load_config()
-        if cfg.get("charge_topup_active", False):
-            cancel_topup(self.battery_mgr)
+        cfg_res = ipc_client.get_config()
+        cfg = (
+            cfg_res.get("config")
+            if cfg_res.get("ok") and isinstance(cfg_res.get("config"), dict)
+            else {}
+        )
+        topup_active = bool(cfg.get("charge_topup_active", self._last_topup))
+        if topup_active:
+            ipc_client.cancel_topup()
         else:
-            start_topup(self.battery_mgr)
+            ipc_client.start_topup()
         self._refresh_battery_data()
 
     def _on_preset_clicked(self, val: int) -> None:
@@ -467,47 +510,64 @@ class BatteryPage(QWidget):
         )
 
     def _apply_charge_limit(self) -> None:
-        val = self.limit_slider.value()
+        val = int(self.limit_slider.value())
         # Slider at 100% means "no limit": disable the limiter so it is not
         # re-applied on boot/resume.
         enabled = val < 100
         try:
-            success = self.battery_mgr.set_charge_limit(val)
-            if success:
-                def _mutate(cfg):
-                    cfg["charge_limit"] = val
-                    cfg["charge_limit_enabled"] = enabled
-                    return cfg
-                update_config(_mutate)
-                self._applied_limit = val
+            res = ipc_client.set_battery_limit(val, enabled)
+            if res.get("ok"):
+                self._applied_limit = val if enabled else 100
                 msg = (
                     f"Battery charge threshold successfully set to {val}%"
                     if enabled
                     else "Charge limiting disabled (charges to 100%)"
                 )
                 self._sync_limit_action_state(feedback_msg=msg, feedback_ok=True)
-                cfg = load_config()
+                snap = ipc_client.snapshot()
+                bat = (
+                    snap.get("battery")
+                    if snap.get("ok") and isinstance(snap.get("battery"), dict)
+                    else {}
+                )
+                cfg = (
+                    snap.get("config")
+                    if snap.get("ok") and isinstance(snap.get("config"), dict)
+                    else {}
+                )
                 self._sync_topup_button(
-                    bool(cfg.get("charge_topup_active", False)),
-                    self.battery_mgr.get_battery_info(),
+                    bool(bat.get("topup_active", cfg.get("charge_topup_active", False))),
+                    int(bat.get("capacity", self._last_pct) or 0),
                 )
             else:
+                err = res.get("error") or "unsupported on this firmware"
                 self._sync_limit_action_state(
-                    feedback_msg="Unable to write charge limit (unsupported on this firmware)",
+                    feedback_msg=f"Unable to write charge limit ({err})",
                     feedback_ok=False,
                 )
         except Exception as exc:
             self._sync_limit_action_state(feedback_msg=f"Error: {exc}", feedback_ok=False)
 
     def _refresh_battery_data(self) -> None:
-        info = self.battery_mgr.get_battery_info()
-        is_supported = self.battery_mgr.is_charge_limit_supported()
-        cfg = load_config()
+        snap = ipc_client.snapshot()
+        if not snap.get("ok"):
+            return
+        if snap.get("transition_running"):
+            return
+        self._apply_snapshot(snap)
+
+    def _apply_snapshot(self, snap: Dict[str, Any]) -> None:
+        bat = snap.get("battery") if isinstance(snap.get("battery"), dict) else {}
+        cfg = snap.get("config") if isinstance(snap.get("config"), dict) else {}
         self._sync_cal_pill(cfg)
 
-        self.battery_tank.setVisible(bool(info.present))
+        present = bool(bat.get("present", False))
+        ac_online = bool(bat.get("ac_online", snap.get("ac_online", False)))
+        is_supported = bool(bat.get("limit_supported", False))
 
-        if not info.present:
+        self.battery_tank.setVisible(present)
+
+        if not present:
             self._last_pct = 0
             self._last_topup = False
             self._last_present = False
@@ -521,7 +581,7 @@ class BatteryPage(QWidget):
             self.health_gauge.set_value(None, color=THEME.on_surface_muted, animated=False)
             self.wh_label.setText("-- / -- Wh")
             self.health_label.setText("Continuous AC")
-            self.ac_label.setText("AC Mains Online" if info.ac_online else "Unknown")
+            self.ac_label.setText("AC Mains Online" if ac_online else "Unknown")
             self.cycles_label.setText("-- cycles")
             self.status_label.setText("Not Installed")
             self.last_full_label.setText("Last Full Charge: N/A")
@@ -538,62 +598,70 @@ class BatteryPage(QWidget):
             self.unsupported_notice.setVisible(True)
             return
 
+        self._applied_limit = self._resolve_applied_limit(cfg, bat)
+        topup_active = bool(bat.get("topup_active", cfg.get("charge_topup_active", False)))
         try:
-            cal = evaluate_calibration_state(self.battery_mgr, cfg)
-            if cal.get("event") in ("completed", "timeout", "auto_started"):
-                cfg = load_config()
-        except Exception:
-            pass
+            capacity = int(bat.get("capacity", 0) or 0)
+        except (TypeError, ValueError):
+            capacity = 0
+        status = str(bat.get("status") or "Unknown")
 
-        self._applied_limit = self._resolve_applied_limit(cfg)
-        topup_active = bool(cfg.get("charge_topup_active", False))
-
-        self._last_pct = info.capacity
+        self._last_pct = capacity
         self._last_topup = topup_active
         self._last_present = True
         self.battery_tank.set_state(
-            info.capacity,
+            capacity,
             int(self.limit_slider.value()),
             topup_active=topup_active,
             accent_hex=self._accent_hex,
             present=True,
         )
 
-        self.status_label.setText(f"{info.status} ({info.capacity}%)")
-        self.ac_label.setText("AC Connected" if info.ac_online else "On Battery")
+        self.status_label.setText(f"{status} ({capacity}%)")
+        self.ac_label.setText("AC Connected" if ac_online else "On Battery")
+
+        cycle_count = bat.get("cycle_count")
         self.cycles_label.setText(
-            f"{info.cycle_count} cycles" if info.cycle_count is not None else "-- cycles"
+            f"{cycle_count} cycles" if cycle_count is not None else "-- cycles"
         )
 
-        if info.health_percent is not None:
+        health_percent = bat.get("health_percent")
+        if isinstance(health_percent, (int, float)) and not isinstance(health_percent, bool):
             gauge_color = (
                 THEME.success
-                if info.health_percent >= 80.0
-                else (THEME.warning if info.health_percent >= 60.0 else THEME.error)
+                if health_percent >= 80.0
+                else (THEME.warning if health_percent >= 60.0 else THEME.error)
             )
-            self.health_gauge.set_value(info.health_percent, color=gauge_color)
-            self.health_label.setText(f"{info.health_percent:.1f}% capacity")
+            self.health_gauge.set_value(float(health_percent), color=gauge_color)
+            self.health_label.setText(f"{health_percent:.1f}% capacity")
         else:
             self.health_gauge.set_value(None, color=THEME.on_surface_muted)
             self.health_label.setText("Available")
 
-        if info.charge_full is not None and info.charge_full_design is not None:
-            if info.charge_full >= 15_000_000:
-                full_wh = info.charge_full / 1_000_000.0
-                design_wh = info.charge_full_design / 1_000_000.0
+        charge_full = bat.get("charge_full")
+        charge_full_design = bat.get("charge_full_design")
+        if (
+            isinstance(charge_full, (int, float))
+            and isinstance(charge_full_design, (int, float))
+            and not isinstance(charge_full, bool)
+            and not isinstance(charge_full_design, bool)
+        ):
+            if charge_full >= 15_000_000:
+                full_wh = charge_full / 1_000_000.0
+                design_wh = charge_full_design / 1_000_000.0
                 self.wh_label.setText(f"{full_wh:.1f} / {design_wh:.1f} Wh")
             else:
                 self.wh_label.setText(
-                    f"{info.charge_full // 1000:,} / {info.charge_full_design // 1000:,} mAh"
+                    f"{int(charge_full) // 1000:,} / {int(charge_full_design) // 1000:,} mAh"
                 )
         else:
             self.wh_label.setText("-- / -- Wh")
 
-        self._sync_topup_button(topup_active, info)
+        self._sync_topup_button(topup_active, capacity, status=status, ac_online=ac_online)
         self._sync_limit_action_state()
 
-        last_full = cfg.get("last_full_charge_ts", 0)
-        if last_full > 0:
+        last_full = cfg.get("last_full_charge_ts", 0) or 0
+        if isinstance(last_full, (int, float)) and last_full > 0:
             days_ago = max(0, int((time.time() - last_full) / 86400))
             if days_ago == 0:
                 age_str = "Today"

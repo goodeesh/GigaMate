@@ -1,15 +1,18 @@
+from __future__ import annotations
+
 import fcntl
 import logging
 import os
+import shutil
 import socket as py_socket
 import struct
 import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Optional
+from typing import Any, Dict, Optional, Tuple
 from PyQt6.QtCore import QEasingCurve, QEvent, QObject, QPoint, QPropertyAnimation, QSize, Qt, QTimer
-from PyQt6.QtGui import QIcon, QPixmap
+from PyQt6.QtGui import QIcon
 from PyQt6.QtNetwork import QLocalServer, QLocalSocket
 from PyQt6.QtWidgets import (
     QApplication,
@@ -27,7 +30,14 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from . import icons
+from . import icons, ipc_client
+from .constants import (
+    CONFIG_FILE,
+    DGPU_TRANSITION_STALE_SEC,
+    ICON_PATHS,
+    VERSION,
+    get_center_ipc_paths,
+)
 from .pages.automation_page import AutomationPage
 from .pages.battery_page import BatteryPage
 from .pages.dashboard_page import DashboardPage
@@ -43,16 +53,77 @@ from .theme import (
     resolve_color_scheme,
 )
 from .widgets import TransitionOverlay, highlight_widget
-from .. import dgpu_gate
-from ..capabilities import detect_system_capabilities, invalidate_capabilities
-from ..config import CONFIG_FILE, load as load_config
-from ..paths import ICON_PATHS, get_runtime_ipc_paths, python_module_env
 
 logger = logging.getLogger(__name__)
 
 
-IPC_SOCKET_PATH, IPC_LOCK_PATH = get_runtime_ipc_paths()
+IPC_SOCKET_PATH, IPC_LOCK_PATH = get_center_ipc_paths()
 IPC_SOCKET_NAME = IPC_SOCKET_PATH  # Backwards compatibility
+
+
+def _load_config() -> Dict[str, Any]:
+    res = ipc_client.get_config()
+    if isinstance(res, dict) and res.get("ok") and isinstance(res.get("config"), dict):
+        return dict(res["config"])
+    return {}
+
+
+def _make_window_ctrl_icon(kind: str, color: str) -> QIcon:
+    """Render crisp, pixel-aligned 14x14 vector icons for min/max/restore/close."""
+    from PyQt6.QtCore import QPointF, QRectF
+    from PyQt6.QtGui import QColor, QPainter, QPen, QPixmap
+
+    dpr = 2.0
+    size = 14
+    pm = QPixmap(int(size * dpr), int(size * dpr))
+    pm.setDevicePixelRatio(dpr)
+    pm.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    pen = QPen(QColor(color), 1.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+    p.setPen(pen)
+    p.setBrush(Qt.BrushStyle.NoBrush)
+
+    if kind == "minimize":
+        p.drawLine(QPointF(2.5, 7.5), QPointF(11.5, 7.5))
+    elif kind == "maximize":
+        p.drawRoundedRect(QRectF(2.8, 2.8, 8.4, 8.4), 1.4, 1.4)
+    elif kind == "restore":
+        p.drawRoundedRect(QRectF(2.5, 4.5, 7.0, 7.0), 1.2, 1.2)
+        p.drawLine(QPointF(4.8, 2.5), QPointF(11.0, 2.5))
+        p.drawLine(QPointF(11.5, 3.0), QPointF(11.5, 9.2))
+    elif kind == "close":
+        p.drawLine(QPointF(3.2, 3.2), QPointF(10.8, 10.8))
+        p.drawLine(QPointF(10.8, 3.2), QPointF(3.2, 10.8))
+
+    p.end()
+    return QIcon(pm)
+
+
+class _DraggableTitleBar(QFrame):
+    """Top instrument bar that supports native Wayland/X11 window drag and double-click maximize."""
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802
+        if event.button() == Qt.MouseButton.LeftButton:
+            win = self.window()
+            if win is not None:
+                handle = win.windowHandle()
+                if handle is not None and handle.startSystemMove():
+                    event.accept()
+                    return
+        super().mousePressEvent(event)
+
+    def mouseDoubleClickEvent(self, event) -> None:  # noqa: N802
+        if event.button() == Qt.MouseButton.LeftButton:
+            win = self.window()
+            if win is not None:
+                if win.isMaximized():
+                    win.showNormal()
+                else:
+                    win.showMaximized()
+                event.accept()
+                return
+        super().mouseDoubleClickEvent(event)
 
 
 class SingleInstanceServer(QObject):
@@ -183,12 +254,11 @@ class MainWindow(QMainWindow):
 
         # Enforce saved user settings to hardware on app open
         try:
-            from ..hardware import apply_hardware_settings
-            apply_hardware_settings()
+            ipc_client.apply_hardware_settings()
         except Exception as exc:
             logger.debug(f"Could not apply saved hardware settings on launch: {exc}")
 
-        self._ui_theme_pref = str(load_config().get("ui_theme", "system")).lower()
+        self._ui_theme_pref = str(_load_config().get("ui_theme", "system")).lower()
         self._rebuilding_theme = False
         self._last_config_mtime = self._get_config_mtime()
         self.config_timer = QTimer(self)
@@ -218,7 +288,7 @@ class MainWindow(QMainWindow):
             if os.environ.get("GIGAMATE_SKIP_ONBOARDING"):
                 return
             try:
-                if load_config().get("onboarding_complete"):
+                if _load_config().get("onboarding_complete"):
                     return
             except Exception:
                 return
@@ -289,7 +359,7 @@ class MainWindow(QMainWindow):
         self._current_accent = THEME.primary
 
         self.btn_dashboard = self._add_nav_btn("Overview", "dashboard", 0, sb_layout)
-        self.btn_gpu = self._add_nav_btn("GPU", "tune", 3, sb_layout)
+        self.btn_gpu = self._add_nav_btn("CPU & GPU", "tune", 3, sb_layout)
         self.btn_battery = self._add_nav_btn("Battery", "battery", 1, sb_layout)
         self.btn_rgb = self._add_nav_btn("Keyboard", "keyboard", 2, sb_layout)
         self.btn_automation = self._add_nav_btn("Automation", "bolt", 4, sb_layout)
@@ -299,11 +369,15 @@ class MainWindow(QMainWindow):
 
         # ── Compact Rail Footer (Daemon LED + ON/OFF) ──
         try:
-            sys_caps = detect_system_capabilities()
-            if sys_caps.is_gigabyte_laptop:
-                sys_name = sys_caps.product_name
+            caps_res = ipc_client.get_capabilities()
+            if isinstance(caps_res, dict) and caps_res.get("ok"):
+                product_name = str(caps_res.get("product_name") or "Standard PC")
+                if caps_res.get("is_gigabyte_laptop"):
+                    sys_name = product_name
+                else:
+                    sys_name = f"{product_name} · Generic Device"
             else:
-                sys_name = f"{sys_caps.product_name} · Generic Device"
+                sys_name = "Standard PC"
         except Exception as exc:
             logger.debug(f"Capability probe for sidebar footer failed: {exc}")
             sys_name = "Standard PC"
@@ -355,21 +429,23 @@ class MainWindow(QMainWindow):
         content_col_layout.setContentsMargins(0, 0, 0, 0)
         content_col_layout.setSpacing(0)
 
-        top_bar = QFrame()
+        top_bar = _DraggableTitleBar()
         top_bar.setObjectName("TopInstrumentBar")
         top_bar.setFixedHeight(38)
         tb_layout = QHBoxLayout(top_bar)
-        tb_layout.setContentsMargins(20, 0, 20, 0)
+        tb_layout.setContentsMargins(20, 0, 10, 0)
         tb_layout.setSpacing(10)
 
         tb_title = QLabel("GigaMate")
         tb_title.setObjectName("AppTitle")
+        tb_title.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         tb_title.setStyleSheet(
             f"color: {THEME.on_surface}; font-size: 13px; font-weight: 700; background: transparent;"
         )
         tb_layout.addWidget(tb_title)
 
         hw_pill = QLabel(sys_name)
+        hw_pill.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         hw_pill.setStyleSheet(
             f"color: {THEME.on_surface_variant}; background-color: {THEME.surface_container_high}; "
             f"border: 1px solid {THEME.outline_variant}; border-radius: 6px; "
@@ -378,15 +454,68 @@ class MainWindow(QMainWindow):
         tb_layout.addWidget(hw_pill)
         tb_layout.addStretch()
 
-        from .. import __version__
-        ver_pill = QLabel(f"Center v{__version__}")
+        ver_pill = QLabel(f"Center v{VERSION}")
         ver_pill.setObjectName("AppSubtitle")
+        ver_pill.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         ver_pill.setStyleSheet(
             f"color: {THEME.on_surface_muted}; background-color: {THEME.surface_container_high}; "
             f"border: 1px solid {THEME.outline_variant}; border-radius: 6px; "
             f"padding: 2px 8px; font-size: 11px; font-family: {THEME.mono_family};"
         )
         tb_layout.addWidget(ver_pill)
+
+        # Window controls (Minimize, Maximize/Restore, Close)
+        win_btn_qss = (
+            f"QPushButton {{ background: transparent; border: none; border-radius: 6px; padding: 0px; }}"
+            f"QPushButton:hover {{ background-color: {THEME.surface_container_high}; }}"
+            f"QPushButton:pressed {{ background-color: {THEME.outline_variant}; }}"
+        )
+        close_btn_qss = (
+            f"QPushButton {{ background: transparent; border: none; border-radius: 6px; padding: 0px; }}"
+            f"QPushButton:hover {{ background-color: {THEME.error}; }}"
+            f"QPushButton:pressed {{ background-color: {THEME.error}; }}"
+        )
+
+        win_ctrl_row = QHBoxLayout()
+        win_ctrl_row.setContentsMargins(4, 0, 0, 0)
+        win_ctrl_row.setSpacing(2)
+
+        btn_min = QPushButton()
+        btn_min.setFixedSize(30, 26)
+        btn_min.setIcon(_make_window_ctrl_icon("minimize", THEME.on_surface_variant))
+        btn_min.setIconSize(QSize(14, 14))
+        btn_min.setToolTip("Minimize")
+        btn_min.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_min.setStyleSheet(win_btn_qss)
+        btn_min.clicked.connect(self.showMinimized)
+        win_ctrl_row.addWidget(btn_min, alignment=Qt.AlignmentFlag.AlignVCenter)
+
+        self._btn_maximize = QPushButton()
+        self._btn_maximize.setFixedSize(30, 26)
+        self._btn_maximize.setIcon(
+            _make_window_ctrl_icon(
+                "restore" if self.isMaximized() else "maximize",
+                THEME.on_surface_variant,
+            )
+        )
+        self._btn_maximize.setIconSize(QSize(14, 14))
+        self._btn_maximize.setToolTip("Maximize / Restore")
+        self._btn_maximize.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._btn_maximize.setStyleSheet(win_btn_qss)
+        self._btn_maximize.clicked.connect(self._toggle_maximize)
+        win_ctrl_row.addWidget(self._btn_maximize, alignment=Qt.AlignmentFlag.AlignVCenter)
+
+        btn_close = QPushButton()
+        btn_close.setFixedSize(30, 26)
+        btn_close.setIcon(_make_window_ctrl_icon("close", THEME.on_surface_variant))
+        btn_close.setIconSize(QSize(14, 14))
+        btn_close.setToolTip("Close")
+        btn_close.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_close.setStyleSheet(close_btn_qss)
+        btn_close.clicked.connect(self.close)
+        win_ctrl_row.addWidget(btn_close, alignment=Qt.AlignmentFlag.AlignVCenter)
+
+        tb_layout.addLayout(win_ctrl_row)
 
         content_col_layout.addWidget(top_bar)
 
@@ -450,12 +579,27 @@ class MainWindow(QMainWindow):
         self._paused_page_timers = []
         self._transition_quiet = False
 
-    def _on_transition_error_dismissed(self) -> None:
+    @staticmethod
+    def _read_transition_snapshot() -> Tuple[Dict[str, Any], bool]:
+        """Read dGPU transition state and busy flag from gigamate-core."""
         try:
-            self._transition_error_dismissed_at = float(
-                dgpu_gate.read_transition_state().get("updated_at") or 0.0
-            )
+            snap = ipc_client.snapshot()
         except Exception:  # noqa: BLE001
+            return {}, False
+        if not isinstance(snap, dict) or not snap.get("ok"):
+            return {}, False
+        dgpu = snap.get("dgpu")
+        dgpu_dict = dgpu if isinstance(dgpu, dict) else {}
+        raw_state = dgpu_dict.get("transition")
+        state = dict(raw_state) if isinstance(raw_state, dict) else {}
+        busy = bool(snap.get("transition_running") or dgpu_dict.get("transition_running"))
+        return state, busy
+
+    def _on_transition_error_dismissed(self) -> None:
+        state, _busy = self._read_transition_snapshot()
+        try:
+            self._transition_error_dismissed_at = float(state.get("updated_at") or 0.0)
+        except (TypeError, ValueError):
             self._transition_error_dismissed_at = time.time()
         self.transition_overlay.hide_overlay()
 
@@ -498,11 +642,7 @@ class MainWindow(QMainWindow):
         overlay = getattr(self, "transition_overlay", None)
         if overlay is None:
             return
-        state = {}
-        try:
-            state = dgpu_gate.read_transition_state()
-        except Exception:  # noqa: BLE001
-            state = {}
+        state, busy = self._read_transition_snapshot()
 
         running = bool(state.get("running"))
         try:
@@ -510,15 +650,8 @@ class MainWindow(QMainWindow):
         except (TypeError, ValueError):
             updated_at = 0.0
         age = time.time() - updated_at
-        lock_held = False
-        if running and age > 60.0:
-            # A slow gate transition heartbeats every 10 s. If the record stopped
-            # moving, only a still-held transition lock proves it is alive.
-            try:
-                lock_held = dgpu_gate.is_transition_in_progress()
-            except Exception:  # noqa: BLE001
-                lock_held = False
-        stale = running and age > dgpu_gate.TRANSITION_STALE_SEC and not lock_held
+        lock_held = busy if (running and age > 60.0) else False
+        stale = running and age > DGPU_TRANSITION_STALE_SEC and not lock_held
 
         if running and not stale:
             self._set_transition_quiet(True)
@@ -527,27 +660,22 @@ class MainWindow(QMainWindow):
 
         # Fallback: a transition started by a component that has not published
         # its state (or an older writer) still holds the shared lock.
-        if not running:
-            try:
-                busy = dgpu_gate.is_transition_in_progress()
-            except Exception:  # noqa: BLE001
-                busy = False
-            if busy:
-                self._set_transition_quiet(True)
-                fallback_started = getattr(self, "_fallback_transition_started", 0.0)
-                if not fallback_started:
-                    fallback_started = time.time()
-                    self._fallback_transition_started = fallback_started
-                overlay.show_running(
-                    {
-                        "running": True,
-                        "kind": str(state.get("kind") or ""),
-                        "phase": "busy",
-                        "detail": "A dGPU power transition is in progress…",
-                        "started_at": fallback_started,
-                    }
-                )
-                return
+        if not running and busy:
+            self._set_transition_quiet(True)
+            fallback_started = getattr(self, "_fallback_transition_started", 0.0)
+            if not fallback_started:
+                fallback_started = time.time()
+                self._fallback_transition_started = fallback_started
+            overlay.show_running(
+                {
+                    "running": True,
+                    "kind": str(state.get("kind") or ""),
+                    "phase": "busy",
+                    "detail": "A dGPU power transition is in progress…",
+                    "started_at": fallback_started,
+                }
+            )
+            return
 
         self._fallback_transition_started = 0.0
 
@@ -777,22 +905,31 @@ class MainWindow(QMainWindow):
     def _on_profile_accent_changed(self, profile_id: int) -> None:
         """Apply dynamic accent color for the active power profile."""
         accent_hex = PROFILE_ACCENTS.get(profile_id, THEME.primary)
+        if accent_hex == getattr(self, "_current_accent", None):
+            return
         self._current_accent = accent_hex
-        app = QApplication.instance()
-        if app is not None:
-            follow = getattr(self, "_ui_theme_pref", "system") == "system"
-            apply_theme(app, accent_hex, follow_system=follow)
-        self._update_nav_icons(accent_hex)
-        for page in (
-            self.page_dashboard,
-            self.page_battery,
-            self.page_rgb,
-            self.page_gpu,
-            self.page_automation,
-            self.page_settings,
-        ):
-            if hasattr(page, "set_accent"):
-                page.set_accent(accent_hex)
+        was_enabled = self.updatesEnabled()
+        if was_enabled:
+            self.setUpdatesEnabled(False)
+        try:
+            app = QApplication.instance()
+            if app is not None:
+                follow = getattr(self, "_ui_theme_pref", "system") == "system"
+                apply_theme(app, accent_hex, follow_system=follow)
+            self._update_nav_icons(accent_hex)
+            for page in (
+                self.page_dashboard,
+                self.page_battery,
+                self.page_rgb,
+                self.page_gpu,
+                self.page_automation,
+                self.page_settings,
+            ):
+                if hasattr(page, "set_accent"):
+                    page.set_accent(accent_hex)
+        finally:
+            if was_enabled:
+                self.setUpdatesEnabled(True)
 
     def _get_config_mtime(self) -> float:
         try:
@@ -819,7 +956,12 @@ class MainWindow(QMainWindow):
             overlay.setGeometry(central.rect())
 
     def _service_is_active(self) -> bool:
-        """Best-effort check of the tray daemon's systemd user service."""
+        """Best-effort check of the gigamate-core daemon / systemd user service."""
+        try:
+            if ipc_client.is_daemon_running():
+                return True
+        except Exception:
+            pass
         try:
             res = subprocess.run(
                 ["systemctl", "--user", "is-active", "gigamate.service"],
@@ -872,8 +1014,6 @@ class MainWindow(QMainWindow):
             self._transition_pending_sync = True
             return
         self._last_config_mtime = self._get_config_mtime()
-        if invalidate:
-            invalidate_capabilities()
         if hasattr(self, "_daemon_lbl"):
             QTimer.singleShot(0, self._refresh_daemon_status)
         if hasattr(self, "page_rgb"):
@@ -889,18 +1029,39 @@ class MainWindow(QMainWindow):
         if hasattr(self, "page_settings"):
             self.page_settings.reload_from_config()
 
+    def _toggle_maximize(self) -> None:
+        if self.isMaximized():
+            self.showNormal()
+        else:
+            self.showMaximized()
+
     def changeEvent(self, event: QEvent) -> None:
-        if event.type() == QEvent.Type.ActivationChange and self.isActiveWindow():
+        if event.type() == QEvent.Type.WindowStateChange:
+            btn = getattr(self, "_btn_maximize", None)
+            if btn is not None:
+                btn.setIcon(
+                    _make_window_ctrl_icon(
+                        "restore" if self.isMaximized() else "maximize",
+                        THEME.on_surface_variant,
+                    )
+                )
+        elif event.type() == QEvent.Type.ActivationChange and self.isActiveWindow():
             self.sync_all_from_config()
         super().changeEvent(event)
 
 
 def ensure_tray_running() -> None:
-    """Ensure that the GigaMate system tray daemon is running.
+    """Ensure that the GigaMate core daemon (gigamate.service) is running.
 
-    Checks user systemd service first, starts it if inactive.
-    Falls back to spawning the tray daemon process if systemd is not active or unavailable.
+    Checks IPC first, then user systemd service, and falls back to spawning
+    ``gigamate-core`` directly if systemd is unavailable.
     """
+    try:
+        if ipc_client.is_daemon_running():
+            return
+    except Exception:
+        pass
+
     # 1. Check user systemd service
     try:
         res = subprocess.run(
@@ -927,28 +1088,18 @@ def ensure_tray_running() -> None:
     except Exception as exc:
         logger.debug(f"systemd gigamate.service status check failed: {exc}")
 
-    # 2. Fallback: check if tray process is running via pgrep
+    # 2. Fallback: spawn gigamate-core directly if available on PATH
     try:
-        check = subprocess.run(
-            ["pgrep", "-f", "gigamate[. -]tray"],
-            capture_output=True,
-            timeout=2,
-        )
-        if check.returncode == 0:
-            return
-
-        import shutil
-        tray_bin = shutil.which("gigamate-tray")
-        cmd = [tray_bin] if tray_bin else [sys.executable, "-m", "gigamate.tray"]
-        subprocess.Popen(
-            cmd,
-            start_new_session=True,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            env=python_module_env(),
-        )
+        core_bin = shutil.which("gigamate-core")
+        if core_bin:
+            subprocess.Popen(
+                [core_bin],
+                start_new_session=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
     except Exception as exc:
-        logger.debug(f"Could not spawn tray daemon: {exc}")
+        logger.debug(f"Could not spawn gigamate-core daemon: {exc}")
 
 
 def run_gui() -> None:
@@ -1008,7 +1159,7 @@ def run_gui() -> None:
     if icon_path and Path(icon_path).exists():
         app.setWindowIcon(QIcon(icon_path))
 
-    theme_pref = str(load_config().get("ui_theme", "system")).lower()
+    theme_pref = str(_load_config().get("ui_theme", "system")).lower()
     resolved_scheme = resolve_color_scheme(theme_pref, app)
     apply_theme(app, scheme=resolved_scheme, follow_system=(theme_pref == "system"))
     window = MainWindow()
@@ -1019,3 +1170,10 @@ def run_gui() -> None:
 
     if not is_external_app:
         sys.exit(app.exec())
+
+
+main = run_gui
+
+
+if __name__ == "__main__":
+    run_gui()

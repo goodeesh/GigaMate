@@ -1,0 +1,11 @@
+[package]
+name = "cli"
+version.workspace = true
+edition = "2021"
+
+[[bin]]
+name = "gigamate"
+path = "src/main.rs"
+
+[dependencies]
+gigamate-common = { path = "../common" }

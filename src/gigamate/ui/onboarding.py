@@ -10,9 +10,11 @@ Two perspectives share one dialog:
 The wizard never nags: both Finish and Skip record ``onboarding_complete``.
 """
 
+from __future__ import annotations
+
 import json
-import os
 from pathlib import Path
+from typing import Any, Dict
 
 from PyQt6.QtCore import QSize, Qt
 from PyQt6.QtGui import QIcon
@@ -27,13 +29,15 @@ from PyQt6.QtWidgets import (
     QWizardPage,
 )
 
-from ..capabilities import detect_system_capabilities
-from ..config import CONFIG_FILE, load as load_config, update_config
-from ..hardware import apply_hardware_settings
-from ..idle import IDLE_TIMEOUT_STEPS, nearest_idle_step
-from ..paths import ICON_PATHS
-from ..lamparray import PALETTE_HEX
-from . import icons
+from . import icons, ipc_client
+from .constants import (
+    CONFIG_FILE,
+    ICON_PATHS,
+    IDLE_TIMEOUT_STEPS,
+    LEGACY_CONFIG_FILE,
+    PALETTE_HEX,
+    nearest_idle_step,
+)
 from .styles import dialog_stylesheet
 from .theme import THEME
 from .widgets import M3Card, M3ComboBox, M3Slider, M3Switch
@@ -47,11 +51,7 @@ def has_user_config() -> bool:
     ``onboarding_complete``, whereas 3.0 always does, so the presence of that
     key distinguishes a genuine legacy config from one 3.0 just created.
     """
-    try:
-        from ..config import _OLD_CONFIG_FILE  # legacy 2.0.x-era path
-    except Exception:
-        _OLD_CONFIG_FILE = None
-    if _OLD_CONFIG_FILE is not None and _OLD_CONFIG_FILE.exists():
+    if LEGACY_CONFIG_FILE.exists():
         return True
     if not CONFIG_FILE.exists():
         return False
@@ -142,26 +142,32 @@ class _WelcomePage(QWizardPage):
                     if child.widget() is not None:
                         child.widget().deleteLater()
 
+        product_name = str(caps.get("product_name") or "Standard PC")
+        is_gigabyte = bool(caps.get("is_gigabyte_laptop", False))
+        kbd_detected = bool(caps.get("keyboard_detected", False))
+        acpi_available = bool(caps.get("has_acpi", False))
+        charge_limit_supported = bool(caps.get("has_battery_limit", False))
+
         self._add_summary_row(
             "laptop",
-            f"Device: {caps.product_name} "
-            + ("(Gigabyte laptop)" if caps.is_gigabyte_laptop else "(Generic — fan/power control unavailable)"),
-            THEME.success if caps.is_gigabyte_laptop else THEME.on_surface_variant,
+            f"Device: {product_name} "
+            + ("(Gigabyte laptop)" if is_gigabyte else "(Generic — fan/power control unavailable)"),
+            THEME.success if is_gigabyte else THEME.on_surface_variant,
         )
         self._add_summary_row(
             "keyboard",
-            "Keyboard RGB: detected" if caps.keyboard_detected else "Keyboard RGB: not detected",
-            THEME.success if caps.keyboard_detected else THEME.on_surface_muted,
+            "Keyboard RGB: detected" if kbd_detected else "Keyboard RGB: not detected",
+            THEME.success if kbd_detected else THEME.on_surface_muted,
         )
         self._add_summary_row(
             "bolt",
-            "ACPI fan/power control: loaded" if caps.acpi_available else "ACPI fan/power control: not available",
-            THEME.success if caps.acpi_available else THEME.warning,
+            "ACPI fan/power control: loaded" if acpi_available else "ACPI fan/power control: not available",
+            THEME.success if acpi_available else THEME.warning,
         )
         self._add_summary_row(
             "battery",
-            "Battery charge limit: supported" if caps.charge_limit_supported else "Battery charge limit: unsupported on this hardware",
-            THEME.success if caps.charge_limit_supported else THEME.on_surface_muted,
+            "Battery charge limit: supported" if charge_limit_supported else "Battery charge limit: unsupported on this hardware",
+            THEME.success if charge_limit_supported else THEME.on_surface_muted,
         )
 
 
@@ -206,7 +212,9 @@ class _RgbPage(QWizardPage):
     def initializePage(self) -> None:
         w = self.wizard()
         cfg = w.cfg
-        self._supported = w.caps.keyboard_detected and w.caps.keyboard_lamparray_supported
+        self._supported = bool(w.caps.get("keyboard_detected")) and bool(
+            w.caps.get("has_lamparray")
+        )
         self.colour_combo.clear()
         for key in _colour_keys():
             self.colour_combo.addItem(key.replace("_", " ").title(), key)
@@ -268,7 +276,9 @@ class _IdlePage(QWizardPage):
     def initializePage(self) -> None:
         w = self.wizard()
         cfg = w.cfg
-        self._supported = w.caps.keyboard_detected and w.caps.keyboard_lamparray_supported
+        self._supported = bool(w.caps.get("keyboard_detected")) and bool(
+            w.caps.get("has_lamparray")
+        )
         self.enable_chk.setChecked(bool(cfg.get("idle_off_enabled", False)))
         tidx = self.timeout_combo.findData(
             nearest_idle_step(int(cfg.get("idle_timeout_sec", 60))))
@@ -332,7 +342,7 @@ class _BatteryPage(QWizardPage):
     def initializePage(self) -> None:
         w = self.wizard()
         cfg = w.cfg
-        self._supported = w.caps.charge_limit_supported
+        self._supported = bool(w.caps.get("has_battery_limit", False))
         self.enable_chk.setChecked(bool(cfg.get("charge_limit_enabled", False)))
         self.limit_slider.setValue(int(cfg.get("charge_limit", 80)))
         self.enable_chk.setEnabled(self._supported)
@@ -340,7 +350,7 @@ class _BatteryPage(QWizardPage):
         if self._supported:
             self.notice.setText("Capping charge at 80% significantly reduces "
                                 "lithium-ion wear.")
-        elif not w.caps.battery_present:
+        elif not w.caps.get("battery_present", False):
             self.notice.setText("No battery detected (running on AC power); "
                                 "charge limiting does not apply.")
         else:
@@ -378,7 +388,7 @@ class _PowerPage(QWizardPage):
         # System power-profile sync only makes sense when a usable model
         # profile exists to map from; experimental (unconfirmed) models are not
         # offered here (they require explicit opt-in).
-        supported = bool(w.caps.has_power_profiles)
+        supported = bool(w.caps.get("has_power_profiles", False))
         self.sync_chk.setChecked(bool(cfg.get("sync_system_power", False)))
         self.sync_chk.setEnabled(supported)
         if supported:
@@ -438,8 +448,16 @@ class OnboardingWizard(QWizard):
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
-        self.cfg = load_config()
-        self.caps = detect_system_capabilities()
+        cfg_res = ipc_client.get_config()
+        self.cfg: Dict[str, Any] = (
+            dict(cfg_res["config"])
+            if isinstance(cfg_res, dict) and cfg_res.get("ok") and isinstance(cfg_res.get("config"), dict)
+            else {}
+        )
+        caps_res = ipc_client.get_capabilities()
+        self.caps: Dict[str, Any] = (
+            dict(caps_res) if isinstance(caps_res, dict) and caps_res.get("ok") else {}
+        )
         self.mode = "upgrade" if has_user_config() else "new"
         # A deliberate re-run (already onboarded) gets neutral copy, not "what's new".
         self.rerun = bool(self.cfg.get("onboarding_complete", False))
@@ -486,64 +504,72 @@ class OnboardingWizard(QWizard):
 
     # -- persistence -------------------------------------------------------
     def _apply_choices(self, complete: bool) -> None:
-        def _mutate(cfg):
-            caps = self.caps
-            if caps.keyboard_detected and caps.keyboard_lamparray_supported:
-                from ..lamparray import PALETTE_HEX
+        caps = self.caps
+        patch: Dict[str, Any] = {"onboarding_complete": True}
+        if caps.get("keyboard_detected") and caps.get("has_lamparray"):
+            colour = self.p_rgb.colour_combo.currentData() or self.cfg.get("colour")
+            brightness = int(self.p_rgb.brightness_combo.currentData())
+            patch["colour"] = colour
+            patch["brightness"] = brightness
+            patch["rgb_enabled"] = brightness > 0
+            rgb_hex = PALETTE_HEX.get(colour)
+            if rgb_hex is not None:
+                patch["rgb_hex"] = rgb_hex
+            patch["brightness_pct"] = 0 if brightness <= 0 else (25 if brightness == 1 else 100)
+            patch["startup_apply"] = self.p_rgb.apply_chk.isChecked()
+            patch["idle_off_enabled"] = self.p_idle.enable_chk.isChecked()
+            patch["idle_timeout_sec"] = int(self.p_idle.timeout_combo.currentData())
+        if caps.get("has_battery_limit"):
+            patch["charge_limit_enabled"] = self.p_battery.enable_chk.isChecked()
+            patch["charge_limit"] = int(self.p_battery.limit_slider.value())
+        if caps.get("has_power_profiles"):
+            patch["sync_system_power"] = self.p_power.sync_chk.isChecked()
+            if patch["sync_system_power"] and self.cfg.get("acpi_profile") is None:
+                # Sync needs a fan profile to map from; Balanced by default.
+                patch["acpi_profile"] = 1
 
-                colour = self.p_rgb.colour_combo.currentData() or cfg.get("colour")
-                brightness = int(self.p_rgb.brightness_combo.currentData())
-                cfg["colour"] = colour
-                cfg["brightness"] = brightness
-                cfg["rgb_enabled"] = brightness > 0
-                rgb_hex = PALETTE_HEX.get(colour)
-                if rgb_hex is not None:
-                    cfg["rgb_hex"] = rgb_hex
-                cfg["brightness_pct"] = 0 if brightness <= 0 else (25 if brightness == 1 else 100)
-                cfg["startup_apply"] = self.p_rgb.apply_chk.isChecked()
-                cfg["idle_off_enabled"] = self.p_idle.enable_chk.isChecked()
-                cfg["idle_timeout_sec"] = int(self.p_idle.timeout_combo.currentData())
-            if caps.charge_limit_supported:
-                cfg["charge_limit_enabled"] = self.p_battery.enable_chk.isChecked()
-                cfg["charge_limit"] = int(self.p_battery.limit_slider.value())
-            if caps.has_power_profiles:
-                cfg["sync_system_power"] = self.p_power.sync_chk.isChecked()
-                if cfg["sync_system_power"] and cfg.get("acpi_profile") is None:
-                    # Sync needs a fan profile to map from; Balanced by default.
-                    cfg["acpi_profile"] = 1
-            cfg["onboarding_complete"] = True
-            return cfg
-
-        update_config(_mutate)
+        self.cfg.update(patch)
+        ipc_client.patch_config(patch)
 
     def accept(self) -> None:
         was_battery_enabled = bool(self.cfg.get("charge_limit_enabled", False))
         self._apply_choices(complete=True)
-        results = {}
+        applied_ok = False
         try:
-            results = apply_hardware_settings() or {}
+            res = ipc_client.apply_hardware_settings()
+            applied_ok = bool(isinstance(res, dict) and res.get("ok"))
         except Exception:
-            results = {}
+            applied_ok = False
 
         # Disabling the cap must actually uncap the EC (otherwise the setting
         # says "off" while the battery stays limited).
-        if (was_battery_enabled and self.caps.charge_limit_supported
-                and not self.p_battery.enable_chk.isChecked()):
+        battery_ok = applied_ok
+        if (
+            was_battery_enabled
+            and self.caps.get("has_battery_limit")
+            and not self.p_battery.enable_chk.isChecked()
+        ):
             try:
-                from ..battery import get_battery_manager
-
-                if get_battery_manager().set_charge_limit(100):
-                    results["battery"] = True
+                bat_res = ipc_client.set_battery_limit(100, enabled=False)
+                if isinstance(bat_res, dict) and bat_res.get("ok"):
+                    battery_ok = True
             except Exception:
                 pass
 
         # Surface a requested-but-failed apply instead of silently ignoring it.
         problems = []
-        if (self.caps.keyboard_detected and self.caps.keyboard_lamparray_supported
-                and self.p_rgb.apply_chk.isChecked() and not results.get("keyboard")):
+        if (
+            self.caps.get("keyboard_detected")
+            and self.caps.get("has_lamparray")
+            and self.p_rgb.apply_chk.isChecked()
+            and not applied_ok
+        ):
             problems.append("keyboard lighting")
-        if self.caps.charge_limit_supported and self.p_battery.enable_chk.isChecked() \
-                and not results.get("battery"):
+        if (
+            self.caps.get("has_battery_limit")
+            and self.p_battery.enable_chk.isChecked()
+            and not battery_ok
+        ):
             problems.append("battery charge limit")
         if problems:
             QMessageBox.warning(
@@ -556,11 +582,7 @@ class OnboardingWizard(QWizard):
     def reject(self) -> None:
         # Skip / Esc / close: record completion only (change nothing), so it
         # never nags again.
-        def _mutate(cfg):
-            cfg["onboarding_complete"] = True
-            return cfg
-
         try:
-            update_config(_mutate)
+            ipc_client.patch_config({"onboarding_complete": True})
         finally:
             super().reject()

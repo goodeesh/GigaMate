@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from typing import Dict, Optional
+from typing import Any, Dict, Optional
 
 from PyQt6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QImage, QPainter, QPainterPath, QPen
@@ -16,23 +16,17 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from ...capabilities import detect_system_capabilities
-from ...config import (
+from .. import icons, ipc_client
+from ..constants import (
+    IDLE_STEP_OFF,
+    IDLE_TIMEOUT_STEPS,
+    RGB_PRESETS,
     effective_brightness_pct,
     effective_rgb_hex,
     is_rgb_enabled,
-    load as load_config,
+    nearest_idle_step,
     pct_to_legacy_brightness,
-    update_config,
 )
-from ...idle import IDLE_STEP_OFF, IDLE_TIMEOUT_STEPS, nearest_idle_step
-from ...lamparray import diagnose_lamparray
-from ...protocol import (
-    get_keyboard,
-    set_off,
-    set_rgb,
-)
-from .. import icons
 from ..theme import THEME
 from ..widgets import (
     KeyboardDeckWidget,
@@ -46,16 +40,7 @@ from ..widgets import (
 
 _HEX_RE = re.compile(r"^#?[0-9a-fA-F]{6}$")
 
-_QUICK_SWATCHES = [
-    "#FFFFFF",
-    "#14B8A6",
-    "#38BDF8",
-    "#3B82F6",
-    "#8B5CF6",
-    "#FF6B2B",
-    "#F59E0B",
-    "#EF4444",
-]
+_QUICK_SWATCHES = list(RGB_PRESETS)
 
 _BRIGHTNESS_PRESETS = [15, 40, 75, 100]
 
@@ -172,7 +157,7 @@ class RgbPage(QWidget):
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
-        self.cfg = load_config()
+        self.cfg: Dict[str, Any] = self._fetch_config()
         self._full_rgb: bool = False
         self._kbd_state: str = "supported"
         self._accent_hex: str = THEME.primary
@@ -188,6 +173,15 @@ class RgbPage(QWidget):
         self._color_debounce.timeout.connect(self._on_color_debounce)
         self._pending_pad_hex: Optional[str] = None
         self._init_ui()
+
+    def _fetch_config(self) -> Dict[str, Any]:
+        """Fetch the latest config from gigamate-core, falling back safely if offline."""
+        res = ipc_client.get_config()
+        if res.get("ok") and isinstance(res.get("config"), dict):
+            return dict(res["config"])
+        if hasattr(self, "cfg") and isinstance(self.cfg, dict):
+            return dict(self.cfg)
+        return {}
 
     def set_accent(self, accent_hex: str) -> None:
         """Accept profile accent updates from MainWindow."""
@@ -426,23 +420,22 @@ class RgbPage(QWidget):
 
     def _refresh_keyboard_support(self) -> None:
         """Show/hide RGB controls based on detected HID LampArray keyboard."""
-        caps = detect_system_capabilities()
-        lamp_diag: dict = {}
-        if caps.keyboard_detected:
-            vid_pid = caps.keyboard_vid_pid
-            if not vid_pid:
-                dev = get_keyboard()
-                if dev is not None:
-                    vid_pid = (int(dev.idVendor), int(dev.idProduct))
-            if vid_pid:
-                try:
-                    lamp_diag = diagnose_lamparray(int(vid_pid[0]), int(vid_pid[1]))
-                except Exception:
-                    lamp_diag = {}
+        caps = ipc_client.get_capabilities()
+        lamp_diag: Dict[str, Any] = {}
+        if caps.get("ok"):
+            keyboard_detected = bool(caps.get("keyboard_detected", False))
+            has_lamparray = bool(caps.get("has_lamparray", False))
+            if keyboard_detected:
+                diag_res = ipc_client.diagnose_lamparray()
+                if diag_res.get("ok"):
+                    lamp_diag = diag_res
+        else:
+            keyboard_detected = False
+            has_lamparray = False
 
-        if not caps.keyboard_detected:
+        if not keyboard_detected:
             self._kbd_state = "unsupported"
-        elif not caps.keyboard_lamparray_supported or lamp_diag.get("status") in (
+        elif not has_lamparray or lamp_diag.get("status") in (
             "unsupported_firmware",
             "unsupported_layout",
         ):
@@ -501,14 +494,12 @@ class RgbPage(QWidget):
     def _on_color_debounce(self) -> None:
         if not self._pending_pad_hex:
             return
-        dev = get_keyboard()
-        if dev is not None:
-            pct = max(
-                1,
-                effective_brightness_pct(self.cfg)
-                or int(self.cfg.get("brightness_pct", 100) or 100),
-            )
-            set_rgb(dev, self._pending_pad_hex, pct)
+        pct = max(
+            1,
+            effective_brightness_pct(self.cfg)
+            or int(self.cfg.get("brightness_pct", 100) or 100),
+        )
+        ipc_client.set_rgb(self._pending_pad_hex, pct)
 
     def _on_pad_color_committed(self, rgb_hex: str) -> None:
         self._color_debounce.stop()
@@ -527,52 +518,49 @@ class RgbPage(QWidget):
 
     def _commit_rgb_hex(self, rgb_hex: str) -> None:
         rgb_hex = rgb_hex.lower()
-
-        def _mutate(cfg):
-            cfg["rgb_enabled"] = True
-            pct = int(cfg.get("brightness_pct", 100) or 100)
-            if pct <= 0:
-                pct = int(cfg.get("last_brightness_pct", 25) or 25)
-                cfg["brightness_pct"] = pct
-            cfg["brightness"] = pct_to_legacy_brightness(pct)
-            cfg["rgb_hex"] = rgb_hex
-            return cfg
-
-        self.cfg = update_config(_mutate)
+        pct = int(self.cfg.get("brightness_pct", 100) or 100)
+        if pct <= 0:
+            pct = int(self.cfg.get("last_brightness_pct", 25) or 25)
+        patch = {
+            "rgb_enabled": True,
+            "brightness_pct": pct,
+            "brightness": pct_to_legacy_brightness(pct),
+            "rgb_hex": rgb_hex,
+        }
+        self.cfg.update(patch)
+        ipc_client.patch_config(patch)
         self._unlink_profile_rgb_if_needed()
         self._apply_hardware()
         self._highlight_active()
 
     def _toggle_rgb_power(self) -> None:
-        def _mutate(cfg):
-            new_enabled = not is_rgb_enabled(cfg)
-            cfg["rgb_enabled"] = new_enabled
-            if new_enabled:
-                pct = int(cfg.get("brightness_pct", 100) or 100)
-                if pct <= 0:
-                    pct = int(cfg.get("last_brightness_pct", 25) or 25)
-                    cfg["brightness_pct"] = pct
-                cfg["brightness"] = pct_to_legacy_brightness(pct)
-            else:
-                cfg["brightness"] = 0
-            return cfg
-
-        self.cfg = update_config(_mutate)
+        new_enabled = not is_rgb_enabled(self.cfg)
+        patch: Dict[str, Any] = {"rgb_enabled": new_enabled}
+        if new_enabled:
+            pct = int(self.cfg.get("brightness_pct", 100) or 100)
+            if pct <= 0:
+                pct = int(self.cfg.get("last_brightness_pct", 25) or 25)
+                patch["brightness_pct"] = pct
+            patch["brightness"] = pct_to_legacy_brightness(pct)
+        else:
+            patch["brightness"] = 0
+        self.cfg.update(patch)
+        ipc_client.patch_config(patch)
         self._apply_hardware()
         self._highlight_active()
 
     def _set_brightness_pct(self, pct: int) -> None:
         pct = max(5, min(100, int(pct)))
         self._brightness_debounce.stop()
-
-        def _mutate(cfg):
-            cfg["rgb_enabled"] = True
-            cfg["last_brightness"] = pct_to_legacy_brightness(pct)
-            cfg["brightness_pct"] = pct
-            cfg["brightness"] = pct_to_legacy_brightness(pct)
-            return cfg
-
-        self.cfg = update_config(_mutate)
+        legacy = pct_to_legacy_brightness(pct)
+        patch = {
+            "rgb_enabled": True,
+            "last_brightness": legacy,
+            "brightness_pct": pct,
+            "brightness": legacy,
+        }
+        self.cfg.update(patch)
+        ipc_client.patch_config(patch)
         self._apply_hardware()
         self._highlight_active()
 
@@ -583,17 +571,10 @@ class RgbPage(QWidget):
 
     def _on_brightness_debounce(self) -> None:
         pct = max(5, self.brightness_slider.value())
-
-        def _mutate(cfg):
-            cfg["rgb_enabled"] = True
-            cfg["brightness_pct"] = pct
-            cfg["brightness"] = pct_to_legacy_brightness(pct)
-            return cfg
-
-        self.cfg = update_config(_mutate)
-        dev = get_keyboard()
-        if dev is not None:
-            set_rgb(dev, effective_rgb_hex(self.cfg), pct)
+        self.cfg["rgb_enabled"] = True
+        self.cfg["brightness_pct"] = pct
+        self.cfg["brightness"] = pct_to_legacy_brightness(pct)
+        ipc_client.set_rgb(effective_rgb_hex(self.cfg), pct)
         self._highlight_active()
 
     def _on_brightness_slider_released(self) -> None:
@@ -602,12 +583,8 @@ class RgbPage(QWidget):
     def _unlink_profile_rgb_if_needed(self) -> None:
         if not self.cfg.get("profile_rgb_enabled", False):
             return
-
-        def _mutate(cfg):
-            cfg["profile_rgb_enabled"] = False
-            return cfg
-
-        self.cfg = update_config(_mutate)
+        self.cfg["profile_rgb_enabled"] = False
+        ipc_client.patch_config({"profile_rgb_enabled": False})
         self.unlink_status_label.setText(
             "Unlinked from Power Profile — manual colour active."
         )
@@ -615,17 +592,14 @@ class RgbPage(QWidget):
         self._sync_auto_link_pill()
 
     def _apply_hardware(self) -> None:
-        dev = get_keyboard()
-        if dev is None:
-            return
         if not is_rgb_enabled(self.cfg):
-            set_off(dev)
+            ipc_client.set_rgb_off()
             return
         pct = effective_brightness_pct(self.cfg)
         if pct <= 0:
-            set_off(dev)
+            ipc_client.set_rgb_off()
             return
-        set_rgb(dev, effective_rgb_hex(self.cfg), pct)
+        ipc_client.set_rgb(effective_rgb_hex(self.cfg), pct)
 
     @staticmethod
     def _lifted_hex(hex_color: str) -> str:
@@ -722,8 +696,8 @@ class RgbPage(QWidget):
         self._sync_auto_link_pill()
 
     def reload_from_config(self) -> None:
-        """Synchronize UI with latest on-disk config without hardware writes."""
-        self.cfg = load_config()
+        """Synchronize UI with latest config via gigamate-core without hardware writes."""
+        self.cfg = self._fetch_config()
         self._refresh_keyboard_support()
         self._highlight_active()
 

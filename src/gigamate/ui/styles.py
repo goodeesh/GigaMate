@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Optional
 
-from ..paths import resolve_icon
+from .constants import resolve_icon
 from .theme import THEME, accent_tokens, rgba
 
 _CHECKBOX_ICON_URL = resolve_icon("checkbox-checked").replace("\\", "/")
@@ -674,6 +674,9 @@ def build_palette(accent_hex: Optional[str] = None):
 build_dark_palette = build_palette
 
 
+_LAST_SCHEME_STATE: Optional[tuple] = None
+
+
 def apply_theme(
     app,
     accent_hex: Optional[str] = None,
@@ -682,6 +685,7 @@ def apply_theme(
     follow_system: bool = False,
 ) -> None:
     """Apply GigaMate's Aero Instrument theme (Dark or Light)."""
+    global _LAST_SCHEME_STATE
     from PyQt6.QtCore import Qt
     from PyQt6.QtWidgets import QStyleFactory
     from .theme import get_active_scheme, set_active_scheme
@@ -689,24 +693,32 @@ def apply_theme(
     if scheme is not None:
         set_active_scheme(scheme)
 
-    style = QStyleFactory.create("Fusion")
-    if style is not None:
-        app.setStyle(style)
+    # Only set Fusion style once — calling app.setStyle() on every profile
+    # accent switch tears down style caches and causes a visible widget flicker.
+    cur_style = app.style()
+    if cur_style is None or cur_style.objectName().lower() != "fusion":
+        style = QStyleFactory.create("Fusion")
+        if style is not None:
+            app.setStyle(style)
 
-    hints = app.styleHints()
-    if follow_system:
-        unset_cs = getattr(hints, "unsetColorScheme", None)  # Qt 6.8+
-        if unset_cs is not None:
-            unset_cs()
-    else:
-        set_cs = getattr(hints, "setColorScheme", None)  # Qt 6.8+
-        if set_cs is not None:
-            qt_scheme = (
-                Qt.ColorScheme.Light
-                if get_active_scheme() == "light"
-                else Qt.ColorScheme.Dark
-            )
-            set_cs(qt_scheme)
+    active_scheme = get_active_scheme()
+    scheme_state = (active_scheme, bool(follow_system))
+    if scheme_state != _LAST_SCHEME_STATE:
+        _LAST_SCHEME_STATE = scheme_state
+        hints = app.styleHints()
+        if follow_system:
+            unset_cs = getattr(hints, "unsetColorScheme", None)  # Qt 6.8+
+            if unset_cs is not None:
+                unset_cs()
+        else:
+            set_cs = getattr(hints, "setColorScheme", None)  # Qt 6.8+
+            if set_cs is not None:
+                qt_scheme = (
+                    Qt.ColorScheme.Light
+                    if active_scheme == "light"
+                    else Qt.ColorScheme.Dark
+                )
+                set_cs(qt_scheme)
 
     app.setPalette(build_palette(accent_hex))
     app.setStyleSheet(build_stylesheet(accent_hex))

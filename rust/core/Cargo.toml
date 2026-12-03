@@ -1,0 +1,13 @@
+[package]
+name = "core"
+version.workspace = true
+edition = "2021"
+
+[[bin]]
+name = "gigamate-core"
+path = "src/main.rs"
+
+[dependencies]
+gigamate-common = { path = "../common" }
+ksni = { version = "0.2", default-features = false }
+zbus = "4"

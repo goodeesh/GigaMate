@@ -25,17 +25,11 @@ classifiers = [
 ]
 requires-python = ">=3.10"
 dependencies = [
-    # evdev 2.x needs Python >=3.11; 1.9.x covers 3.8+ (idle.py only
-    # needs it optionally, so any 1.9+ API is fine).
-    "evdev>=1.9",
     "PyQt6>=6.4",
 ]
 
 [project.scripts]
-gigamate = "gigamate.cli:main"
-gigamate-tray = "gigamate.tray:main"
 gigamate-center = "gigamate.ui:run_gui"
-gigamate-dgpu-watch = "gigamate.dgpu_tune:run_watcher"
 
 [project.urls]
 Homepage = "https://github.com/goodeesh/GigaMate"
@@ -46,7 +40,7 @@ Repository = "https://github.com/goodeesh/GigaMate"
 where = ["src"]
 
 [tool.setuptools.dynamic]
-version = {attr = "gigamate.__version__"}
+version = {file = ["VERSION"]}
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]

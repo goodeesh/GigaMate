@@ -41,8 +41,8 @@ If your keyboard uses the legacy vendor `0x08` protocol without HID LampArray, o
 
 ### Is upgrading from `v4.5.x` to `v6.0.0` safe? Will my settings survive?
 Yes:
-- Whether you install a native distro package (`apt`, `dnf`, `zypper`, or `pacman`) or run `./install.sh --update` (`gigamate update`), `~/.config/gigamate/config.json` is preserved and `~/.config/gigamate/profiles/` is never deleted.
-- Installing a native package over an older `install.sh` setup automatically cleans up legacy `~/.local/bin/gigamate*` launchers, user units, and `/etc/` rules so nothing shadows the packaged binaries.
+- Whether you install a native distro package (`apt`, `dnf`, `zypper`, or `pacman`) or rebuild from the release source tarball, `~/.config/gigamate/config.json` is preserved and `~/.config/gigamate/profiles/` is never deleted.
+- Installing a native package over an older script-based install automatically cleans up legacy `~/.local/bin/gigamate*` launchers, user units, and `/etc/` rules so nothing shadows the packaged binaries.
 - All common preferences (`colour`, `brightness`, `startup_apply`, `idle_off_enabled`, `idle_timeout_sec`, `charge_limit`, `dgpu_undervolt_*`, `dgpu_power_mode`, `hotkey_overrides`) carry forward cleanly.
 - If the `gigamate-core` daemon detects a pre-LampArray keyboard or a missing `WMBD(0xED)` profile table after upgrading, it prints a compatibility banner showing the exact `v4.5.3` rollback command.
 
@@ -104,7 +104,7 @@ The discrete GPU exposes an HDMI/DP HDA audio controller (`.1`). If PipeWire/Wir
 ## 4. GPU Performance & Sleep-Aware V/F Tuning
 
 ### Do V/F undervolt, boost clock cap, and VRAM offset wake a sleeping dGPU?
-**No.** Both GigaMate Center (`GpuPage`) and the background watcher (`gigamate-dgpu-watch` / `gigamate-dgpu.service`) read `/sys/bus/pci/devices/*/power/runtime_status` purely from sysfs and read cached state from disk. NVML is **only** touched while the dGPU is already awake and active (`active`), and offsets are cleared back to stock when idle or before sleep so runtime `D3cold` power saving keeps working normally.
+**No.** Both GigaMate Center (`GpuPage`) and the `gigamate-core` dGPU policy loop read `/sys/bus/pci/devices/*/power/runtime_status` purely from sysfs and read cached state from disk. NVML is **only** touched while the dGPU is already awake and active (`active`), and offsets are cleared back to stock when idle or before sleep so runtime `D3cold` power saving keeps working normally.
 
 ### Why didn't moving a slider on the GPU page change my clocks immediately?
 Moving **Core V/F Offset**, **Max Boost Cap**, or **VRAM Clock** stages changes locally until you click **Apply Tuning** (making a single atomic config update and helper call). Clicking **Reset** beside any individual control immediately resets that control back to stock.
@@ -183,5 +183,5 @@ Include all three of the following when opening an issue at <https://github.com/
 2. Full output of **`gigamate profile report`** (and **`gigamate gpu status`** if reporting dGPU gating)
 3. Daemon logs if related to tray, idle sleep, hotkeys, or GPU watcher:
    ```sh
-   journalctl --user -u gigamate.service -u gigamate-dgpu.service -n 100 --no-pager
+   journalctl --user -u gigamate.service -n 100 --no-pager
    ```

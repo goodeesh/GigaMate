@@ -7,14 +7,13 @@ Allows configuring:
 - System diagnostics, Doctor report & updates
 """
 
-import contextlib
-import io
-import json
+from __future__ import annotations
+
 import subprocess
 import time
-from typing import Dict, Optional
+from typing import Any, Dict, Optional
 
-from PyQt6.QtCore import QProcess, QSize, Qt, QThread, QTimer, pyqtSignal
+from PyQt6.QtCore import QSize, Qt, QThread, QTimer, pyqtSignal
 from PyQt6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -27,20 +26,16 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from ... import __version__, dgpu_gate, doctor, hardware, updates
-from ...capabilities import detect_system_capabilities, invalidate_capabilities
-from ...config import load as load_config, update_config
-from ...hotkeys import (
+from .. import icons, ipc_client
+from ..constants import (
     ACTION_BACKLIGHT_CYCLE,
     ACTION_MODE_SWITCH,
     ACTION_OPEN_CENTER,
-    capture_hardware_hotkey,
+    PROFILE_NAMES,
+    VERSION,
     desktop_shortcut_command,
     register_desktop_shortcut,
 )
-from ...power_limits import discover_acpi_profiles
-from ...updates import build_terminal_repair_command, repair_command
-from .. import icons
 from ..theme import THEME
 from ..widgets import (
     M3Card,
@@ -51,12 +46,7 @@ from ..widgets import (
     M3StatusPill,
 )
 
-_PROFILE_NAMES = (
-    (0, "Quiet"),
-    (1, "Balanced"),
-    (2, "Performance"),
-    (3, "Gaming"),
-)
+_PROFILE_NAMES = PROFILE_NAMES
 
 _SHORTCUT_ACTIONS = (
     (ACTION_OPEN_CENTER, "Open GigaMate Center", "Meta+G"),
@@ -66,7 +56,7 @@ _SHORTCUT_ACTIONS = (
 
 
 class _HotkeyCaptureThread(QThread):
-    """Capture a single hardware hotkey press off the UI thread."""
+    """Capture a single hardware hotkey press via gigamate-core off the UI thread."""
 
     captured = pyqtSignal(object)
 
@@ -76,23 +66,45 @@ class _HotkeyCaptureThread(QThread):
 
     def run(self) -> None:
         try:
-            spec = capture_hardware_hotkey(timeout_sec=self.timeout_sec)
+            res = ipc_client.capture_hotkey(timeout_ms=int(self.timeout_sec * 1000))
+            if (
+                isinstance(res, dict)
+                and res.get("ok")
+                and res.get("captured")
+                and isinstance(res.get("spec"), dict)
+            ):
+                spec = res["spec"]
+            else:
+                spec = None
         except Exception:
             spec = None
         self.captured.emit(spec)
 
 
 class _UpdateCheckThread(QThread):
-    """Check for upstream GigaMate releases off the UI thread."""
+    """Check for upstream GigaMate releases via gigamate-core off the UI thread."""
 
     finished_check = pyqtSignal(object)
 
     def run(self) -> None:
         try:
-            res = updates.check_for_updates(force=True)
+            res = ipc_client.get_updates_status()
         except Exception as exc:
-            res = {"error": str(exc)}
+            res = {"ok": False, "error": str(exc)}
         self.finished_check.emit(res)
+
+
+class _RepairRunThread(QThread):
+    """Run privileged ACPI driver repair via gigamate-core off the UI thread."""
+
+    finished_repair = pyqtSignal(object)
+
+    def run(self) -> None:
+        try:
+            res = ipc_client.repair_run()
+        except Exception as exc:
+            res = {"ok": False, "error": str(exc)}
+        self.finished_repair.emit(res)
 
 
 class SettingsPage(QWidget):
@@ -103,15 +115,31 @@ class SettingsPage(QWidget):
 
     def __init__(self) -> None:
         super().__init__()
-        self.cfg = load_config()
+        self.cfg: Dict[str, Any] = self._load_cfg()
+        self._last_caps: Dict[str, Any] = {}
         self._theme_buttons: Dict[str, M3SegmentButton] = {}
         self._profile_enable_checks: Dict[int, QCheckBox] = {}
         self._hotkey_labels: Dict[str, QLabel] = {}
         self._record_buttons: Dict[str, QPushButton] = {}
         self._capture_thread: Optional[_HotkeyCaptureThread] = None
         self._update_thread: Optional[_UpdateCheckThread] = None
+        self._repair_thread: Optional[_RepairRunThread] = None
         self._service_status_cache = None
         self._init_ui()
+
+    @staticmethod
+    def _load_cfg() -> Dict[str, Any]:
+        res = ipc_client.get_config()
+        if isinstance(res, dict) and res.get("ok") and isinstance(res.get("config"), dict):
+            return dict(res["config"])
+        return {}
+
+    @staticmethod
+    def _load_caps() -> Dict[str, Any]:
+        res = ipc_client.get_capabilities()
+        if isinstance(res, dict) and res.get("ok"):
+            return dict(res)
+        return {}
 
     @staticmethod
     def _make_divider() -> QFrame:
@@ -397,7 +425,7 @@ class SettingsPage(QWidget):
 
         upd_row = QHBoxLayout()
         upd_row.setSpacing(10)
-        ver_lbl = QLabel(f"GigaMate v{__version__}")
+        ver_lbl = QLabel(f"GigaMate v{VERSION}")
         ver_lbl.setStyleSheet(
             f"color: {THEME.on_surface}; font-size: 13px; font-weight: 600; background: transparent;"
         )
@@ -424,14 +452,19 @@ class SettingsPage(QWidget):
 
     def _all_discovered_profiles(self) -> list[tuple[int, str]]:
         try:
-            discovered = discover_acpi_profiles()
+            res = ipc_client.get_power_limits()
         except Exception:
-            discovered = {}
-        if discovered:
-            return [
-                (int(pid), (meta or {}).get("name", f"Profile {pid}"))
-                for pid, meta in sorted(discovered.items())
-            ]
+            res = {}
+        profiles = res.get("profiles") if isinstance(res, dict) and res.get("ok") else None
+        if isinstance(profiles, list) and profiles:
+            items: list[tuple[int, str]] = []
+            for entry in profiles:
+                if isinstance(entry, dict) and entry.get("id") is not None:
+                    pid = int(entry["id"])
+                    name = str(entry.get("name") or f"Profile {pid}")
+                    items.append((pid, name))
+            if items:
+                return sorted(items, key=lambda pair: pair[0])
         return list(_PROFILE_NAMES)
 
     def _sync_profile_enable_checks(self) -> None:
@@ -459,7 +492,7 @@ class SettingsPage(QWidget):
 
         new_disabled = sorted(disabled)
         self.cfg["disabled_profiles"] = new_disabled
-        update_config(lambda c: {**c, "disabled_profiles": new_disabled})
+        ipc_client.patch_config({"disabled_profiles": new_disabled})
         self._sync_profile_enable_checks()
 
         # If active profile was just disabled, fall back to Balanced (1) or first enabled
@@ -468,7 +501,7 @@ class SettingsPage(QWidget):
             enabled_pids = [p for p in self._profile_enable_checks if p not in disabled]
             fallback = 1 if 1 in enabled_pids else (enabled_pids[0] if enabled_pids else 1)
             try:
-                hardware.apply_profile(fallback)
+                ipc_client.set_profile(fallback)
             except Exception:
                 pass
 
@@ -499,7 +532,7 @@ class SettingsPage(QWidget):
             hotkeys = dict(self.cfg.get("custom_hotkeys") or {})
             hotkeys[action] = spec
             self.cfg["custom_hotkeys"] = hotkeys
-            update_config(lambda c: {**c, "custom_hotkeys": {**(c.get("custom_hotkeys") or {}), action: spec}})
+            ipc_client.patch_config({"custom_hotkeys": hotkeys})
             lbl = self._hotkey_labels.get(action)
             if lbl is not None:
                 lbl.setText(self._format_hotkey_binding(action, ""))
@@ -508,10 +541,7 @@ class SettingsPage(QWidget):
         hotkeys = dict(self.cfg.get("custom_hotkeys") or {})
         hotkeys.pop(action, None)
         self.cfg["custom_hotkeys"] = hotkeys
-        update_config(lambda c: {
-            **c,
-            "custom_hotkeys": {k: v for k, v in (c.get("custom_hotkeys") or {}).items() if k != action},
-        })
+        ipc_client.patch_config({"custom_hotkeys": hotkeys})
         lbl = self._hotkey_labels.get(action)
         if lbl is not None:
             lbl.setText(self._format_hotkey_binding(action, default_key))
@@ -579,22 +609,38 @@ class SettingsPage(QWidget):
 
         return chip
 
-    def _populate_diag_chips(self) -> None:
+    def _populate_diag_chips(self, caps: Optional[Dict[str, Any]] = None) -> None:
         """(Re)build the 5 hardware diagnostic chips from a fresh capability probe."""
         self._diag_grid.clear()
-        caps = detect_system_capabilities()
+        if caps is None:
+            caps = self._load_caps()
+        self._last_caps = caps
+
+        is_gigabyte = bool(caps.get("is_gigabyte_laptop", False))
+        product_name = str(caps.get("product_name") or "Standard PC")
+        kbd_detected = bool(caps.get("keyboard_detected", False))
+        kbd_vid_pid = caps.get("keyboard_vid_pid")
+        has_lamparray = bool(caps.get("has_lamparray", False))
+        acpi_driver_loaded = bool(caps.get("acpi_driver_loaded", False))
+        dgpu_gate_supported = bool(caps.get("dgpu_gate_supported", False))
+        charge_limit_supported = bool(caps.get("has_battery_limit", False))
+        battery_present = bool(caps.get("battery_present", False))
 
         # 1. Device Model
-        model_sub = "(Supported)" if caps.is_gigabyte_laptop else "(Generic)"
+        model_sub = "(Supported)" if is_gigabyte else "(Generic)"
         self._diag_grid.addWidget(
-            self._make_chip("Device Model", caps.product_name, "laptop", model_sub)
+            self._make_chip("Device Model", product_name, "laptop", model_sub)
         )
 
         # 2. Keyboard HID
-        if caps.keyboard_detected and caps.keyboard_vid_pid:
-            vid, pid = caps.keyboard_vid_pid
+        if (
+            kbd_detected
+            and isinstance(kbd_vid_pid, (list, tuple))
+            and len(kbd_vid_pid) == 2
+        ):
+            vid, pid = int(kbd_vid_pid[0]), int(kbd_vid_pid[1])
             kbd_val = f"0x{vid:04X}:0x{pid:04X}"
-            kbd_sub = "(HID LampArray)" if caps.keyboard_lamparray_supported else "(Unsupported)"
+            kbd_sub = "(HID LampArray)" if has_lamparray else "(Unsupported)"
         else:
             kbd_val = "Not Detected"
             kbd_sub = "(No RGB Controller)"
@@ -603,10 +649,10 @@ class SettingsPage(QWidget):
         )
 
         # 3. ACPI Driver
-        if caps.acpi_driver_loaded:
+        if acpi_driver_loaded:
             acpi_val = "gigamate_acpi"
             acpi_sub = "(Active / Loaded)"
-        elif caps.is_gigabyte_laptop:
+        elif is_gigabyte:
             acpi_val = "Not Loaded"
             acpi_sub = "(DKMS Required)"
         else:
@@ -617,7 +663,7 @@ class SettingsPage(QWidget):
         )
 
         # 4. Discrete GPU
-        if dgpu_gate.is_supported():
+        if dgpu_gate_supported:
             dgpu_mode = str(self.cfg.get("dgpu_power_mode", "optimus"))
             dgpu_val = dgpu_mode.capitalize()
             dgpu_sub = "(Gate Supported)"
@@ -629,10 +675,10 @@ class SettingsPage(QWidget):
         )
 
         # 5. Charge Limiter
-        if caps.charge_limit_supported:
+        if charge_limit_supported:
             bat_val = "Supported"
             bat_sub = "(EC / sysfs)"
-        elif caps.battery_present:
+        elif battery_present:
             bat_val = "Unsupported"
             bat_sub = "(Firmware Limited)"
         else:
@@ -642,12 +688,35 @@ class SettingsPage(QWidget):
             self._make_chip("Charge Limiter", bat_val, "battery", bat_sub)
         )
 
+    @staticmethod
+    def _format_doctor_report(res: Dict[str, Any]) -> str:
+        """Render structured ``doctor.run`` JSON into a human-readable report."""
+        if not isinstance(res, dict) or not res.get("ok"):
+            err = res.get("error", "daemon offline") if isinstance(res, dict) else "unknown error"
+            return f"gigamate doctor error: {err}"
+        lines = [f"GigaMate Doctor Report (v{VERSION})"]
+        checks = res.get("checks")
+        if isinstance(checks, list):
+            for chk in checks:
+                if not isinstance(chk, dict):
+                    continue
+                status = str(chk.get("status") or "unknown").upper()
+                name = str(chk.get("name") or chk.get("id") or "check")
+                detail = str(chk.get("detail") or "")
+                lines.append(f"[{status}] {name}: {detail}")
+                fix_hint = chk.get("fix_hint")
+                if fix_hint:
+                    lines.append(f"  Fix: {fix_hint}")
+        ok_c = int(res.get("ok_count") or 0)
+        warn_c = int(res.get("warn_count") or 0)
+        fail_c = int(res.get("fail_count") or 0)
+        lines.append(f"Summary: {ok_c} ok, {warn_c} warn, {fail_c} fail")
+        return "\n".join(lines)
+
     def _on_copy_doctor_clicked(self) -> None:
-        buf = io.StringIO()
         try:
-            with contextlib.redirect_stdout(buf):
-                rc = doctor.run_doctor()
-            report = buf.getvalue().strip() or f"gigamate doctor exited with code {rc}"
+            res = ipc_client.run_doctor()
+            report = self._format_doctor_report(res)
         except Exception as exc:
             report = f"gigamate doctor error: {exc}"
         cb = QApplication.clipboard()
@@ -669,6 +738,11 @@ class SettingsPage(QWidget):
         if not isinstance(res, dict):
             self.update_status_lbl.setText("Update check failed.")
             return
+        if not res.get("ok", True):
+            self.update_status_lbl.setText(
+                f"Update check failed: {res.get('error', 'daemon offline')}"
+            )
+            return
         if not res.get("reachable", True):
             self.update_status_lbl.setText("Offline — could not check for updates.")
             return
@@ -679,7 +753,7 @@ class SettingsPage(QWidget):
             latest = res.get("latest_version") or res.get("latest") or "new version"
             self.update_status_lbl.setText(f"Update available: {latest}")
         else:
-            self.update_status_lbl.setText(f"Up to date (v{__version__})")
+            self.update_status_lbl.setText(f"Up to date (v{VERSION})")
 
     def _on_run_setup_clicked(self) -> None:
         from ..onboarding import OnboardingWizard
@@ -709,34 +783,7 @@ class SettingsPage(QWidget):
         self._service_status_cache = None
         self._refresh_service_status()
 
-    def _on_repair_driver_clicked(self) -> None:
-        """Rebuild + reload the ACPI kernel driver (privileged), then restart the tray."""
-        cmd = repair_command()
-        if cmd:
-            self.btn_repair_driver.setEnabled(False)
-            self.btn_repair_driver.setCursor(Qt.CursorShape.ArrowCursor)
-            self.btn_repair_driver.setText("Repairing…")
-            self._repair_output = []
-            proc = QProcess(self)
-            self._repair_proc = proc
-            proc.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
-            proc.readyReadStandardOutput.connect(self._on_repair_read)
-            proc.finished.connect(self._on_repair_finished)
-            proc.start(cmd[0], cmd[1:])
-            return
-        term_cmd = build_terminal_repair_command()
-        if term_cmd:
-            try:
-                subprocess.Popen(term_cmd, start_new_session=True)
-                self._show_repair_info(
-                    "Repair running in terminal",
-                    "The ACPI driver repair is running in a terminal window (sudo "
-                    "will ask for your password there). Restart the daemon afterwards "
-                    "if the driver does not appear loaded.",
-                )
-                return
-            except Exception:
-                pass
+    def _show_manual_repair_info(self) -> None:
         self._show_repair_info(
             "Manual repair",
             "Run the following in a terminal (sudo will ask for your password):\n\n"
@@ -744,30 +791,41 @@ class SettingsPage(QWidget):
             "  sudo modprobe gigamate_acpi",
         )
 
-    def _on_repair_read(self) -> None:
-        data = bytes(self._repair_proc.readAll()).decode("utf-8", "replace")
-        self._repair_output.append(data)
+    def _on_repair_driver_clicked(self) -> None:
+        """Rebuild + reload the ACPI kernel driver via gigamate-core, then restart daemon."""
+        if self._repair_thread is not None and self._repair_thread.isRunning():
+            return
+        try:
+            status = ipc_client.repair_status()
+        except Exception:
+            status = {}
+        if isinstance(status, dict) and status.get("ok") and status.get("available") is False:
+            self._show_manual_repair_info()
+            return
 
-    def _on_repair_finished(self, code: int, _status) -> None:
-        out = "".join(getattr(self, "_repair_output", []))
-        ok = False
-        detail = out.strip()
-        try:
-            result = json.loads(detail.splitlines()[-1]) if detail else {}
-            ok = bool(result.get("ok"))
-            if not ok and result.get("error"):
-                detail = result["error"]
-        except Exception:
-            ok = code == 0
-        try:
-            subprocess.run(
-                ["systemctl", "--user", "restart", "--no-block", "gigamate.service"],
-                check=False,
-                timeout=5,
-            )
-        except Exception:
-            pass
-        invalidate_capabilities()
+        self.btn_repair_driver.setEnabled(False)
+        self.btn_repair_driver.setCursor(Qt.CursorShape.ArrowCursor)
+        self.btn_repair_driver.setText("Repairing…")
+        self._repair_thread = _RepairRunThread(parent=self)
+        self._repair_thread.finished_repair.connect(self._on_repair_finished)
+        self._repair_thread.start()
+
+    def _on_repair_finished(self, res: object) -> None:
+        ok = isinstance(res, dict) and bool(res.get("ok"))
+        err = res.get("error") if isinstance(res, dict) else None
+        detail = str(
+            (res.get("error") or res.get("output") or "") if isinstance(res, dict) else ""
+        ).strip()
+
+        if ok:
+            try:
+                subprocess.run(
+                    ["systemctl", "--user", "restart", "--no-block", "gigamate.service"],
+                    check=False,
+                    timeout=5,
+                )
+            except Exception:
+                pass
         self.reload_from_config()
         self.btn_repair_driver.setEnabled(True)
         self.btn_repair_driver.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -776,8 +834,10 @@ class SettingsPage(QWidget):
             self._show_repair_info(
                 "Repair complete", "The ACPI kernel driver was rebuilt and reloaded."
             )
+        elif err == "repair_helper_not_installed":
+            self._show_manual_repair_info()
         else:
-            self._show_repair_info("Repair incomplete", detail or "See the output above.")
+            self._show_repair_info("Repair incomplete", detail or "Driver repair failed.")
 
     def _show_repair_info(self, title: str, text: str) -> None:
         box = QMessageBox(self)
@@ -786,10 +846,10 @@ class SettingsPage(QWidget):
         box.setStandardButtons(QMessageBox.StandardButton.Ok)
         box.exec()
 
-    def _update_repair_button_state(self) -> None:
+    def _update_repair_button_state(self, caps: Optional[Dict[str, Any]] = None) -> None:
         try:
-            caps = detect_system_capabilities()
-            broken = bool(caps.is_gigabyte_laptop and not caps.acpi_driver_loaded)
+            c = caps if isinstance(caps, dict) else (self._last_caps or self._load_caps())
+            broken = bool(c.get("is_gigabyte_laptop") and not c.get("acpi_driver_loaded"))
         except Exception:
             broken = False
         self.btn_repair_driver.setProperty("class", "TonalButton" if broken else "")
@@ -817,17 +877,23 @@ class SettingsPage(QWidget):
         if cache is not None and (now - cache[0]) < 30.0:
             is_active = cache[1]
         else:
+            is_active = False
             try:
-                res = subprocess.run(
-                    ["systemctl", "--user", "is-active", "gigamate.service"],
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                    timeout=2,
-                )
-                is_active = res.stdout.strip() == "active"
+                is_active = bool(ipc_client.is_daemon_running())
             except Exception:
                 is_active = False
+            if not is_active:
+                try:
+                    res = subprocess.run(
+                        ["systemctl", "--user", "is-active", "gigamate.service"],
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                        timeout=2,
+                    )
+                    is_active = res.stdout.strip() == "active"
+                except Exception:
+                    is_active = False
             self._service_status_cache = (now, is_active)
 
         if is_active:
@@ -844,7 +910,7 @@ class SettingsPage(QWidget):
             btn.setChecked(k == pref)
             btn.blockSignals(False)
         self.cfg["ui_theme"] = pref
-        update_config(lambda c: {**c, "ui_theme": pref})
+        ipc_client.patch_config({"ui_theme": pref})
         self.theme_changed.emit(pref)
 
     def _sync_theme_buttons(self) -> None:
@@ -857,16 +923,17 @@ class SettingsPage(QWidget):
             btn.blockSignals(False)
 
     def reload_from_config(self) -> None:
-        """Reload and update settings widgets from on-disk config."""
-        self.cfg = load_config()
+        """Reload and update settings widgets from gigamate-core."""
+        self.cfg = self._load_cfg()
         self._sync_theme_buttons()
         self._sync_profile_enable_checks()
         for action, _title, default_key in _SHORTCUT_ACTIONS:
             lbl = self._hotkey_labels.get(action)
             if lbl is not None:
                 lbl.setText(self._format_hotkey_binding(action, default_key))
-        self._populate_diag_chips()
-        self._update_repair_button_state()
+        caps = self._load_caps()
+        self._populate_diag_chips(caps)
+        self._update_repair_button_state(caps)
         QTimer.singleShot(0, self._refresh_service_status)
 
     def resolve_section(self, key: str) -> Optional[QWidget]:

@@ -1,0 +1,11 @@
+[package]
+name = "repair-helper"
+version.workspace = true
+edition = "2021"
+
+[dependencies]
+gigamate-common = { path = "../common" }
+
+[[bin]]
+name = "gigamate-repair"
+path = "src/main.rs"

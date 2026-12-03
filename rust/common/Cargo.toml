@@ -1,0 +1,4 @@
+[package]
+name = "gigamate-common"
+version.workspace = true
+edition = "2021"

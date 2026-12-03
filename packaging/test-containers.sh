@@ -2,7 +2,7 @@
 # 4-distro container smoke test suite for GigaMate native packages.
 # Installs built packages inside clean Ubuntu, Fedora, openSUSE, and Arch
 # containers, verifies legacy /etc/ migration, installed files, CLI commands,
-# install-method marker, and clean removal.
+# the packaged Center UI launch, and clean removal.
 set -euo pipefail
 
 usage() {
@@ -107,7 +107,6 @@ PKG_DIR_ABS="$(cd "$PKG_DIR" && pwd)"
 build_container_script() {
     local install_cmd="$1"
     local remove_cmd="$2"
-    local expected_method="$3"
 
     cat <<EOF
 set -euo pipefail
@@ -126,16 +125,32 @@ test -f /etc/polkit-1/rules.d/50-gigamate-repair.rules.pre-pkg.bak
 test -f /usr/lib/udev/rules.d/70-gigamate.rules
 test -f /usr/share/polkit-1/rules.d/50-gigamate.rules
 test -f /usr/lib/systemd/user/gigamate.service
-test "\$(cat /usr/lib/gigamate/install-method)" = "${expected_method}"
 /usr/bin/gigamate --help >/dev/null
 /usr/bin/gigamate version
+
+# UI launch smoke test: Center refuses to run as root, so launch it as an
+# unprivileged user under a virtual display. The timeout command exits 124
+# when the process survived until it was killed, which is the success case.
+test -x /usr/bin/gigamate-center
+mkdir -p /tmp/gm-smoke/run /tmp/gm-smoke/cfg
+chmod 0777 /tmp/gm-smoke /tmp/gm-smoke/run /tmp/gm-smoke/cfg
+set +e
+HOME=/tmp/gm-smoke XDG_RUNTIME_DIR=/tmp/gm-smoke/run XDG_CONFIG_HOME=/tmp/gm-smoke/cfg QT_QPA_PLATFORM=offscreen \
+    timeout 8 python3 -c 'import os; os.setgid(65534); os.setuid(65534); os.execv("/usr/bin/gigamate-center", ["/usr/bin/gigamate-center"])' \
+    >/tmp/gigamate-center-smoke.log 2>&1
+center_rc=\$?
+set -e
+if [[ "\${center_rc}" -ne 124 ]]; then
+    echo "gigamate-center exited before the smoke timeout (status \${center_rc})" >&2
+    cat /tmp/gigamate-center-smoke.log >&2 || true
+    exit 1
+fi
 
 # Clean uninstall
 ${remove_cmd}
 
 # Post-remove assertions
 test ! -e /usr/bin/gigamate
-test ! -e /usr/lib/gigamate/install-method
 EOF
 }
 
@@ -144,32 +159,27 @@ run_distro() {
     local image=""
     local install_cmd=""
     local remove_cmd=""
-    local expected_method=""
 
     case "$target" in
         ubuntu)
             image="ubuntu:24.04"
             install_cmd="export DEBIAN_FRONTEND=noninteractive && apt-get update && apt-get install -y /pkgs/deb/gigamate-dkms_*.deb /pkgs/deb/gigamate_*.deb"
             remove_cmd="export DEBIAN_FRONTEND=noninteractive && apt-get remove -y gigamate gigamate-dkms"
-            expected_method="apt"
             ;;
         fedora)
             image="fedora:41"
             install_cmd="dnf install -y /pkgs/fedora/gigamate-dkms-*.rpm /pkgs/fedora/gigamate-[0-9]*.rpm"
             remove_cmd="dnf remove -y gigamate gigamate-dkms"
-            expected_method="dnf"
             ;;
         opensuse)
             image="opensuse/tumbleweed"
             install_cmd="zypper --non-interactive --no-gpg-checks install /pkgs/opensuse/gigamate-dkms-*.rpm /pkgs/opensuse/gigamate-[0-9]*.rpm"
             remove_cmd="zypper --non-interactive remove gigamate gigamate-dkms"
-            expected_method="zypper"
             ;;
         arch)
             image="archlinux:latest"
             install_cmd="pacman -Syu --noconfirm && pacman -U --noconfirm /pkgs/arch/gigamate-dkms-*.pkg.tar.zst /pkgs/arch/gigamate-[0-9]*.pkg.tar.zst"
             remove_cmd="pacman -Rns --noconfirm gigamate gigamate-dkms"
-            expected_method="pacman"
             ;;
         *)
             echo "Error: unsupported distro '$target'" >&2
@@ -178,7 +188,7 @@ run_distro() {
     esac
 
     local script
-    script="$(build_container_script "$install_cmd" "$remove_cmd" "$expected_method")"
+    script="$(build_container_script "$install_cmd" "$remove_cmd")"
 
     echo "==> Running smoke test for ${target} (${image}) using ${RUNTIME}..."
     "$RUNTIME" run --rm \

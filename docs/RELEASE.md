@@ -60,7 +60,7 @@ Build `gigamate` and `gigamate-dkms` locally from your working tree into `dist/a
 ./packaging/build-local-arch.sh
 ```
 
-To live-test installation (or migration from `install.sh`) on CachyOS/Arch:
+To live-test installation (or migration from the legacy script installer) on CachyOS/Arch:
 
 ```sh
 # Optional pre-test config snapshot (migration never deletes ~/.config/gigamate)
@@ -72,7 +72,7 @@ sudo pacman -U dist/arch/gigamate-dkms-*.pkg.tar.zst dist/arch/gigamate-[0-9]*.p
 # Verify DKMS, CLI, user services, and doctor diagnostics
 which gigamate
 dkms status
-systemctl --user status gigamate.service gigamate-dgpu.service
+systemctl --user status gigamate.service
 gigamate doctor
 ```
 
@@ -102,7 +102,8 @@ This executes `build-packages` and `verify-packages` (running `./packaging/test-
    [`tests/test_acpi_module_source.py`](../tests/test_acpi_module_source.py) reads the root `VERSION` file and **fails if any of those copies drift**, so the release cannot ship half-bumped. Update release notes and `README.md` / `docs/` version references as needed.
 2. **Run local tests** to confirm a clean tree:
    ```sh
-   pytest -q
+   QT_QPA_PLATFORM=offscreen python -m pytest tests/ -q
+   cargo test --manifest-path rust/Cargo.toml --workspace
    ```
 3. **Commit, tag, and push:**
    ```sh
@@ -135,11 +136,12 @@ If anything fails or looks wrong during local verification, a prerelease, or a r
 # 1. Remove the native packages (pacman removes /usr files and DKMS hook removes module)
 sudo pacman -Rns gigamate gigamate-dkms
 
-# 2. Switch back to a known-good branch or tag and re-run install.sh
+# 2. Switch back to a known-good branch or tag and rebuild/reinstall the native packages
 git checkout main
-./install.sh
+./packaging/build-local-arch.sh
+sudo pacman -U dist/arch/gigamate-dkms-*.pkg.tar.zst dist/arch/gigamate-[0-9]*.pkg.tar.zst
 
-# 3. Restore config backup only if needed (install.sh already preserves ~/.config/gigamate)
+# 3. Restore config backup only if needed (the package hook already preserves ~/.config/gigamate)
 # cp -a ~/.config/gigamate.pre-pkg-backup/. ~/.config/gigamate/
 ```
 
@@ -167,4 +169,4 @@ git checkout main
      git push --force-with-lease origin gh-pages
      git checkout main
      ```
-   - Or, if no prior stable repo existed yet, disable GitHub Pages temporarily in **Settings → Pages** and ship via `install.sh` with zero user impact.
+   - Or, if no prior stable repo existed yet, disable GitHub Pages temporarily in **Settings → Pages** and ship the packages directly through the GitHub Release assets with zero user impact.

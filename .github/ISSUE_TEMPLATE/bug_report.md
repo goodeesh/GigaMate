@@ -38,6 +38,6 @@ Steps to reproduce the behaviour:
 
 ```
 <!-- Paste recent logs from:
-  journalctl --user -u gigamate.service -u gigamate-dgpu.service -n 80 --no-pager
+  journalctl --user -u gigamate.service -n 80 --no-pager
 -->
 ```

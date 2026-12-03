@@ -135,7 +135,7 @@ cleanup_sudo_user_legacy() {
             "XDG_RUNTIME_DIR='/run/user/$uid' DBUS_SESSION_BUS_ADDRESS='unix:path=/run/user/$uid/bus' systemctl --user daemon-reload" \
             >/dev/null 2>&1 || true
         su -s /bin/sh "$user" -c \
-            "XDG_RUNTIME_DIR='/run/user/$uid' DBUS_SESSION_BUS_ADDRESS='unix:path=/run/user/$uid/bus' systemctl --user try-restart gigamate.service gigamate-dgpu.service" \
+            "XDG_RUNTIME_DIR='/run/user/$uid' DBUS_SESSION_BUS_ADDRESS='unix:path=/run/user/$uid/bus' systemctl --user try-restart gigamate.service" \
             >/dev/null 2>&1 || true
     fi
 }
@@ -151,7 +151,7 @@ if command -v udevadm >/dev/null 2>&1; then
 fi
 
 if command -v systemctl >/dev/null 2>&1; then
-    systemctl --global enable gigamate.service gigamate-dgpu.service >/dev/null 2>&1 || true
+    systemctl --global enable gigamate.service >/dev/null 2>&1 || true
 fi
 
 if command -v gtk-update-icon-cache >/dev/null 2>&1; then

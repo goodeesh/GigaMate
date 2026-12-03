@@ -108,17 +108,23 @@ _gigamate_cleanup_sudo_user_legacy() {
     uid="$(id -u "$user" 2>/dev/null || true)"
     if [[ -n "$uid" && -S "/run/user/$uid/bus" ]] && command -v systemctl >/dev/null 2>&1; then
         su -s /bin/sh "$user" -c \
+            "XDG_RUNTIME_DIR='/run/user/$uid' DBUS_SESSION_BUS_ADDRESS='unix:path=/run/user/$uid/bus' systemctl --user stop gigamate-dgpu.service" \
+            >/dev/null 2>&1 || true
+        su -s /bin/sh "$user" -c \
+            "XDG_RUNTIME_DIR='/run/user/$uid' DBUS_SESSION_BUS_ADDRESS='unix:path=/run/user/$uid/bus' systemctl --user disable gigamate-dgpu.service" \
+            >/dev/null 2>&1 || true
+        su -s /bin/sh "$user" -c \
             "XDG_RUNTIME_DIR='/run/user/$uid' DBUS_SESSION_BUS_ADDRESS='unix:path=/run/user/$uid/bus' systemctl --user daemon-reload" \
             >/dev/null 2>&1 || true
         su -s /bin/sh "$user" -c \
-            "XDG_RUNTIME_DIR='/run/user/$uid' DBUS_SESSION_BUS_ADDRESS='unix:path=/run/user/$uid/bus' systemctl --user try-restart gigamate.service gigamate-dgpu.service" \
+            "XDG_RUNTIME_DIR='/run/user/$uid' DBUS_SESSION_BUS_ADDRESS='unix:path=/run/user/$uid/bus' systemctl --user try-restart gigamate.service" \
             >/dev/null 2>&1 || true
     fi
 }
 
 _gigamate_post_install_or_upgrade() {
     local f
-    # 1. Guarded cleanup of legacy /etc/ files installed by install.sh
+    # 1. Guarded cleanup of legacy /etc/ files from the retired script installer
     for f in \
         /etc/udev/rules.d/70-gigamate.rules \
         /etc/udev/rules.d/99-gigamate-dgpu-ac.rules \
@@ -146,7 +152,8 @@ _gigamate_post_install_or_upgrade() {
     fi
 
     if command -v systemctl >/dev/null 2>&1; then
-        systemctl --global enable gigamate.service gigamate-dgpu.service >/dev/null 2>&1 || true
+        systemctl --global disable gigamate-dgpu.service >/dev/null 2>&1 || true
+        systemctl --global enable gigamate.service >/dev/null 2>&1 || true
     fi
 
     if command -v gtk-update-icon-cache >/dev/null 2>&1; then

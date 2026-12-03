@@ -171,7 +171,10 @@ fi
 # ---------------------------------------------------------------------------
 echo "==> Building APT repository..."
 APT_DIR="${REPO_DIR}/apt"
-mkdir -p "${APT_DIR}/pool/main" "${APT_DIR}/dists/stable/main/binary-all"
+mkdir -p \
+    "${APT_DIR}/pool/main" \
+    "${APT_DIR}/dists/stable/main/binary-amd64" \
+    "${APT_DIR}/dists/stable/main/binary-all"
 
 shopt -s nullglob
 deb_files=("${PKG_DIR_ABS}"/deb/gigamate_*.deb "${PKG_DIR_ABS}"/deb/gigamate-dkms_*.deb)
@@ -182,18 +185,20 @@ if [[ ${#deb_files[@]} -eq 0 ]]; then
 fi
 cp -f "${deb_files[@]}" "${APT_DIR}/pool/main/"
 
-PACKAGES_REL="dists/stable/main/binary-all/Packages"
 (
     cd "$APT_DIR"
-    if command -v dpkg-scanpackages >/dev/null 2>&1; then
-        dpkg-scanpackages --arch all pool/main > "$PACKAGES_REL"
-    elif command -v apt-ftparchive >/dev/null 2>&1; then
-        apt-ftparchive packages pool/main > "$PACKAGES_REL"
-    else
-        echo "Error: neither dpkg-scanpackages nor apt-ftparchive is installed" >&2
-        exit 1
-    fi
-    gzip -9c "$PACKAGES_REL" > "${PACKAGES_REL}.gz"
+    for arch in amd64 all; do
+        PACKAGES_REL="dists/stable/main/binary-${arch}/Packages"
+        if command -v dpkg-scanpackages >/dev/null 2>&1; then
+            dpkg-scanpackages --arch "$arch" pool/main > "$PACKAGES_REL"
+        elif command -v apt-ftparchive >/dev/null 2>&1; then
+            apt-ftparchive packages pool/main > "$PACKAGES_REL"
+        else
+            echo "Error: neither dpkg-scanpackages nor apt-ftparchive is installed" >&2
+            exit 1
+        fi
+        gzip -9c "$PACKAGES_REL" > "${PACKAGES_REL}.gz"
+    done
 
     if ! command -v apt-ftparchive >/dev/null 2>&1; then
         echo "Error: apt-ftparchive is required to generate APT Release metadata" >&2
@@ -204,7 +209,7 @@ PACKAGES_REL="dists/stable/main/binary-all/Packages"
         -o APT::FTPArchive::Release::Label="GigaMate" \
         -o APT::FTPArchive::Release::Suite="stable" \
         -o APT::FTPArchive::Release::Codename="stable" \
-        -o APT::FTPArchive::Release::Architectures="all" \
+        -o APT::FTPArchive::Release::Architectures="amd64 all" \
         -o APT::FTPArchive::Release::Components="main" \
         release dists/stable > "${TMP_DIR}/Release"
     mv "${TMP_DIR}/Release" dists/stable/Release

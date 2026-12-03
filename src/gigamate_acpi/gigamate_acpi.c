@@ -24,7 +24,7 @@
 #include <linux/version.h>
 
 #define DRIVER_NAME "gigamate_acpi"
-#define DRIVER_VERSION "5.1.1"
+#define DRIVER_VERSION "6.0.1"
 
 static acpi_handle amw0_handle;
 static struct platform_device *gigamate_pdev;
@@ -634,7 +634,7 @@ static ssize_t gigamate_cpu_ppt_store_watts(u8 cmd, int *cache_ptr,
 	ret = kstrtoul(buf, 10, &watts);
 	if (ret)
 		return -EINVAL;
-	if (watts < 10 || watts > 120)
+	if (watts < 5 || watts > 120)
 		return -EINVAL;
 
 	mutex_lock(&gigamate_acpi_mutex);
