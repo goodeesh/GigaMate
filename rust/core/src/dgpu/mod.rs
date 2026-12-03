@@ -286,11 +286,13 @@ pub fn gpu_holders() -> Vec<String> {
 
 /// Run a privileged helper (direct when root, via pkexec otherwise) and parse
 /// the last JSON line of stdout, mirroring `dgpu_gate._run_helper`.
-pub(super) fn run_helper(
+/// Distinguishes a helper timeout (`"helper_timeout"`) from spawn/parse failure
+/// (`"helper_unavailable"`).
+pub(super) fn run_helper_result(
     program: &str,
     args: &[String],
     timeout: Duration,
-) -> Option<JsonValue> {
+) -> Result<JsonValue, &'static str> {
     let mut cmd = if world::is_root() {
         Command::new(program)
     } else {
@@ -301,7 +303,7 @@ pub(super) fn run_helper(
     cmd.args(args)
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    let mut child = cmd.spawn().ok()?;
+    let mut child = cmd.spawn().map_err(|_| "helper_unavailable")?;
     let started = Instant::now();
     loop {
         match child.try_wait() {
@@ -322,19 +324,29 @@ pub(super) fn run_helper(
                     }
                     std::thread::sleep(Duration::from_millis(50));
                 }
-                return None;
+                return Err("helper_timeout");
             }
         }
     }
-    let out = child.wait_with_output().ok()?;
+    let out = child.wait_with_output().map_err(|_| "helper_unavailable")?;
     let text = String::from_utf8_lossy(&out.stdout);
     for line in text.lines().rev() {
         let line = line.trim();
         if line.starts_with('{') {
-            return JsonValue::parse(line);
+            if let Some(parsed) = JsonValue::parse(line) {
+                return Ok(parsed);
+            }
         }
     }
-    None
+    Err("helper_unavailable")
+}
+
+pub(super) fn run_helper(
+    program: &str,
+    args: &[String],
+    timeout: Duration,
+) -> Option<JsonValue> {
+    run_helper_result(program, args, timeout).ok()
 }
 
 fn opt_json(value: Option<&str>) -> Json {

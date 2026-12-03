@@ -10,7 +10,7 @@ use std::time::Duration;
 use gigamate_common::json::JsonValue;
 use gigamate_common::world;
 
-use super::{run_helper, GATE_HELPER};
+use super::{run_helper_result, GATE_HELPER};
 
 pub struct GateSpec {
     pub bdf: String,
@@ -259,8 +259,8 @@ pub fn resolve() -> Option<GateSpec> {
 }
 
 fn run(args: &[String], timeout_secs: u64) -> Result<JsonValue, String> {
-    run_helper(GATE_HELPER, args, Duration::from_secs(timeout_secs))
-        .ok_or_else(|| "helper_unavailable".to_string())
+    run_helper_result(GATE_HELPER, args, Duration::from_secs(timeout_secs))
+        .map_err(|e| e.to_string())
         .and_then(|res| {
             if res.get_bool("ok") == Some(true) {
                 Ok(res)

@@ -1678,101 +1678,70 @@ fn cmd_gate_off(
     let runtime_status_path = format!("{}/{}/power/runtime_status", PCI_DEVICES, bdf);
 
     if vendor == "nvidia" {
-        if off_before_remove {
-            restore_gpu_control_auto(Some(bdf));
-            let deadline_pd = Instant::now() + Duration::from_secs_f64(30.0);
-            while Instant::now() < deadline_pd {
-                let rem = wake_holders(false);
-                let rs_now = read_text(&runtime_status_path);
-                if rem.is_empty() && rs_now.as_deref() == Some("suspended") {
-                    break;
-                }
-                if !all_managed(&rem) {
-                    break;
-                }
-                sleep_secs(0.2);
+        // Wait for runtime PM to suspend the dGPU before either ACPI _OFF or
+        // PCI remove. Removing an active (D0) Blackwell/open-kernel GPU can
+        // wedge nvidia-modeset in an uninterruptible teardown loop.
+        restore_gpu_control_auto(Some(bdf));
+        let deadline_pd = Instant::now() + Duration::from_secs_f64(30.0);
+        while Instant::now() < deadline_pd {
+            let rem = wake_holders(false);
+            let rs_now = read_text(&runtime_status_path);
+            if rem.is_empty() && rs_now.as_deref() == Some("suspended") {
+                break;
             }
+            if !all_managed(&rem) {
+                break;
+            }
+            sleep_secs(0.2);
+        }
 
-            let rem_holders = wake_holders(false);
-            let rstatus_now = read_text(&runtime_status_path);
-            if !rem_holders.is_empty() || rstatus_now.as_deref() != Some("suspended") {
-                if stopped_powerd && rem_holders.is_empty() && rstatus_now.as_deref() == Some("active")
-                {
-                    return emit(
-                        &jobj(vec![
-                            ("ok", jbool(false)),
-                            ("reason", jstr("wedged")),
-                            ("reboot_recommended", jbool(true)),
-                            ("runtime_status", joptstr(rstatus_now)),
-                            ("holders", jstrs(&rem_holders)),
-                            (
-                                "error",
-                                jstr(
-                                    "GPU did not go back to sleep after nvidia-powerd exited \
-                                     (driver wedged, reset required). No power changes were made. \
-                                     Reboot the laptop to recover the dGPU.",
-                                ),
+        let rem_holders = wake_holders(false);
+        let rstatus_now = read_text(&runtime_status_path);
+        if !rem_holders.is_empty() || rstatus_now.as_deref() != Some("suspended") {
+            if stopped_powerd && rem_holders.is_empty() && rstatus_now.as_deref() == Some("active")
+            {
+                return emit(
+                    &jobj(vec![
+                        ("ok", jbool(false)),
+                        ("reason", jstr("wedged")),
+                        ("reboot_recommended", jbool(true)),
+                        ("runtime_status", joptstr(rstatus_now)),
+                        ("holders", jstrs(&rem_holders)),
+                        (
+                            "error",
+                            jstr(
+                                "GPU did not go back to sleep after nvidia-powerd exited \
+                                 (driver wedged, reset required). No power changes were made. \
+                                 Reboot the laptop to recover the dGPU.",
                             ),
-                        ]),
-                        0,
-                    );
-                }
-                restore_after_abort(Some(bdf), stopped_powerd);
-                let holder_str = if rem_holders.is_empty() {
-                    String::new()
-                } else {
-                    format!(" (held by: {})", rem_holders.join(", "))
-                };
-                let rs_display = rstatus_now.clone().unwrap_or_else(|| "active".into());
-                return emit(
-                    &jobj(vec![
-                        ("ok", jbool(false)),
-                        ("reason", jstr("gpu_active")),
-                        ("runtime_status", joptstr(rstatus_now)),
-                        ("holders", jstrs(&rem_holders)),
-                        (
-                            "error",
-                            jstr(format!(
-                                "dGPU is currently {}{}; cannot cut power until it suspends.",
-                                rs_display, holder_str
-                            )),
                         ),
                     ]),
                     0,
                 );
             }
-        } else {
-            let drain_deadline = Instant::now() + Duration::from_secs_f64(HOLDERS_DRAIN_SEC);
-            let mut rem_holders = wake_holders(false);
-            while !rem_holders.is_empty() && Instant::now() < drain_deadline {
-                if !all_managed(&rem_holders) {
-                    break;
-                }
-                sleep_secs(0.1);
-                rem_holders = wake_holders(false);
-            }
-            if !rem_holders.is_empty() {
-                restore_after_abort(Some(bdf), stopped_powerd);
-                let rstatus_now = read_text(&runtime_status_path);
-                let holder_str = format!(" (held by: {})", rem_holders.join(", "));
-                let rs_display = rstatus_now.clone().unwrap_or_else(|| "active".into());
-                return emit(
-                    &jobj(vec![
-                        ("ok", jbool(false)),
-                        ("reason", jstr("gpu_active")),
-                        ("runtime_status", joptstr(rstatus_now)),
-                        ("holders", jstrs(&rem_holders)),
-                        (
-                            "error",
-                            jstr(format!(
-                                "dGPU is currently {}{}; cannot cut power while in use.",
-                                rs_display, holder_str
-                            )),
-                        ),
-                    ]),
-                    0,
-                );
-            }
+            restore_after_abort(Some(bdf), stopped_powerd);
+            let holder_str = if rem_holders.is_empty() {
+                String::new()
+            } else {
+                format!(" (held by: {})", rem_holders.join(", "))
+            };
+            let rs_display = rstatus_now.clone().unwrap_or_else(|| "active".into());
+            return emit(
+                &jobj(vec![
+                    ("ok", jbool(false)),
+                    ("reason", jstr("gpu_active")),
+                    ("runtime_status", joptstr(rstatus_now)),
+                    ("holders", jstrs(&rem_holders)),
+                    (
+                        "error",
+                        jstr(format!(
+                            "dGPU is currently {}{}; cannot cut power until it suspends.",
+                            rs_display, holder_str
+                        )),
+                    ),
+                ]),
+                0,
+            );
         }
     }
 
