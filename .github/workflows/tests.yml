@@ -48,7 +48,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            libegl1 libgl1 libxkbcommon-x11-0
+            libegl1 libgl1 libxkbcommon-x11-0 pkg-config libdbus-1-dev
 
       - name: Install dependencies
         run: |

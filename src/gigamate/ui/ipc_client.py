@@ -9,7 +9,7 @@ from pathlib import Path
 import socket
 import threading
 import time
-from typing import Any, Dict, Tuple
+from typing import Any, Dict, Optional, Tuple
 
 
 _CACHE_LOCK = threading.Lock()
