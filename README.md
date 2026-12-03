@@ -1,4 +1,4 @@
-# GigaMate 6.0.1
+# GigaMate 6.0.2
 
 **Zero-profile automatic hardware discovery and control center for modern Gigabyte & AORUS laptops on Linux.**
 
@@ -63,6 +63,11 @@ GigaMate Center automatically follows your desktop's **Dark & Light color scheme
 > - **Recovery:** On rare firmware hangs, a normal reboot restores the discrete GPU cleanly. See the [dGPU Power Gate Safety FAQ](docs/FAQ.md#3-dgpu-power-gate-safety--troubleshooting) for details.
 
 ---
+
+## What's New in 6.0.2
+
+- **Wait for runtime PM suspend before PCI remove:** `gigamate-dgpu-gate` now sets `power/control=auto` and waits for `runtime_status == "suspended"` on `remove_before_off` (matching `off_before_remove`), preventing `nvidia-modeset` teardown hangs when removing an active (`D0`) Blackwell/open-kernel dGPU after cold boot on battery. If the driver fails to suspend after stopping `nvidia-powerd`, it aborts cleanly with `wedged` or `gpu_active` instead of hanging in kernel space.
+- **Accurate helper timeout reporting:** `gigamate-core` now distinguishes a helper timeout (`helper_timeout`) from a missing or unreachable helper (`helper_unavailable`).
 
 ## What's New in 6.0.1
 
@@ -167,7 +172,7 @@ sudo rpm --import https://goodeesh.github.io/GigaMate/repo/gigamate.asc && sudo 
 Use this path on **Void Linux, Gentoo, NixOS, aarch64**, or any distribution without a native GigaMate package. Install the build dependencies for your distro first: Python 3.10+ with PyQt6, a Rust toolchain, `dkms`, your kernel headers, and the usual C build tools. Then download a tagged release, verify its published checksum, and stage the install trees:
 
 ```sh
-VERSION=6.0.1
+VERSION=6.0.2
 curl -fL -o gigamate.tar.gz "https://github.com/goodeesh/GigaMate/archive/refs/tags/v${VERSION}.tar.gz"
 curl -fsSL -o gigamate.tar.gz.sha256 "https://github.com/goodeesh/GigaMate/releases/download/v${VERSION}/gigamate.tar.gz.sha256"
 sha256sum -c gigamate.tar.gz.sha256
@@ -236,8 +241,8 @@ Reboot and choose **Enroll MOK** in the EFI prompt. After kernel upgrades, if th
 - **Source tarball:** stop the service, remove the DKMS module, then delete the staged files:
   ```sh
   systemctl --user disable --now gigamate.service 2>/dev/null || true
-  sudo dkms remove -m gigamate_acpi -v 6.0.1 --all
-  sudo rm -rf /usr/lib/gigamate /usr/src/gigamate_acpi-6.0.1
+  sudo dkms remove -m gigamate_acpi -v 6.0.2 --all
+  sudo rm -rf /usr/lib/gigamate /usr/src/gigamate_acpi-6.0.2
   sudo rm -f /usr/bin/gigamate /usr/bin/gigamate-core /usr/bin/gigamate-center \
     /usr/lib/systemd/user/gigamate.service /usr/lib/modules-load.d/gigamate_acpi.conf \
     /usr/lib/udev/rules.d/70-gigamate.rules /usr/lib/udev/rules.d/99-gigamate-dgpu-ac.rules \
