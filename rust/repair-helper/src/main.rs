@@ -752,12 +752,12 @@ fn cmd_acpi_pg00_status() -> i32 {
     let initramfs_backend = detect_initramfs_backend();
     let can_auto_patch = missing_tools.is_empty() && initramfs_backend != "manual";
 
-    let detail = if affected {
-        "Detected PG00._ON AE_AML_LOOP_TIMEOUT in kernel logs. Patching the live SSDT removes the 30 s hang and prevents warm-reboot dGPU FSP wedges.".to_string()
-    } else if patched {
+    let detail = if patched {
         "ACPI SSDT override is active and no PG00._ON timeouts occurred on this boot.".to_string()
-    } else if staged {
-        "ACPI SSDT override is staged; reboot to activate it.".to_string()
+    } else if staged && !override_active {
+        "ACPI SSDT override is staged; perform a full power-off and boot to activate it.".to_string()
+    } else if affected {
+        "Detected PG00._ON AE_AML_LOOP_TIMEOUT in kernel logs. Patching the live SSDT removes the 30 s hang and prevents warm-reboot dGPU FSP wedges.".to_string()
     } else {
         "No PG00._ON ACPI timeout detected on this boot.".to_string()
     };
@@ -900,16 +900,19 @@ fn cmd_acpi_pg00_fix() -> i32 {
         );
     }
 
-    let tmp_dir = std::env::temp_dir().join(format!("gigamate-acpi-pg00-{}", std::process::id()));
+    let tmp_dir = std::path::PathBuf::from(format!("/run/gigamate-acpi-pg00-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp_dir);
-    if let Err(e) = std::fs::create_dir_all(&tmp_dir) {
-        return emit_json(
-            &J::Obj(vec![
-                ("ok", J::Bool(false)),
-                ("error", J::Str(format!("failed to create temp dir: {}", e))),
-            ]),
-            2,
-        );
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        if let Err(e) = std::fs::DirBuilder::new().mode(0o700).create(&tmp_dir) {
+            return emit_json(
+                &J::Obj(vec![
+                    ("ok", J::Bool(false)),
+                    ("error", J::Str(format!("failed to create {}: {}", tmp_dir.display(), e))),
+                ]),
+                2,
+            );
+        }
     }
 
     let dump_path = tmp_dir.join("acpidump.out");
@@ -962,8 +965,8 @@ fn cmd_acpi_pg00_fix() -> i32 {
         }
     }
 
-    // Locate the SSDT containing PG00.
-    let mut target_dat: Option<std::path::PathBuf> = None;
+    // Locate all SSDTs containing PG00 and find the one with the unbounded NVID wait loop.
+    let mut candidates: Vec<std::path::PathBuf> = Vec::new();
     if let Ok(rd) = std::fs::read_dir(&tmp_dir) {
         for entry in rd.flatten() {
             let p = entry.path();
@@ -971,95 +974,101 @@ fn cmd_acpi_pg00_fix() -> i32 {
             if name.starts_with("ssdt") && name.ends_with(".dat") {
                 if let Ok(bytes) = std::fs::read(&p) {
                     if bytes.windows(4).any(|w| w == b"PG00") {
-                        target_dat = Some(p);
-                        break;
+                        candidates.push(p);
                     }
                 }
             }
         }
     }
-    let target_dat = match target_dat {
-        Some(p) => p,
-        None => {
-            let _ = std::fs::remove_dir_all(&tmp_dir);
-            return emit_json(
-                &J::Obj(vec![
-                    ("ok", J::Bool(false)),
-                    (
-                        "error",
-                        J::Str("No SSDT containing PG00 found on this system.".to_string()),
-                    ),
-                ]),
-                2,
-            );
-        }
-    };
-
-    let dat_name = target_dat
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("ssdt.dat")
-        .to_string();
-    let dsl_path = target_dat.with_extension("dsl");
-    let aml_path = target_dat.with_extension("aml");
-
-    let dec = Command::new("iasl")
-        .args(["-d", &dat_name])
-        .current_dir(&tmp_dir)
-        .output();
-    match dec {
-        Ok(o) if o.status.success() && dsl_path.exists() => {
-            steps.push(format!("decompiled {}", dat_name));
-        }
-        _ => {
-            let _ = std::fs::remove_dir_all(&tmp_dir);
-            return emit_json(
-                &J::Obj(vec![
-                    ("ok", J::Bool(false)),
-                    ("error", J::Str(format!("iasl -d failed for {}", dat_name))),
-                ]),
-                2,
-            );
-        }
-    }
-
-    let dsl_src = match std::fs::read_to_string(&dsl_path) {
-        Ok(s) => s,
-        Err(e) => {
-            let _ = std::fs::remove_dir_all(&tmp_dir);
-            return emit_json(
-                &J::Obj(vec![
-                    ("ok", J::Bool(false)),
-                    ("error", J::Str(format!("failed to read {}: {}", dsl_path.display(), e))),
-                ]),
-                2,
-            );
-        }
-    };
-
-    let (patched_dsl, patch_count, oem_id, oem_table_id, next_rev) = match patch_ssdt_dsl(&dsl_src)
-    {
-        Ok(v) => v,
-        Err(e) => {
-            let _ = std::fs::remove_dir_all(&tmp_dir);
-            return emit_json(&J::Obj(vec![("ok", J::Bool(false)), ("error", J::Str(e))]), 2);
-        }
-    };
-
-    if patch_count == 0 {
+    candidates.sort();
+    if candidates.is_empty() {
         let _ = std::fs::remove_dir_all(&tmp_dir);
         return emit_json(
             &J::Obj(vec![
-                ("ok", J::Bool(true)),
-                ("already_patched", J::Bool(true)),
+                ("ok", J::Bool(false)),
                 (
-                    "detail",
-                    J::Str("No unbounded PG00 NVID wait loop found — SSDT is already patched or unaffected.".to_string()),
+                    "error",
+                    J::Str("No SSDT containing PG00 found on this system.".to_string()),
                 ),
             ]),
-            0,
+            2,
         );
     }
+
+    let mut matched: Option<(std::path::PathBuf, std::path::PathBuf, String, usize, String, String, String)> = None;
+    let mut last_decompile_err: Option<String> = None;
+    for cand in &candidates {
+        let dat_name = cand
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("ssdt.dat")
+            .to_string();
+        let dsl_path = cand.with_extension("dsl");
+        let aml_path = cand.with_extension("aml");
+        let dec = Command::new("iasl")
+            .args(["-d", &dat_name])
+            .current_dir(&tmp_dir)
+            .output();
+        match dec {
+            Ok(o) if o.status.success() && dsl_path.exists() => {
+                if let Ok(dsl_src) = std::fs::read_to_string(&dsl_path) {
+                    if let Ok((patched_dsl, patch_count, oem_id, oem_table_id, next_rev)) =
+                        patch_ssdt_dsl(&dsl_src)
+                    {
+                        if patch_count > 0 {
+                            steps.push(format!("decompiled {}", dat_name));
+                            matched = Some((
+                                dsl_path,
+                                aml_path,
+                                patched_dsl,
+                                patch_count,
+                                oem_id,
+                                oem_table_id,
+                                next_rev,
+                            ));
+                            break;
+                        }
+                    }
+                }
+            }
+            Ok(o) => {
+                let msg = format!(
+                    "{} {}",
+                    String::from_utf8_lossy(&o.stderr).trim(),
+                    String::from_utf8_lossy(&o.stdout).trim()
+                );
+                last_decompile_err = Some(format!("iasl -d {} failed: {}", dat_name, msg.trim()));
+            }
+            Err(e) => {
+                last_decompile_err = Some(format!("iasl -d {} error: {}", dat_name, e));
+            }
+        }
+    }
+
+    let (dsl_path, aml_path, patched_dsl, patch_count, oem_id, oem_table_id, next_rev) =
+        match matched {
+            Some(m) => m,
+            None => {
+                let _ = std::fs::remove_dir_all(&tmp_dir);
+                if let Some(err) = last_decompile_err {
+                    return emit_json(
+                        &J::Obj(vec![("ok", J::Bool(false)), ("error", J::Str(err))]),
+                        2,
+                    );
+                }
+                return emit_json(
+                    &J::Obj(vec![
+                        ("ok", J::Bool(true)),
+                        ("already_patched", J::Bool(true)),
+                        (
+                            "detail",
+                            J::Str("No unbounded PG00 NVID wait loop found — SSDT is already patched or unaffected.".to_string()),
+                        ),
+                    ]),
+                    0,
+                );
+            }
+        };
 
     if let Err(e) = std::fs::write(&dsl_path, &patched_dsl) {
         let _ = std::fs::remove_dir_all(&tmp_dir);
@@ -1090,15 +1099,17 @@ fn cmd_acpi_pg00_fix() -> i32 {
         }
         Ok(o) => {
             let _ = std::fs::remove_dir_all(&tmp_dir);
+            let combined = format!(
+                "{} {}",
+                String::from_utf8_lossy(&o.stderr).trim(),
+                String::from_utf8_lossy(&o.stdout).trim()
+            );
             return emit_json(
                 &J::Obj(vec![
                     ("ok", J::Bool(false)),
                     (
                         "error",
-                        J::Str(format!(
-                            "iasl compilation failed: {}",
-                            String::from_utf8_lossy(&o.stderr).trim()
-                        )),
+                        J::Str(format!("iasl compilation failed: {}", combined.trim())),
                     ),
                 ]),
                 2,
@@ -1133,13 +1144,24 @@ fn cmd_acpi_pg00_fix() -> i32 {
                 2,
             );
         }
-        let dest = if let Some(existing) = find_staged_override(Some(&oem_table_id)) {
+        let (dest, created_new) = if let Some(existing) = find_staged_override(Some(&oem_table_id)) {
             let bak = format!("{}.bak", existing);
-            let _ = std::fs::copy(&existing, &bak);
+            if !Path::new(&bak).exists() {
+                if let Err(e) = std::fs::copy(&existing, &bak) {
+                    let _ = std::fs::remove_dir_all(&tmp_dir);
+                    return emit_json(
+                        &J::Obj(vec![
+                            ("ok", J::Bool(false)),
+                            ("error", J::Str(format!("failed to back up {} to {}: {}", existing, bak, e))),
+                        ]),
+                        2,
+                    );
+                }
+            }
             backup_path = Some(bak);
-            std::path::PathBuf::from(existing)
+            (std::path::PathBuf::from(existing), false)
         } else {
-            override_dir.join("gigamate-pg00-fix.aml")
+            (override_dir.join("gigamate-pg00-fix.aml"), true)
         };
         if let Err(e) = std::fs::copy(&aml_path, &dest) {
             let _ = std::fs::remove_dir_all(&tmp_dir);
@@ -1160,12 +1182,17 @@ fn cmd_acpi_pg00_fix() -> i32 {
             run_cmd(&["mkinitcpio", "-P"])
         };
         if rc_init != 0 {
+            if created_new {
+                let _ = std::fs::remove_file(&dest);
+            } else if let Some(ref bak) = backup_path {
+                let _ = std::fs::copy(bak, &dest);
+            }
             let _ = std::fs::remove_dir_all(&tmp_dir);
             let msg = if !err_init.trim().is_empty() { err_init } else { out_init };
             return emit_json(
                 &J::Obj(vec![
                     ("ok", J::Bool(false)),
-                    ("error", J::Str(format!("{} failed: {}", backend, msg.trim()))),
+                    ("error", J::Str(format!("{} failed (rolled back .aml): {}", backend, msg.trim()))),
                 ]),
                 2,
             );

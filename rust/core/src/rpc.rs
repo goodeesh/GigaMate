@@ -73,31 +73,56 @@ fn run_cmd_timeout(
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("failed to spawn {program}: {e}"))?;
+    let out_reader = child.stdout.take().map(|mut pipe| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = std::io::Read::read_to_end(&mut pipe, &mut buf);
+            buf
+        })
+    });
+    let err_reader = child.stderr.take().map(|mut pipe| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = std::io::Read::read_to_end(&mut pipe, &mut buf);
+            buf
+        })
+    });
     let started = Instant::now();
-    loop {
+    let status = loop {
         match child.try_wait() {
-            Ok(Some(_)) => break,
+            Ok(Some(st)) => break st,
             Ok(None) if started.elapsed() < timeout => {
                 std::thread::sleep(Duration::from_millis(20));
             }
             Ok(None) => {
                 let _ = child.kill();
                 let _ = child.wait();
+                if let Some(h) = out_reader {
+                    let _ = h.join();
+                }
+                if let Some(h) = err_reader {
+                    let _ = h.join();
+                }
                 return Err(format!("{program} timed out"));
             }
             Err(e) => {
                 let _ = child.kill();
                 let _ = child.wait();
+                if let Some(h) = out_reader {
+                    let _ = h.join();
+                }
+                if let Some(h) = err_reader {
+                    let _ = h.join();
+                }
                 return Err(format!("wait failed for {program}: {e}"));
             }
         }
-    }
-    let out = child
-        .wait_with_output()
-        .map_err(|e| format!("failed to collect output from {program}: {e}"))?;
-    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-    Ok((out.status.success(), stdout, stderr))
+    };
+    let stdout_bytes = out_reader.and_then(|h| h.join().ok()).unwrap_or_default();
+    let stderr_bytes = err_reader.and_then(|h| h.join().ok()).unwrap_or_default();
+    let stdout = String::from_utf8_lossy(&stdout_bytes).trim().to_string();
+    let stderr = String::from_utf8_lossy(&stderr_bytes).trim().to_string();
+    Ok((status.success(), stdout, stderr))
 }
 
 fn parse_last_json_line(text: &str) -> Option<JsonValue> {

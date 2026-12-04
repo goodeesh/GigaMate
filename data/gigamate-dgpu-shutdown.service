@@ -1,6 +1,6 @@
 [Unit]
 Description=GigaMate — Restore dGPU power rail before reboot/shutdown
-After=multi-user.target
+After=local-fs.target systemd-udevd.service systemd-journald.service
 
 [Service]
 Type=oneshot

@@ -279,7 +279,8 @@ class GpuPage(QWidget):
             return
         affected = bool(isinstance(res, dict) and res.get("affected"))
         patched = bool(isinstance(res, dict) and res.get("patched"))
-        btn.setVisible(affected and not patched)
+        staged = bool(isinstance(res, dict) and res.get("staged"))
+        btn.setVisible(affected and not patched and not staged)
 
     def _read_published(self, force_probe: bool = False) -> None:
         """Refresh the cached daemon snapshot and recompute tuning bounds."""
