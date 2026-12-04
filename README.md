@@ -1,4 +1,4 @@
-# GigaMate 6.0.2
+# GigaMate 6.0.3
 
 **Zero-profile automatic hardware discovery and control center for modern Gigabyte & AORUS laptops on Linux.**
 
@@ -63,6 +63,12 @@ GigaMate Center automatically follows your desktop's **Dark & Light color scheme
 > - **Recovery:** On rare firmware hangs, a normal reboot restores the discrete GPU cleanly. See the [dGPU Power Gate Safety FAQ](docs/FAQ.md#3-dgpu-power-gate-safety--troubleshooting) for details.
 
 ---
+
+## What's New in 6.0.3
+
+- **Prevent silent dGPU rail re-powering while gated off:** `gigamate-dgpu-gate` now locks the empty PCIe root port to `power/control=on` during `gate-off` (restoring `"auto"` on `gate-on`), stopping Linux PCI runtime PM from bouncing the bridge between D3cold/D0 and silently calling `PG00._ON` (~20–30 W draw with no driver bound).
+- **Restore dGPU rail cleanly on reboot/shutdown:** Added `gigamate-dgpu-gate restore-shutdown` and `gigamate-dgpu-shutdown.service` so warm reboots never carry a gated-off EC/PCIe state into BIOS POST.
+- **Automatic `PG00._ON` ACPI timeout detection & dynamic SSDT patcher:** GigaMate now detects Gigabyte/Optimus `PG00._ON` `AE_AML_LOOP_TIMEOUT` kernel errors, shows a clickable warning banner in **CPU & GPU → Discrete GPU** linking to **Settings → Background Daemon & Driver**, and provides a one-click **Fix dGPU ACPI** helper (`gigamate-repair acpi-pg00-fix`) that dynamically patches the user's own live SSDT with automatic `.bak` backup and rollback. See [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md).
 
 ## What's New in 6.0.2
 
@@ -172,7 +178,7 @@ sudo rpm --import https://goodeesh.github.io/GigaMate/repo/gigamate.asc && sudo 
 Use this path on **Void Linux, Gentoo, NixOS, aarch64**, or any distribution without a native GigaMate package. Install the build dependencies for your distro first: Python 3.10+ with PyQt6, a Rust toolchain, `dkms`, your kernel headers, and the usual C build tools. Then download a tagged release, verify its published checksum, and stage the install trees:
 
 ```sh
-VERSION=6.0.2
+VERSION=6.0.3
 curl -fL -o gigamate.tar.gz "https://github.com/goodeesh/GigaMate/archive/refs/tags/v${VERSION}.tar.gz"
 curl -fsSL -o gigamate.tar.gz.sha256 "https://github.com/goodeesh/GigaMate/releases/download/v${VERSION}/gigamate.tar.gz.sha256"
 sha256sum -c gigamate.tar.gz.sha256
@@ -241,8 +247,8 @@ Reboot and choose **Enroll MOK** in the EFI prompt. After kernel upgrades, if th
 - **Source tarball:** stop the service, remove the DKMS module, then delete the staged files:
   ```sh
   systemctl --user disable --now gigamate.service 2>/dev/null || true
-  sudo dkms remove -m gigamate_acpi -v 6.0.2 --all
-  sudo rm -rf /usr/lib/gigamate /usr/src/gigamate_acpi-6.0.2
+  sudo dkms remove -m gigamate_acpi -v 6.0.3 --all
+  sudo rm -rf /usr/lib/gigamate /usr/src/gigamate_acpi-6.0.3
   sudo rm -f /usr/bin/gigamate /usr/bin/gigamate-core /usr/bin/gigamate-center \
     /usr/lib/systemd/user/gigamate.service /usr/lib/modules-load.d/gigamate_acpi.conf \
     /usr/lib/udev/rules.d/70-gigamate.rules /usr/lib/udev/rules.d/99-gigamate-dgpu-ac.rules \
