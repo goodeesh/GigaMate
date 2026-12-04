@@ -270,3 +270,11 @@ def repair_status() -> Dict[str, Any]:
 
 def repair_run() -> Dict[str, Any]:
     return rpc("repair.run", timeout=30.0)
+
+
+def repair_acpi_pg00_status() -> Dict[str, Any]:
+    return rpc("repair.acpi_pg00_status", timeout=10.0)
+
+
+def repair_acpi_pg00_fix() -> Dict[str, Any]:
+    return rpc("repair.acpi_pg00_fix", timeout=185.0)

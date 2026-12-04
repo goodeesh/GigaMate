@@ -184,6 +184,76 @@ fn handle_repair_run(helper_path: &Path) -> String {
     }
 }
 
+fn handle_repair_acpi_pg00_status(helper_path: &Path) -> String {
+    if !helper_path.exists() {
+        return ok_response(vec![
+            ("available", JsonValue::Bool(false)),
+            ("affected", JsonValue::Bool(false)),
+            ("patched", JsonValue::Bool(false)),
+        ]);
+    }
+    let prog = helper_path.to_string_lossy().to_string();
+    match run_cmd_timeout(&prog, &["acpi-pg00-status"], Duration::from_secs(5)) {
+        Ok((success, stdout, stderr)) => {
+            if let Some(JsonValue::Object(mut pairs)) = parse_last_json_line(&stdout) {
+                pairs.retain(|(k, _)| k != "available");
+                pairs.push(("available".to_string(), JsonValue::Bool(true)));
+                ok_object(JsonValue::Object(pairs))
+            } else if success {
+                ok_response(vec![
+                    ("available", JsonValue::Bool(true)),
+                    ("output", JsonValue::Str(stdout)),
+                ])
+            } else {
+                let msg = if !stderr.is_empty() {
+                    stderr
+                } else if !stdout.is_empty() {
+                    stdout
+                } else {
+                    "acpi-pg00-status failed".to_string()
+                };
+                err_response(msg)
+            }
+        }
+        Err(e) => err_response(e),
+    }
+}
+
+fn handle_repair_acpi_pg00_fix(helper_path: &Path) -> String {
+    if !helper_path.exists() {
+        return err_response("repair_helper_not_installed");
+    }
+    let prog = helper_path.to_string_lossy().to_string();
+    let res = if gigamate_common::world::is_root() {
+        run_cmd_timeout(&prog, &["acpi-pg00-fix"], Duration::from_secs(180))
+    } else {
+        run_cmd_timeout("pkexec", &[&prog, "acpi-pg00-fix"], Duration::from_secs(180))
+    };
+    match res {
+        Ok((success, stdout, stderr)) => {
+            if let Some(parsed) = parse_last_json_line(&stdout) {
+                if parsed.get_bool("ok") == Some(false) {
+                    return parsed.render();
+                }
+                return ok_object(parsed);
+            }
+            if success {
+                ok_response(vec![("output", JsonValue::Str(stdout))])
+            } else {
+                let msg = if !stderr.is_empty() {
+                    stderr
+                } else if !stdout.is_empty() {
+                    stdout
+                } else {
+                    "acpi-pg00-fix failed".to_string()
+                };
+                err_response(msg)
+            }
+        }
+        Err(e) => err_response(e),
+    }
+}
+
 fn reload_powerdevil_best_effort() {
     for bin in ["qdbus6", "qdbus"] {
         if Command::new(bin)
@@ -978,6 +1048,8 @@ pub(crate) fn handle_rpc(rt: &mut Runtime, cmd: &str, payload: &JsonValue) -> St
         }
         "repair.status" => handle_repair_status(Path::new(REPAIR_HELPER)),
         "repair.run" => handle_repair_run(Path::new(REPAIR_HELPER)),
+        "repair.acpi_pg00_status" => handle_repair_acpi_pg00_status(Path::new(REPAIR_HELPER)),
+        "repair.acpi_pg00_fix" => handle_repair_acpi_pg00_fix(Path::new(REPAIR_HELPER)),
         "config.get" => ok_response(vec![("config", rt.cfg.clone())]),
         "config.patch" => {
             if let Some(patch @ JsonValue::Object(_)) = payload.get("patch") {
