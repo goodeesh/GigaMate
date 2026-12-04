@@ -25,7 +25,7 @@ mod usbc;
 mod usbc_sysfs;
 mod world;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -134,6 +134,7 @@ pub(crate) struct Runtime {
     pub(crate) automation: automation::AutomationState,
     pub(crate) backlight: backlight::BacklightState,
     pub(crate) acpi: acpi::Acpi,
+    pub(crate) power_supply_dir: PathBuf,
     pub(crate) usbc: usbc::Usbc,
     pub(crate) dgpu: dgpu::DgpuCoordinator,
     pub(crate) ecores: cpu_power::EfficiencyCoreController,
@@ -179,6 +180,7 @@ impl Runtime {
             automation: automation::AutomationState::new(applied),
             backlight: backlight::BacklightState::default(),
             acpi,
+            power_supply_dir: PathBuf::from("/sys/class/power_supply"),
             usbc: usbc::Usbc::new(),
             dgpu: dgpu::DgpuCoordinator::new(),
             ecores: cpu_power::EfficiencyCoreController::new(cpu_topology::discover()),
@@ -220,11 +222,13 @@ impl Runtime {
     #[cfg(test)]
     pub(crate) fn new_for_test(acpi: acpi::Acpi, cfg: JsonValue) -> Self {
         let applied = acpi.get_profile().or_else(|| cfg.get_i64("acpi_profile"));
+        let power_supply_dir = acpi.base_path().join("no-power-supply");
         Runtime {
             cfg,
             automation: automation::AutomationState::new(applied),
             backlight: backlight::BacklightState::default(),
             acpi,
+            power_supply_dir,
             usbc: usbc::Usbc::new(),
             dgpu: dgpu::DgpuCoordinator::new_for_test(),
             ecores: cpu_power::EfficiencyCoreController::new(cpu_topology::CpuTopology::default()),
@@ -534,12 +538,14 @@ impl Runtime {
     }
 
     /// Keep the EC's charge ceiling aligned with config (`hardware.py` §2).
-    /// `force` re-asserts the cap even when the cached target matches (startup
-    /// and resume), because the EC may have reset it while we were away.
+    /// Reads the live sysfs ceiling before skipping so external or EC resets
+    /// (e.g. a temporary 100% policy written outside this process) are healed
+    /// on the next poll; `force` writes unconditionally (startup/resume/RPC).
     pub(crate) fn reconcile_charge_limit(&mut self, force: bool) {
-        if !battery::charge_limit_supported() {
+        let acpi_dir = self.acpi.base_path();
+        let Some(current) = battery::probe_charge_limit_in(acpi_dir, &self.power_supply_dir) else {
             return;
-        }
+        };
         let topup = cfg_bool(&self.cfg, "charge_topup_active", false);
         let target = if topup {
             Some(100)
@@ -554,10 +560,10 @@ impl Runtime {
             self.last_charge_target = None;
             return;
         };
-        if !force && self.last_charge_target == Some(target) {
+        if !force && current == target && self.last_charge_target == Some(target) {
             return;
         }
-        if battery::apply_charge_limit(target) {
+        if battery::apply_charge_limit_in(target, acpi_dir, &self.power_supply_dir) {
             self.last_charge_target = Some(target);
         }
     }

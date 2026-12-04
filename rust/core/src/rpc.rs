@@ -529,7 +529,7 @@ fn build_snapshot(rt: &Runtime) -> String {
             JsonValue::Bool(if transitioning {
                 true
             } else {
-                battery::charge_limit_supported()
+                battery::charge_limit_supported_in(rt.acpi.base_path(), &rt.power_supply_dir)
             }),
         ),
         (
@@ -840,7 +840,8 @@ pub(crate) fn handle_rpc(rt: &mut Runtime, cmd: &str, payload: &JsonValue) -> St
             if enabled {
                 rt.reconcile_charge_limit(true);
             } else {
-                let _ = battery::disable_charge_limit();
+                let _ =
+                    battery::disable_charge_limit_in(rt.acpi.base_path(), &rt.power_supply_dir);
                 rt.last_charge_target = None;
             }
             ok_response(vec![])
@@ -858,7 +859,10 @@ pub(crate) fn handle_rpc(rt: &mut Runtime, cmd: &str, payload: &JsonValue) -> St
                 ("started_ts", JsonValue::Int(now)),
                 (
                     "limit_supported",
-                    JsonValue::Bool(battery::charge_limit_supported()),
+                    JsonValue::Bool(battery::charge_limit_supported_in(
+                        rt.acpi.base_path(),
+                        &rt.power_supply_dir,
+                    )),
                 ),
             ])
         }
@@ -871,7 +875,8 @@ pub(crate) fn handle_rpc(rt: &mut Runtime, cmd: &str, payload: &JsonValue) -> St
             if cfg_bool(&rt.cfg, "charge_limit_enabled", false) {
                 rt.reconcile_charge_limit(true);
             } else {
-                let _ = battery::disable_charge_limit();
+                let _ =
+                    battery::disable_charge_limit_in(rt.acpi.base_path(), &rt.power_supply_dir);
                 rt.last_charge_target = None;
             }
             ok_response(vec![("topup_active", JsonValue::Bool(false))])
@@ -1057,6 +1062,7 @@ mod tests {
         fs::write(dir.join("fan2_input"), "2100\n").unwrap();
         fs::write(dir.join("pwm1"), "40\n").unwrap();
         fs::write(dir.join("profile"), "1\n").unwrap();
+        fs::write(dir.join("charge_limit"), "80\n").unwrap();
 
         let acpi = crate::acpi::Acpi::from_test_paths(dir.clone(), dir.join("no-proc"));
         let cfg = JsonValue::obj(vec![
@@ -1419,6 +1425,24 @@ mod tests {
         assert_eq!(st_ok.get_bool("available"), Some(true));
         assert_eq!(st_ok.get_str("version"), Some("5.2.2"));
         assert_eq!(st_ok.get_bool("module_loaded"), Some(true));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reconcile_charge_limit_heals_external_sysfs_drift() {
+        let (mut rt, dir) = make_test_runtime("charge-drift");
+        let limit_file = dir.join("charge_limit");
+
+        rt.reconcile_charge_limit(true);
+        assert_eq!(rt.last_charge_target, Some(80));
+        assert_eq!(fs::read_to_string(&limit_file).unwrap().trim(), "80");
+
+        // External write resets sysfs to 100 while cached last_charge_target is still 80.
+        fs::write(&limit_file, "100\n").unwrap();
+        rt.reconcile_charge_limit(false);
+        assert_eq!(fs::read_to_string(&limit_file).unwrap().trim(), "80");
+        assert_eq!(rt.last_charge_target, Some(80));
 
         let _ = fs::remove_dir_all(&dir);
     }

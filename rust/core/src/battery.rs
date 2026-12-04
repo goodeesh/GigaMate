@@ -47,8 +47,8 @@ impl Default for BatteryInfo {
     }
 }
 
-fn power_supply_entries() -> Vec<PathBuf> {
-    let Ok(entries) = std::fs::read_dir(POWER_SUPPLY_SYSFS) else {
+fn power_supply_entries_in(power_supply_dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(power_supply_dir) else {
         return Vec::new();
     };
     let mut paths: Vec<PathBuf> = entries
@@ -60,20 +60,24 @@ fn power_supply_entries() -> Vec<PathBuf> {
     paths
 }
 
+fn power_supply_entries() -> Vec<PathBuf> {
+    power_supply_entries_in(Path::new(POWER_SUPPLY_SYSFS))
+}
+
 fn type_of(path: &Path) -> Option<String> {
     read_trim(&path.join("type")).map(|s| s.to_lowercase())
 }
 
-fn battery_paths() -> Vec<PathBuf> {
-    power_supply_entries()
+fn battery_paths_in(power_supply_dir: &Path) -> Vec<PathBuf> {
+    power_supply_entries_in(power_supply_dir)
         .into_iter()
         .filter(|p| type_of(p).as_deref() == Some("battery"))
         .collect()
 }
 
 /// First battery that is not explicitly `present=0`, falling back to the first.
-fn detect_battery() -> Option<PathBuf> {
-    let batteries = battery_paths();
+fn detect_battery_in(power_supply_dir: &Path) -> Option<PathBuf> {
+    let batteries = battery_paths_in(power_supply_dir);
     for path in &batteries {
         if read_trim(&path.join("present")).as_deref() == Some("0") {
             continue;
@@ -81,6 +85,10 @@ fn detect_battery() -> Option<PathBuf> {
         return Some(path.clone());
     }
     batteries.into_iter().next()
+}
+
+fn detect_battery() -> Option<PathBuf> {
+    detect_battery_in(Path::new(POWER_SUPPLY_SYSFS))
 }
 
 fn detect_ac() -> Option<PathBuf> {
@@ -184,12 +192,12 @@ fn is_writable(path: &Path) -> bool {
     std::fs::OpenOptions::new().write(true).open(path).is_ok()
 }
 
-fn charge_limit_supported_at(acpi_dir: &Path, battery: Option<&Path>) -> bool {
+fn probe_charge_limit_at(acpi_dir: &Path, battery: Option<&Path>) -> Option<i64> {
     let acpi_file = acpi_dir.join("charge_limit");
     if acpi_file.exists() {
         if let Some(value) = read_int(&acpi_file) {
             if value > 0 && value <= MAX_LIMIT && is_writable(&acpi_file) {
-                return true;
+                return Some(value);
             }
         }
     }
@@ -197,15 +205,30 @@ fn charge_limit_supported_at(acpi_dir: &Path, battery: Option<&Path>) -> bool {
     if let Some(battery) = battery {
         let std_file = battery.join("charge_control_end_threshold");
         if std_file.exists() && is_writable(&std_file) {
-            return read_int(&std_file).is_some();
+            return read_int(&std_file);
         }
     }
-    false
+    None
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+fn charge_limit_supported_at(acpi_dir: &Path, battery: Option<&Path>) -> bool {
+    probe_charge_limit_at(acpi_dir, battery).is_some()
+}
+
+/// Read the live charge limit if a writable sysfs backend is available.
+pub(crate) fn probe_charge_limit_in(acpi_dir: &Path, power_supply_dir: &Path) -> Option<i64> {
+    probe_charge_limit_at(acpi_dir, detect_battery_in(power_supply_dir).as_deref())
+}
+
+/// Whether the given sysfs roots expose a writable charge limit attribute.
+pub(crate) fn charge_limit_supported_in(acpi_dir: &Path, power_supply_dir: &Path) -> bool {
+    probe_charge_limit_in(acpi_dir, power_supply_dir).is_some()
 }
 
 /// Whether this process can actually set a charge limit.
 pub fn charge_limit_supported() -> bool {
-    charge_limit_supported_at(Path::new(GIGAMATE_ACPI_SYSFS), detect_battery().as_deref())
+    charge_limit_supported_in(Path::new(GIGAMATE_ACPI_SYSFS), Path::new(POWER_SUPPLY_SYSFS))
 }
 
 /// Validate a requested limit. Python's `set_charge_limit` rejects values
@@ -237,18 +260,37 @@ fn apply_charge_limit_at(limit: i64, acpi_dir: &Path, batteries: &[PathBuf]) -> 
     success
 }
 
-/// Apply a charge limit (40..=100), same backends/order as the Python manager.
-pub fn apply_charge_limit(limit: i64) -> bool {
-    let mut batteries = battery_paths();
+/// Apply a charge limit (40..=100) using explicit sysfs roots.
+pub(crate) fn apply_charge_limit_in(
+    limit: i64,
+    acpi_dir: &Path,
+    power_supply_dir: &Path,
+) -> bool {
+    let mut batteries = battery_paths_in(power_supply_dir);
     if batteries.is_empty() {
-        if let Some(battery) = detect_battery() {
+        if let Some(battery) = detect_battery_in(power_supply_dir) {
             batteries.push(battery);
         }
     }
-    apply_charge_limit_at(limit, Path::new(GIGAMATE_ACPI_SYSFS), &batteries)
+    apply_charge_limit_at(limit, acpi_dir, &batteries)
+}
+
+/// Apply a charge limit (40..=100), same backends/order as the Python manager.
+pub fn apply_charge_limit(limit: i64) -> bool {
+    apply_charge_limit_in(
+        limit,
+        Path::new(GIGAMATE_ACPI_SYSFS),
+        Path::new(POWER_SUPPLY_SYSFS),
+    )
+}
+
+/// Remove the cap (100%) using explicit sysfs roots.
+pub(crate) fn disable_charge_limit_in(acpi_dir: &Path, power_supply_dir: &Path) -> bool {
+    apply_charge_limit_in(MAX_LIMIT, acpi_dir, power_supply_dir)
 }
 
 /// Remove the cap: Python treats 100 as standard/unlimited.
+#[allow(dead_code)]
 pub fn disable_charge_limit() -> bool {
     apply_charge_limit(MAX_LIMIT)
 }
