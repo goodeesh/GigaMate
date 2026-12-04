@@ -1,27 +1,27 @@
 Architectures: amd64 all
 Codename: stable
 Components: main
-Date: Thu, 03 Dec 2026 07:22:39 +0000
+Date: Fri, 04 Dec 2026 11:48:36 +0000
 Label: GigaMate
 Origin: GigaMate
 Suite: stable
 MD5Sum:
- c421418e06f29860ce08f02176903dfd              530 main/binary-all/Packages
- e0e1f0a079febc164f952c05f022800e              408 main/binary-all/Packages.gz
- dc53553ec47555a29bb733dd191474c6             1172 main/binary-amd64/Packages
- 5b8f201b749571ca35b465a81b42a83a              671 main/binary-amd64/Packages.gz
+ 549678d360d114faba753b8fdb894bf7              530 main/binary-all/Packages
+ 7c790d66812eafa41bc5485ed2d68aab              408 main/binary-all/Packages.gz
+ b3fd7d35b63ce45dbf501c01280a10ae             1172 main/binary-amd64/Packages
+ d30044052e59028af8787b4b3a73099e              668 main/binary-amd64/Packages.gz
 SHA1:
- 1cf5563e251373af97dfa9d1503e68793152aaa8              530 main/binary-all/Packages
- 9d1da5ffde1af55b083466963e3de2d16a2ed575              408 main/binary-all/Packages.gz
- b5b024843b0d35f7e1cd415d4b537633c05b7e3d             1172 main/binary-amd64/Packages
- caa077e63a70c0ebbb4ddabc99476eaf9249315a              671 main/binary-amd64/Packages.gz
+ 758fdbde2ff3a4a8a03f9bed9a99c4b1c4dc8b60              530 main/binary-all/Packages
+ f85f250bed4f575501db9a781c158b8a61df258b              408 main/binary-all/Packages.gz
+ dd6c921bd2bc429665ee32f32f45f0c488f39984             1172 main/binary-amd64/Packages
+ ac805176420465c100c2932c48f772239856b3d7              668 main/binary-amd64/Packages.gz
 SHA256:
- 09b8313d3874be0910d931288fb4c38c214f665ab5271961927057da84c37a94              530 main/binary-all/Packages
- 52237cd30edfc606e150cbd3bbd987ba9cf50065a2c5f781f7cd1d69c64c431f              408 main/binary-all/Packages.gz
- f4897784cd30a84597b504fe765b4f5e3ec426abaecedd688d18c6c572df4ddc             1172 main/binary-amd64/Packages
- 84b225be0be3702130e6c02d5380ac921f3022ea13d70242be04af97dd358dd6              671 main/binary-amd64/Packages.gz
+ 9ec988f1d8d802ab68d38d6e25abea21e720f2ba3fd924c06f010205239fb908              530 main/binary-all/Packages
+ fe61ef5627394b8d54747cd394de6b46b4634b191f92e5ac8c3ac26c7b6ae730              408 main/binary-all/Packages.gz
+ a6adfc4a5bf6853eacffe208441ef1ac3fdc539863157fb99f4ea1461e4187f9             1172 main/binary-amd64/Packages
+ bd99ec91d29e918d19e02428d3b1a5ee7033db5b11b4a58fe1687ffc715e93fa              668 main/binary-amd64/Packages.gz
 SHA512:
- e937de119f4c45e6ce9f2afaceb85e4e079d9d212e3e67807470d186058c6e52db434a39d058b45e555fddf3860d5559b45ab119fefa428098e7250252c3b9b5              530 main/binary-all/Packages
- 9efde7be2703f8a19731049973093d1d28475da84b7146d7b66f8a3c41f213081fc7110818cb47985dc4c4a0ff1b44430b692ef3d23cf928e84153e9a4029f74              408 main/binary-all/Packages.gz
- aaef7ceb2552b7323b33713497c6aab049a0bec42604be34ae8f09768bd22dc1804de7155a3fce8654efbdd943f60832e7bc49f2a0bf0367bc15492176bb3512             1172 main/binary-amd64/Packages
- 7ee4dc1e7ed3e8f960af5dd5fc16e18a2a4c92c83fa4bc11e11a3e67ba3170d38af834cf87cddcfb009e7962b029ca8e674512b270405154b2bcbcdd88667546              671 main/binary-amd64/Packages.gz
+ bec3ceddebabd2eb86732a4e7dab1e7449d9047d26a14b9b4251b5b30eb18b6b979135fb29ae3b9f5d297b94764bfbdf160c2d1df670f621f60ed5f077be1c0a              530 main/binary-all/Packages
+ 880e3ba93869ae31932d40f2003b0a6afd060c8232da4311f31cddc9ac72389d8d1eea68f92091d3f448682c73d0681ba3da7cd143a022952a7376891c5ca7f5              408 main/binary-all/Packages.gz
+ c222e17a077e9cf142959f4b271dacbe1f02a15717a9559f51d66df9fab65932596eb70852f94cd1dcca45914ac7c942367fe5af4dee93286d381b9bb6fc071e             1172 main/binary-amd64/Packages
+ 00259156005b15af98ec0263f482be9e9ae8d4c5f4180be49cdd7a4a676979f5f88cf9a369efeae68c82888f15e489109b2a4af9278f3069b340464cf8433d73              668 main/binary-amd64/Packages.gz
