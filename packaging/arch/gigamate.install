@@ -154,6 +154,9 @@ _gigamate_post_install_or_upgrade() {
     if command -v systemctl >/dev/null 2>&1; then
         systemctl --global disable gigamate-dgpu.service >/dev/null 2>&1 || true
         systemctl --global enable gigamate.service >/dev/null 2>&1 || true
+        systemctl daemon-reload >/dev/null 2>&1 || true
+        systemctl disable gigamate-dgpu-shutdown.service >/dev/null 2>&1 || true
+        systemctl enable --now gigamate-dgpu-shutdown.service >/dev/null 2>&1 || true
     fi
 
     if command -v gtk-update-icon-cache >/dev/null 2>&1; then
@@ -176,6 +179,7 @@ post_upgrade() {
 post_remove() {
     if command -v systemctl >/dev/null 2>&1; then
         systemctl --global disable gigamate.service gigamate-dgpu.service >/dev/null 2>&1 || true
+        systemctl disable gigamate-dgpu-shutdown.service >/dev/null 2>&1 || true
     fi
 
     if command -v udevadm >/dev/null 2>&1; then

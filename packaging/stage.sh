@@ -104,9 +104,11 @@ sed 's|^ExecStart=.*|ExecStart=/usr/bin/gigamate-core|' \
     > "$APP/usr/lib/systemd/user/gigamate.service"
 chmod 0644 "$APP/usr/lib/systemd/user/gigamate.service"
 
-# 5. Systemd user preset
+# 5. Systemd user preset & system shutdown unit
 install -Dm0644 "$REPO_ROOT/data/90-gigamate.preset" \
     "$APP/usr/lib/systemd/user-preset/90-gigamate.preset"
+install -Dm0644 "$REPO_ROOT/data/gigamate-dgpu-shutdown.service" \
+    "$APP/usr/lib/systemd/system/gigamate-dgpu-shutdown.service"
 
 # 6. Udev rules
 for rule in 70-gigamate.rules 99-gigamate-dgpu-ac.rules 99-gigamate-smartshift.rules; do

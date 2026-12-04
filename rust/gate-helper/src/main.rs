@@ -1819,10 +1819,14 @@ fn cmd_gate_off(
             sleep_secs(0.05);
         }
 
+        // Lock the empty PCIe root port to power/control=on before cutting the
+        // rail. Leaving it on "auto" lets Linux PCI runtime PM bounce the bridge
+        // between D3cold and D0 (whenever lspci/udev/apps scan PCI), calling
+        // PG00._ON behind our back and silently re-powering the unbound dGPU.
         if let Some(bridge) = bridge_bdf.as_deref() {
             let bridge_ctrl = format!("{}/{}/power/control", PCI_DEVICES, bridge);
             if Path::new(&bridge_ctrl).exists() {
-                let _ = write_value(&bridge_ctrl, "auto");
+                let _ = write_value(&bridge_ctrl, "on");
             }
         }
 
@@ -2002,6 +2006,59 @@ fn cmd_reapply_off(path: &str, method: &str, sta_arg: Option<&str>) -> i32 {
             ("backend", jstr(b3)),
         ]),
         0,
+    )
+}
+
+/// Full dGPU rail + driver restore for system reboot/shutdown.
+///
+/// Delegates to `cmd_gate_on` (without restarting `nvidia-powerd`) when
+/// `/run/gigamate-dgpu-gate.json` has `gated: true`, so `PG00._ON`, PCI rescan,
+/// and `nvidia` driver initialization complete before `reboot.target` proceeds.
+fn cmd_restore_shutdown() -> i32 {
+    let prev_state = read_state();
+    if !state_truthy(&prev_state, "gated") {
+        return emit(
+            &jobj(vec![
+                ("ok", jbool(true)),
+                ("restored", jbool(false)),
+                ("reason", jstr("not_gated")),
+            ]),
+            0,
+        );
+    }
+
+    let path = match state_str(&prev_state, "acpi_path") {
+        Some(p) if is_valid_acpi_path(&p) => p,
+        _ => {
+            return emit(
+                &jobj(vec![
+                    ("ok", jbool(false)),
+                    ("restored", jbool(false)),
+                    ("reason", jstr("missing_acpi_path")),
+                ]),
+                0,
+            );
+        }
+    };
+    let on_method = state_str(&prev_state, "on_method")
+        .filter(|m| ON_METHODS.contains(&m.as_str()))
+        .unwrap_or_else(|| {
+            if state_str(&prev_state, "method").as_deref() == Some("_PS3") {
+                "_PS0".to_string()
+            } else {
+                "_ON".to_string()
+            }
+        });
+    let sta_method = state_str(&prev_state, "sta_method")
+        .filter(|m| STA_METHODS.contains(&m.as_str()));
+    let bridge_bdf = state_str(&prev_state, "bridge_bdf");
+
+    cmd_gate_on(
+        &path,
+        &on_method,
+        bridge_bdf.as_deref(),
+        sta_method.as_deref(),
+        false,
     )
 }
 
@@ -2191,6 +2248,13 @@ fn cmd_gate_on(
         }
     }
 
+    if let Some(bridge) = bridge_bdf.as_deref() {
+        let bridge_ctrl = format!("{}/{}/power/control", PCI_DEVICES, bridge);
+        if Path::new(&bridge_ctrl).exists() {
+            let _ = write_value(&bridge_ctrl, "auto");
+        }
+    }
+
     let rstatus = read_text(&format!("{}/{}/power/runtime_status", PCI_DEVICES, found_bdf));
     let pstate = read_text(&format!("{}/{}/power_state", PCI_DEVICES, found_bdf));
     let (_ok_sta, sta_after, _b, _err) = eval_acpi_method(&format!("{}.{}", path, sta_method));
@@ -2287,6 +2351,7 @@ enum Cmd {
         method: String,
         sta_method: Option<String>,
     },
+    RestoreShutdown,
 }
 
 struct ParsedArgs {
@@ -2460,6 +2525,12 @@ fn parse_cli(argv: &[String]) -> Result<Cmd, String> {
                 method,
                 sta_method: parsed.value("sta-method"),
             })
+        }
+        "restore-shutdown" => {
+            if !rest.is_empty() {
+                return Err(format!("unexpected argument: {}", rest[0]));
+            }
+            Ok(Cmd::RestoreShutdown)
         }
         other => Err(format!("unknown command: {}", other)),
     }
@@ -2771,6 +2842,7 @@ fn run(argv: Vec<String>) -> i32 {
             method,
             sta_method,
         } => cmd_reapply_off(&path, &method, sta_method.as_deref()),
+        Cmd::RestoreShutdown => cmd_restore_shutdown(),
     };
 
     release_lock(lock);
