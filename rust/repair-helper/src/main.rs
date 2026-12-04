@@ -736,9 +736,12 @@ fn inspect_kernel_journal_pg00() -> (bool, bool) {
     (timeout_seen, override_active)
 }
 
+const STAGED_MARKER: &str = "/run/gigamate-acpi-pg00-staged";
+
 fn cmd_acpi_pg00_status() -> i32 {
     let (timeout_this_boot, override_active) = inspect_kernel_journal_pg00();
     let staged_path = find_staged_override(Some("Opt2Tabl"));
+    let staged_this_boot = Path::new(STAGED_MARKER).exists();
     let staged = staged_path.is_some();
     let patched = override_active && !timeout_this_boot;
     let affected = timeout_this_boot;
@@ -754,7 +757,7 @@ fn cmd_acpi_pg00_status() -> i32 {
 
     let detail = if patched {
         "ACPI SSDT override is active and no PG00._ON timeouts occurred on this boot.".to_string()
-    } else if staged && !override_active {
+    } else if staged_this_boot {
         "ACPI SSDT override is staged; perform a full power-off and boot to activate it.".to_string()
     } else if affected {
         "Detected PG00._ON AE_AML_LOOP_TIMEOUT in kernel logs. Patching the live SSDT removes the 30 s hang and prevents warm-reboot dGPU FSP wedges.".to_string()
@@ -769,6 +772,7 @@ fn cmd_acpi_pg00_status() -> i32 {
             ("patched", J::Bool(patched)),
             ("override_active", J::Bool(override_active)),
             ("staged", J::Bool(staged)),
+            ("staged_this_boot", J::Bool(staged_this_boot)),
             (
                 "staged_path",
                 match staged_path {
@@ -1218,6 +1222,9 @@ fn cmd_acpi_pg00_fix() -> i32 {
     }
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
+    if !manual_install_required {
+        let _ = std::fs::write(STAGED_MARKER, "1\n");
+    }
 
     let detail = if manual_install_required {
         format!(
