@@ -152,6 +152,9 @@ fi
 
 if command -v systemctl >/dev/null 2>&1; then
     systemctl --global enable gigamate.service >/dev/null 2>&1 || true
+    systemctl daemon-reload >/dev/null 2>&1 || true
+    systemctl disable gigamate-dgpu-shutdown.service >/dev/null 2>&1 || true
+    systemctl enable --now gigamate-dgpu-shutdown.service >/dev/null 2>&1 || true
 fi
 
 if command -v gtk-update-icon-cache >/dev/null 2>&1; then

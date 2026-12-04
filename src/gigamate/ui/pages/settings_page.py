@@ -107,6 +107,19 @@ class _RepairRunThread(QThread):
         self.finished_repair.emit(res)
 
 
+class _AcpiPg00FixThread(QThread):
+    """Run privileged dynamic SSDT PG00._ON patch + initramfs rebuild off the UI thread."""
+
+    finished_fix = pyqtSignal(object)
+
+    def run(self) -> None:
+        try:
+            res = ipc_client.repair_acpi_pg00_fix()
+        except Exception as exc:
+            res = {"ok": False, "error": str(exc)}
+        self.finished_fix.emit(res)
+
+
 class SettingsPage(QWidget):
     """Settings page for appearance, visible profiles, shortcuts, daemon, diagnostics & updates."""
 
@@ -124,6 +137,8 @@ class SettingsPage(QWidget):
         self._capture_thread: Optional[_HotkeyCaptureThread] = None
         self._update_thread: Optional[_UpdateCheckThread] = None
         self._repair_thread: Optional[_RepairRunThread] = None
+        self._acpi_pg00_thread: Optional[_AcpiPg00FixThread] = None
+        self._acpi_pg00_status: Dict[str, Any] = {}
         self._service_status_cache = None
         self._init_ui()
 
@@ -390,6 +405,32 @@ class SettingsPage(QWidget):
         svc_row.addWidget(self.btn_setup, stretch=1)
 
         svc_layout.addLayout(svc_row)
+
+        acpi_row = QHBoxLayout()
+        acpi_row.setSpacing(12)
+        acpi_text_col = QVBoxLayout()
+        acpi_text_col.setSpacing(2)
+        acpi_title = QLabel("dGPU ACPI Timeout Fix (PG00._ON)")
+        acpi_title.setStyleSheet(
+            f"color: {THEME.on_surface}; font-size: {THEME.text_body}px; font-weight: 600; background: transparent;"
+        )
+        acpi_text_col.addWidget(acpi_title)
+        self.acpi_pg00_status_lbl = QLabel("Checking kernel logs for PG00._ON ACPI timeouts…")
+        self.acpi_pg00_status_lbl.setProperty("class", "CardSubtitle")
+        self.acpi_pg00_status_lbl.setWordWrap(True)
+        acpi_text_col.addWidget(self.acpi_pg00_status_lbl)
+        acpi_row.addLayout(acpi_text_col, stretch=1)
+
+        self.btn_fix_acpi_pg00 = QPushButton("Fix dGPU ACPI")
+        self.btn_fix_acpi_pg00.setIcon(icons.make_icon("wrench", color=THEME.on_surface, size=15))
+        self.btn_fix_acpi_pg00.setIconSize(QSize(15, 15))
+        self.btn_fix_acpi_pg00.setMinimumHeight(36)
+        self.btn_fix_acpi_pg00.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_fix_acpi_pg00.clicked.connect(self._on_fix_acpi_pg00_clicked)
+        acpi_row.addWidget(self.btn_fix_acpi_pg00)
+        svc_layout.addLayout(acpi_row)
+
+        self._sections["daemon_driver"] = service_card
         layout.addWidget(service_card)
 
         # ── Card 4: Hardware Diagnostics & Updates ──
@@ -839,6 +880,76 @@ class SettingsPage(QWidget):
         else:
             self._show_repair_info("Repair incomplete", detail or "Driver repair failed.")
 
+    def _refresh_acpi_pg00_status(self) -> None:
+        try:
+            res = ipc_client.repair_acpi_pg00_status()
+        except Exception:
+            res = {}
+        if not isinstance(res, dict):
+            res = {}
+        self._acpi_pg00_status = res
+        detail = str(res.get("detail") or "No PG00._ON ACPI timeout detected on this boot.")
+        affected = bool(res.get("affected"))
+        patched = bool(res.get("patched"))
+        if affected and not patched:
+            self.acpi_pg00_status_lbl.setStyleSheet(
+                f"color: {THEME.warning}; font-size: {THEME.text_caption}px; font-weight: 600; background: transparent;"
+            )
+        elif patched:
+            self.acpi_pg00_status_lbl.setStyleSheet(
+                f"color: {THEME.success}; font-size: {THEME.text_caption}px; font-weight: 500; background: transparent;"
+            )
+        else:
+            self.acpi_pg00_status_lbl.setStyleSheet("")
+            self.acpi_pg00_status_lbl.setProperty("class", "CardSubtitle")
+        self.acpi_pg00_status_lbl.setText(detail)
+
+    def _on_fix_acpi_pg00_clicked(self) -> None:
+        if self._acpi_pg00_thread is not None and self._acpi_pg00_thread.isRunning():
+            return
+        reply = QMessageBox.question(
+            self,
+            "Fix dGPU ACPI Timeout (PG00._ON)",
+            "GigaMate will dump your live BIOS SSDT, bound any unbounded PG00._ON / GC6O "
+            "wait loop to 200 ms, back up any existing ACPI override (.bak), and rebuild your "
+            "initramfs (if supported).\n\n"
+            "A full power-off and cold boot is required afterwards to load the patched table.\n\n"
+            "Continue?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Cancel,
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+
+        self.btn_fix_acpi_pg00.setEnabled(False)
+        self.btn_fix_acpi_pg00.setCursor(Qt.CursorShape.ArrowCursor)
+        self.btn_fix_acpi_pg00.setText("Patching…")
+        self._acpi_pg00_thread = _AcpiPg00FixThread(parent=self)
+        self._acpi_pg00_thread.finished_fix.connect(self._on_fix_acpi_pg00_finished)
+        self._acpi_pg00_thread.start()
+
+    def _on_fix_acpi_pg00_finished(self, res: object) -> None:
+        ok = isinstance(res, dict) and bool(res.get("ok"))
+        detail = str(
+            (res.get("detail") or res.get("error") or res.get("output") or "")
+            if isinstance(res, dict)
+            else ""
+        ).strip()
+        self.btn_fix_acpi_pg00.setEnabled(True)
+        self.btn_fix_acpi_pg00.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_fix_acpi_pg00.setText("Fix dGPU ACPI")
+        self._refresh_acpi_pg00_status()
+        if ok:
+            self._show_repair_info(
+                "dGPU ACPI Fix Complete",
+                detail or "Patched SSDT override installed. Perform a full power-off and boot to apply.",
+            )
+        else:
+            self._show_repair_info(
+                "dGPU ACPI Fix Failed",
+                detail or "Could not patch SSDT. See docs/TROUBLESHOOTING.md for manual steps.",
+            )
+
     def _show_repair_info(self, title: str, text: str) -> None:
         box = QMessageBox(self)
         box.setWindowTitle(title)
@@ -935,6 +1046,7 @@ class SettingsPage(QWidget):
         self._populate_diag_chips(caps)
         self._update_repair_button_state(caps)
         QTimer.singleShot(0, self._refresh_service_status)
+        QTimer.singleShot(0, self._refresh_acpi_pg00_status)
 
     def resolve_section(self, key: str) -> Optional[QWidget]:
         """Return the target card widget for a deep-link section key."""

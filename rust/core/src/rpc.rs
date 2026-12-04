@@ -73,31 +73,56 @@ fn run_cmd_timeout(
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("failed to spawn {program}: {e}"))?;
+    let out_reader = child.stdout.take().map(|mut pipe| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = std::io::Read::read_to_end(&mut pipe, &mut buf);
+            buf
+        })
+    });
+    let err_reader = child.stderr.take().map(|mut pipe| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = std::io::Read::read_to_end(&mut pipe, &mut buf);
+            buf
+        })
+    });
     let started = Instant::now();
-    loop {
+    let status = loop {
         match child.try_wait() {
-            Ok(Some(_)) => break,
+            Ok(Some(st)) => break st,
             Ok(None) if started.elapsed() < timeout => {
                 std::thread::sleep(Duration::from_millis(20));
             }
             Ok(None) => {
                 let _ = child.kill();
                 let _ = child.wait();
+                if let Some(h) = out_reader {
+                    let _ = h.join();
+                }
+                if let Some(h) = err_reader {
+                    let _ = h.join();
+                }
                 return Err(format!("{program} timed out"));
             }
             Err(e) => {
                 let _ = child.kill();
                 let _ = child.wait();
+                if let Some(h) = out_reader {
+                    let _ = h.join();
+                }
+                if let Some(h) = err_reader {
+                    let _ = h.join();
+                }
                 return Err(format!("wait failed for {program}: {e}"));
             }
         }
-    }
-    let out = child
-        .wait_with_output()
-        .map_err(|e| format!("failed to collect output from {program}: {e}"))?;
-    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-    Ok((out.status.success(), stdout, stderr))
+    };
+    let stdout_bytes = out_reader.and_then(|h| h.join().ok()).unwrap_or_default();
+    let stderr_bytes = err_reader.and_then(|h| h.join().ok()).unwrap_or_default();
+    let stdout = String::from_utf8_lossy(&stdout_bytes).trim().to_string();
+    let stderr = String::from_utf8_lossy(&stderr_bytes).trim().to_string();
+    Ok((status.success(), stdout, stderr))
 }
 
 fn parse_last_json_line(text: &str) -> Option<JsonValue> {
@@ -176,6 +201,76 @@ fn handle_repair_run(helper_path: &Path) -> String {
                     stdout
                 } else {
                     "repair failed".to_string()
+                };
+                err_response(msg)
+            }
+        }
+        Err(e) => err_response(e),
+    }
+}
+
+fn handle_repair_acpi_pg00_status(helper_path: &Path) -> String {
+    if !helper_path.exists() {
+        return ok_response(vec![
+            ("available", JsonValue::Bool(false)),
+            ("affected", JsonValue::Bool(false)),
+            ("patched", JsonValue::Bool(false)),
+        ]);
+    }
+    let prog = helper_path.to_string_lossy().to_string();
+    match run_cmd_timeout(&prog, &["acpi-pg00-status"], Duration::from_secs(5)) {
+        Ok((success, stdout, stderr)) => {
+            if let Some(JsonValue::Object(mut pairs)) = parse_last_json_line(&stdout) {
+                pairs.retain(|(k, _)| k != "available");
+                pairs.push(("available".to_string(), JsonValue::Bool(true)));
+                ok_object(JsonValue::Object(pairs))
+            } else if success {
+                ok_response(vec![
+                    ("available", JsonValue::Bool(true)),
+                    ("output", JsonValue::Str(stdout)),
+                ])
+            } else {
+                let msg = if !stderr.is_empty() {
+                    stderr
+                } else if !stdout.is_empty() {
+                    stdout
+                } else {
+                    "acpi-pg00-status failed".to_string()
+                };
+                err_response(msg)
+            }
+        }
+        Err(e) => err_response(e),
+    }
+}
+
+fn handle_repair_acpi_pg00_fix(helper_path: &Path) -> String {
+    if !helper_path.exists() {
+        return err_response("repair_helper_not_installed");
+    }
+    let prog = helper_path.to_string_lossy().to_string();
+    let res = if gigamate_common::world::is_root() {
+        run_cmd_timeout(&prog, &["acpi-pg00-fix"], Duration::from_secs(180))
+    } else {
+        run_cmd_timeout("pkexec", &[&prog, "acpi-pg00-fix"], Duration::from_secs(180))
+    };
+    match res {
+        Ok((success, stdout, stderr)) => {
+            if let Some(parsed) = parse_last_json_line(&stdout) {
+                if parsed.get_bool("ok") == Some(false) {
+                    return parsed.render();
+                }
+                return ok_object(parsed);
+            }
+            if success {
+                ok_response(vec![("output", JsonValue::Str(stdout))])
+            } else {
+                let msg = if !stderr.is_empty() {
+                    stderr
+                } else if !stdout.is_empty() {
+                    stdout
+                } else {
+                    "acpi-pg00-fix failed".to_string()
                 };
                 err_response(msg)
             }
@@ -978,6 +1073,8 @@ pub(crate) fn handle_rpc(rt: &mut Runtime, cmd: &str, payload: &JsonValue) -> St
         }
         "repair.status" => handle_repair_status(Path::new(REPAIR_HELPER)),
         "repair.run" => handle_repair_run(Path::new(REPAIR_HELPER)),
+        "repair.acpi_pg00_status" => handle_repair_acpi_pg00_status(Path::new(REPAIR_HELPER)),
+        "repair.acpi_pg00_fix" => handle_repair_acpi_pg00_fix(Path::new(REPAIR_HELPER)),
         "config.get" => ok_response(vec![("config", rt.cfg.clone())]),
         "config.patch" => {
             if let Some(patch @ JsonValue::Object(_)) = payload.get("patch") {

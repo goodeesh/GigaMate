@@ -265,6 +265,22 @@ class GpuPage(QWidget):
         self._fetch_capabilities(force=True)
         self._read_published()
         self._refresh(recheck_gate=True)
+        QTimer.singleShot(0, self._refresh_acpi_pg00_warning)
+
+    def _refresh_acpi_pg00_warning(self) -> None:
+        """Show clickable warning banner when BIOS PG00._ON AE_AML_LOOP_TIMEOUT is detected."""
+        btn = getattr(self, "acpi_pg00_warn_btn", None)
+        if btn is None:
+            return
+        try:
+            res = ipc_client.repair_acpi_pg00_status()
+        except Exception:
+            btn.setVisible(False)
+            return
+        affected = bool(isinstance(res, dict) and res.get("affected"))
+        patched = bool(isinstance(res, dict) and res.get("patched"))
+        staged_this_boot = bool(isinstance(res, dict) and res.get("staged_this_boot"))
+        btn.setVisible(affected and not patched and not staged_this_boot)
 
     def _read_published(self, force_probe: bool = False) -> None:
         """Refresh the cached daemon snapshot and recompute tuning bounds."""
@@ -956,6 +972,23 @@ class GpuPage(QWidget):
         )
         self.gate_status_lbl.setWordWrap(True)
         box.addWidget(self.gate_status_lbl)
+
+        self.acpi_pg00_warn_btn = QPushButton(
+            "BIOS ACPI timeout detected (PG00._ON) — may wedge dGPU on warm reboot. "
+            "Open Background Daemon & Driver to fix →"
+        )
+        self.acpi_pg00_warn_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.acpi_pg00_warn_btn.setStyleSheet(
+            f"QPushButton {{ text-align: left; padding: 8px 12px; border-radius: 8px; "
+            f"color: {THEME.warning}; background: rgba(245, 158, 11, 0.10); "
+            f"border: 1px solid rgba(245, 158, 11, 0.45); font-size: {THEME.text_caption}px; font-weight: 600; }}"
+            f"QPushButton:hover {{ background: rgba(245, 158, 11, 0.18); }}"
+        )
+        self.acpi_pg00_warn_btn.setVisible(False)
+        self.acpi_pg00_warn_btn.clicked.connect(
+            lambda: self.navigate_requested.emit("settings:daemon_driver")
+        )
+        box.addWidget(self.acpi_pg00_warn_btn)
 
         force_row = QHBoxLayout()
         self.gate_force_close_btn = QPushButton("Close Apps && Power Off")
