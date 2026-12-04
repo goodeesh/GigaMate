@@ -3,6 +3,7 @@
 Allows configuring:
 - ON AC / BATTERY: Power source & dGPU Auto-Gate rules
 - ON PROFILE SWITCH: Profile-linked keyboard lighting & Linux system power sync
+- ON PROCESS: Process-triggered Performance / Gaming profiles
 - ON INACTIVITY: Keyboard idle sleep timeout & AC keep-alive
 - ON BOOT & SCHEDULE: Startup apply, GPU tuning auto-apply & periodic BMS calibration
 """
@@ -10,20 +11,31 @@ Allows configuring:
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
-from PyQt6.QtCore import Qt, QThread, pyqtSignal
-from PyQt6.QtGui import QColor
+from PyQt6.QtCore import QSize, Qt, QThread, pyqtSignal
+from PyQt6.QtGui import QColor, QIcon
 from PyQt6.QtWidgets import (
     QColorDialog,
+    QDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
     QMessageBox,
     QPushButton,
+    QStyle,
     QVBoxLayout,
     QWidget,
 )
 
 from .. import ipc_client
+from ..desktop_entries import (
+    DesktopEntry,
+    scan_desktop_entries,
+    steam_app_id_from_exec,
+)
+from ..steam_library import SteamGame, scan_steam_games, steam_header_path
 from ..constants import (
     DEFAULT_PROFILE_RGB_MAP,
     DGPU_DISCLAIMER_TEXT,
@@ -37,6 +49,7 @@ from ..constants import (
     nearest_idle_step,
     profile_rgb_for,
 )
+from ..styles import dialog_stylesheet
 from ..theme import THEME
 from ..widgets import (
     M3Banner,
@@ -178,6 +191,168 @@ class _AcModeCard(QFrame):
         )
 
 
+class DesktopAppPickerDialog(QDialog):
+    """Searchable multi-select picker for installed desktop applications."""
+
+    def __init__(
+        self,
+        entries: List[DesktopEntry],
+        existing_names: List[str],
+        parent: Optional[QWidget] = None,
+        steam_games: Optional[List[SteamGame]] = None,
+    ) -> None:
+        super().__init__(parent)
+        desktop_entries = [
+            entry for entry in entries if steam_app_id_from_exec(entry.exec_line) is None
+        ]
+        discovered_games = scan_steam_games() if steam_games is None else steam_games
+        self._entries: List[DesktopEntry | SteamGame] = sorted(
+            [*desktop_entries, *discovered_games], key=lambda entry: entry.name.casefold()
+        )
+        self.setWindowTitle("GigaMate — Add installed apps")
+        self.setMinimumSize(520, 480)
+        self.resize(580, 560)
+        self.setStyleSheet(dialog_stylesheet())
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(24, 24, 24, 24)
+        root.setSpacing(12)
+
+        title = QLabel("Add installed apps")
+        title.setStyleSheet(
+            f"color: {THEME.on_surface}; font-size: 18px; font-weight: 700; background: transparent;"
+        )
+        root.addWidget(title)
+
+        subtitle = QLabel(
+            "Select desktop apps and Steam games to add to the per-process profile. "
+            "Each app is matched by its process name; Steam games use their app ids."
+        )
+        subtitle.setWordWrap(True)
+        subtitle.setStyleSheet(
+            f"color: {THEME.on_surface_variant}; font-size: {THEME.text_body}px; background: transparent;"
+        )
+        root.addWidget(subtitle)
+
+        self.search_input = QLineEdit()
+        self.search_input.setPlaceholderText("Search installed apps…")
+        self.search_input.setClearButtonEnabled(True)
+        self.search_input.textChanged.connect(self._filter_items)
+        root.addWidget(self.search_input)
+
+        self.list_widget = QListWidget()
+        self.list_widget.setIconSize(QSize(72, 40))
+        self.list_widget.setSpacing(3)
+        self.list_widget.setSelectionMode(QListWidget.SelectionMode.MultiSelection)
+        self.list_widget.setEditTriggers(QListWidget.EditTrigger.NoEditTriggers)
+        self.list_widget.setStyleSheet(
+            f"QListWidget {{ background-color: {THEME.surface_container_low}; "
+            f"color: {THEME.on_surface}; border: 1px solid {THEME.outline_variant}; "
+            "border-radius: 10px; padding: 4px; }"
+            f"QListWidget::item:selected {{ background-color: {THEME.primary_container}; "
+            f"color: {THEME.on_primary_container}; border-radius: 8px; }}"
+        )
+        root.addWidget(self.list_widget, stretch=1)
+
+        self.empty_lbl = QLabel("No installed apps match your search.")
+        self.empty_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.empty_lbl.setStyleSheet(
+            f"color: {THEME.on_surface_variant}; font-size: 12px; background: transparent;"
+        )
+        self.empty_lbl.setVisible(False)
+        root.addWidget(self.empty_lbl)
+
+        button_row = QHBoxLayout()
+        button_row.setSpacing(10)
+        button_row.addStretch()
+        self.cancel_button = QPushButton("Cancel")
+        self.cancel_button.setProperty("class", "OutlinedButton")
+        self.cancel_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.cancel_button.clicked.connect(self.reject)
+        button_row.addWidget(self.cancel_button)
+
+        self.add_button = QPushButton("Add selected")
+        self.add_button.setProperty("class", "TonalButton")
+        self.add_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.add_button.setEnabled(False)
+        self.add_button.clicked.connect(self._accept_selected)
+        button_row.addWidget(self.add_button)
+        root.addLayout(button_row)
+
+        self._populate_entries(existing_names)
+        self.list_widget.itemSelectionChanged.connect(self._sync_add_button)
+
+    def _populate_entries(self, existing_names: List[str]) -> None:
+        existing = {name.strip().casefold() for name in existing_names if name.strip()}
+        existing.update(
+            name[:15].casefold() for name in tuple(existing) if not name.startswith("steam:")
+        )
+        for entry in self._entries:
+            if isinstance(entry, SteamGame):
+                already_added = entry.stored_value.casefold() in existing
+                detail = "Steam game"
+                tooltip = f"{entry.name}\nSteam"
+            else:
+                already_added = entry.match_name.casefold() in existing
+                detail = f"Process: {entry.match_name}"
+                tooltip = f"{entry.name}\nExec: {entry.exec_line}\nProcess: {entry.process_name}"
+            if already_added:
+                detail += " · already added"
+
+            item = QListWidgetItem(self._entry_icon(entry), f"{entry.name}\n{detail}")
+            item.setData(Qt.ItemDataRole.UserRole, entry)
+            item.setToolTip(tooltip)
+            item.setSizeHint(QSize(0, 58))
+            if already_added:
+                item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEnabled)
+            self.list_widget.addItem(item)
+
+    def _entry_icon(self, entry: DesktopEntry | SteamGame) -> QIcon:
+        if isinstance(entry, SteamGame):
+            header = steam_header_path(entry.appid)
+            icon = QIcon(str(header)) if header else QIcon.fromTheme("applications-games")
+        else:
+            icon = QIcon.fromTheme(entry.icon) if entry.icon else QIcon()
+        if icon.isNull():
+            icon = QIcon.fromTheme("application-x-executable")
+        if icon.isNull():
+            icon = self.style().standardIcon(QStyle.StandardPixmap.SP_FileIcon)
+        return icon
+
+    def _filter_items(self, text: str) -> None:
+        query = text.strip().casefold()
+        visible_count = 0
+        for row in range(self.list_widget.count()):
+            item = self.list_widget.item(row)
+            entry = item.data(Qt.ItemDataRole.UserRole)
+            if isinstance(entry, SteamGame):
+                haystack = f"{entry.name} {entry.appid} {entry.stored_value} steam".casefold()
+            else:
+                haystack = " ".join(
+                    (entry.name, entry.process_name, entry.desktop_id, *entry.categories)
+                ).casefold()
+            hidden = bool(query) and query not in haystack
+            item.setHidden(hidden)
+            visible_count += int(not hidden)
+        self.empty_lbl.setVisible(visible_count == 0)
+
+    def _sync_add_button(self, _item: Optional[QListWidgetItem] = None) -> None:
+        self.add_button.setEnabled(bool(self.selected_entries()))
+
+    def selected_entries(self) -> List[DesktopEntry | SteamGame]:
+        selected: List[DesktopEntry | SteamGame] = []
+        for row in range(self.list_widget.count()):
+            item = self.list_widget.item(row)
+            entry = item.data(Qt.ItemDataRole.UserRole)
+            if item.isSelected() and item.flags() & Qt.ItemFlag.ItemIsEnabled:
+                selected.append(entry)
+        return selected
+
+    def _accept_selected(self) -> None:
+        if self.selected_entries():
+            self.accept()
+
+
 class _PowerActionThread(QThread):
     """Run privileged AC conflict deactivation / restoration off the UI thread."""
 
@@ -218,9 +393,13 @@ class AutomationPage(QWidget):
             return dict(res["config"])
         return {}
 
-    def _patch_config(self, patch: Dict[str, Any]) -> None:
+    def _patch_config(self, patch: Dict[str, Any]) -> Dict[str, Any]:
         self.cfg.update(patch)
-        ipc_client.patch_config(patch)
+        try:
+            res = ipc_client.patch_config(patch)
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": str(exc)}
+        return res if isinstance(res, dict) else {"ok": False, "error": "invalid_response"}
 
     @staticmethod
     def _fetch_power_info() -> Dict[str, Any]:
@@ -499,7 +678,72 @@ class AutomationPage(QWidget):
 
         layout.addWidget(rgb_card)
 
-        # ── Card 3: ON INACTIVITY — Keyboard Idle Sleep ──
+        # ── Card 3: ON PROCESS — Process-Triggered Power Profile ──
+        games_card = M3Card()
+        games_layout = QVBoxLayout(games_card)
+        games_layout.setContentsMargins(20, 18, 20, 18)
+        games_layout.setSpacing(10)
+        games_layout.addLayout(
+            self._make_card_header(
+                "ON PROCESS — Per-process power profile",
+                "Switch to Performance or Gaming while a listed process runs, then restore the previous profile on exit.",
+            )
+        )
+
+        self.game_mode_switch = M3SwitchRow(
+            "Enable per-process profile",
+            "Automatically switch power profile when a listed process starts. Works only while on AC.",
+            checked=bool(self.cfg.get("game_mode_enabled", False)),
+        )
+        self.game_mode_switch.switch.toggled.connect(self._on_game_mode_toggled)
+        games_layout.addWidget(self.game_mode_switch)
+
+        games_layout.addWidget(self._make_divider())
+
+        game_mode_row = QHBoxLayout()
+        game_mode_lbl = QLabel("Process power profile")
+        game_mode_lbl.setStyleSheet(
+            f"color: {THEME.on_surface}; font-size: 13px; background: transparent;"
+        )
+        game_mode_row.addWidget(game_mode_lbl)
+        game_mode_row.addStretch()
+        self.game_mode_combo = M3ComboBox()
+        self.game_mode_combo.currentIndexChanged.connect(self._on_game_mode_changed)
+        game_mode_row.addWidget(self.game_mode_combo)
+        games_layout.addLayout(game_mode_row)
+
+        game_actions_row = QHBoxLayout()
+        game_actions_row.setSpacing(8)
+        self.btn_add_game_apps = QPushButton("Add apps…")
+        self.btn_add_game_apps.setProperty("class", "TonalButton")
+        self.btn_add_game_apps.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_add_game_apps.clicked.connect(self._open_game_app_picker)
+        game_actions_row.addWidget(self.btn_add_game_apps)
+        game_actions_row.addStretch()
+        games_layout.addLayout(game_actions_row)
+
+        game_hint_lbl = QLabel(
+            "Pick installed apps or Steam games. The selected profile applies while a listed process runs, only while on AC."
+        )
+        game_hint_lbl.setWordWrap(True)
+        game_hint_lbl.setStyleSheet(
+            f"color: {THEME.on_surface_variant}; font-size: 12px; background: transparent;"
+        )
+        games_layout.addWidget(game_hint_lbl)
+
+        self.game_feedback_banner = M3Banner(tone="warning", compact=True)
+        self.game_feedback_banner.setVisible(False)
+        games_layout.addWidget(self.game_feedback_banner)
+
+        self.game_names_widget = QWidget()
+        self.game_names_layout = QVBoxLayout(self.game_names_widget)
+        self.game_names_layout.setContentsMargins(0, 0, 0, 0)
+        self.game_names_layout.setSpacing(4)
+        games_layout.addWidget(self.game_names_widget)
+
+        layout.addWidget(games_card)
+
+        # ── Card 4: ON INACTIVITY — Keyboard Idle Sleep ──
         self.idle_card = M3Card()
         idle_layout = QVBoxLayout(self.idle_card)
         idle_layout.setContentsMargins(20, 18, 20, 18)
@@ -543,7 +787,7 @@ class AutomationPage(QWidget):
 
         layout.addWidget(self.idle_card)
 
-        # ── Card 4: ON BOOT & SCHEDULE — Startup & Periodic BMS Calibration ──
+        # ── Card 5: ON BOOT & SCHEDULE — Startup & Periodic BMS Calibration ──
         boot_card = M3Card()
         boot_layout = QVBoxLayout(boot_card)
         boot_layout.setContentsMargins(20, 18, 20, 18)
@@ -706,6 +950,136 @@ class AutomationPage(QWidget):
             self._update_swatch_style(pid, profile_rgb_for(self.cfg, pid))
         if self._load_config().get("profile_rgb_enabled"):
             self._apply_active_profile_rgb()
+
+    def _configured_game_names(self) -> List[str]:
+        raw_names = self.cfg.get("game_names", [])
+        if not isinstance(raw_names, list):
+            return []
+        names: List[str] = []
+        seen = set()
+        for raw_name in raw_names:
+            if not isinstance(raw_name, str):
+                continue
+            name = raw_name.strip()
+            folded = name.casefold()
+            if name and folded not in seen:
+                names.append(name)
+                seen.add(folded)
+        return names
+
+    def _game_display(self, stored: str) -> Tuple[str, QIcon]:
+        """Resolve a stored process entry to its display name and icon."""
+        if stored.startswith("steam:"):
+            appid = stored.split(":", 1)[1]
+            game = next((g for g in scan_steam_games() if g.appid == appid), None)
+            header = steam_header_path(appid)
+            icon = QIcon(str(header)) if header else self._generic_game_icon()
+            return (game.name if game else "Steam game (not installed)"), icon
+        key = stored.casefold()
+        for entry in scan_desktop_entries():
+            if entry.match_name.casefold() == key:
+                icon = QIcon.fromTheme(entry.icon) if entry.icon else QIcon()
+                return entry.name, (icon if not icon.isNull() else self._generic_game_icon())
+        return stored, self._generic_game_icon()
+
+    def _generic_game_icon(self) -> QIcon:
+        icon = QIcon.fromTheme("applications-games")
+        if icon.isNull():
+            icon = QIcon.fromTheme("application-x-executable")
+        if icon.isNull():
+            icon = self.style().standardIcon(QStyle.StandardPixmap.SP_FileIcon)
+        return icon
+
+    def _refresh_game_name_rows(self) -> None:
+        while self.game_names_layout.count():
+            item = self.game_names_layout.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.deleteLater()
+
+        names = self._configured_game_names()
+        self.game_names_widget.setVisible(bool(names))
+        for name in names:
+            display_name, icon = self._game_display(name)
+            row_widget = QWidget()
+            row = QHBoxLayout(row_widget)
+            row.setContentsMargins(0, 2, 0, 2)
+            row.setSpacing(12)
+            icon_lbl = QLabel()
+            icon_lbl.setPixmap(icon.pixmap(QSize(72, 40)))
+            icon_lbl.setStyleSheet("background: transparent;")
+            row.addWidget(icon_lbl)
+            name_lbl = QLabel(display_name)
+            name_lbl.setStyleSheet(
+                f"color: {THEME.on_surface}; font-size: 13px; background: transparent;"
+            )
+            row.addWidget(name_lbl)
+            row.addStretch()
+            remove_btn = QPushButton("Remove")
+            remove_btn.setProperty("class", "OutlinedButton")
+            remove_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            remove_btn.clicked.connect(
+                lambda _checked=False, process_name=name: self._remove_game_name(process_name)
+            )
+            row.addWidget(remove_btn)
+            self.game_names_layout.addWidget(row_widget)
+
+    def _on_game_mode_toggled(self, checked: bool) -> None:
+        self._patch_config({"game_mode_enabled": bool(checked)})
+
+    def _on_game_mode_changed(self) -> None:
+        mode_id = self.game_mode_combo.currentData()
+        if mode_id is not None:
+            self._patch_config({"game_mode_id": int(mode_id)})
+
+    def _show_game_feedback(self, message: str, body: str = "", tone: str = "warning") -> None:
+        self.game_feedback_banner.set_tone(tone)
+        self.game_feedback_banner.set_content(message, body)
+        self.game_feedback_banner.setVisible(True)
+
+    def _save_game_names(self, names: List[str], previous_names: List[str]) -> bool:
+        result = self._patch_config({"game_names": names})
+        if not result.get("ok"):
+            self.cfg["game_names"] = previous_names
+            self._show_game_feedback(
+                "Could not save: daemon not running",
+                "The process list was not changed. Check that gigamate-core is running, then try again.",
+                tone="error",
+            )
+            self._refresh_game_name_rows()
+            return False
+        self.game_feedback_banner.setVisible(False)
+        self._refresh_game_name_rows()
+        return True
+
+    def _open_game_app_picker(self) -> None:
+        dialog = DesktopAppPickerDialog(
+            scan_desktop_entries(), self._configured_game_names(), parent=self
+        )
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self._add_selected_apps(dialog.selected_entries())
+
+    def _add_selected_apps(self, entries: List[DesktopEntry | SteamGame]) -> None:
+        previous_names = self._configured_game_names()
+        names = list(previous_names)
+        seen = {name.casefold() for name in names}
+        for entry in entries:
+            name = (
+                entry.stored_value
+                if isinstance(entry, SteamGame)
+                else entry.match_name.strip()
+            )
+            if name and name.casefold() not in seen:
+                names.append(name)
+                seen.add(name.casefold())
+        if names != previous_names:
+            self._save_game_names(names, previous_names)
+
+    def _remove_game_name(self, process_name: str) -> None:
+        folded = process_name.casefold()
+        previous_names = self._configured_game_names()
+        names = [name for name in previous_names if name.casefold() != folded]
+        self._save_game_names(names, previous_names)
 
     def _on_prefer_ecores_battery_toggled(self, checked: bool) -> None:
         val = bool(checked)
@@ -1011,11 +1385,19 @@ class AutomationPage(QWidget):
             )
 
     def refresh_profiles(self) -> None:
-        """Refresh disabled-profile state for colour swatches and AC/Battery combos."""
+        """Refresh disabled-profile state for colour swatches and profile combos."""
         self.cfg = self._load_config()
         self._refresh_profile_rgb_rows()
 
         enabled_rows = self._enabled_discovered_profiles(self.cfg)
+        enabled_profile_ids = {pid for pid, _name in enabled_rows}
+        self.game_mode_combo.blockSignals(True)
+        self.game_mode_combo.clear()
+        for pid, name in _PROFILE_NAMES:
+            if pid in (2, 3) and pid in enabled_profile_ids:
+                self.game_mode_combo.addItem(name, pid)
+        self.game_mode_combo.blockSignals(False)
+
         dgpu_mode = str(self.cfg.get("dgpu_power_mode", DGPU_MODE_OPTIMUS))
         gate_active = dgpu_mode in ("auto", "eco")
 
@@ -1046,7 +1428,7 @@ class AutomationPage(QWidget):
         self.battery_profile_combo.blockSignals(False)
 
     def reload_from_config(self) -> None:
-        """Reload and refresh all 4 cards cleanly without emitting spurious signals."""
+        """Reload and refresh all 5 cards cleanly without emitting spurious signals."""
         snap = ipc_client.snapshot()
         if snap.get("ok") and snap.get("transition_running"):
             return
@@ -1094,7 +1476,22 @@ class AutomationPage(QWidget):
         self.chk_sync_power.switch.blockSignals(False)
         self._sync_ac_visibility()
 
-        # Card 3: Keyboard Idle Sleep
+        # Card 3: Process-Triggered Power Profile
+        self.game_mode_switch.switch.blockSignals(True)
+        self.game_mode_switch.switch.setChecked(bool(self.cfg.get("game_mode_enabled", False)))
+        self.game_mode_switch.switch.blockSignals(False)
+
+        try:
+            game_mode_id = int(self.cfg.get("game_mode_id", 3))
+        except (TypeError, ValueError):
+            game_mode_id = 3
+        self.game_mode_combo.blockSignals(True)
+        game_mode_idx = self.game_mode_combo.findData(game_mode_id)
+        self.game_mode_combo.setCurrentIndex(game_mode_idx if game_mode_idx >= 0 else 0)
+        self.game_mode_combo.blockSignals(False)
+        self._refresh_game_name_rows()
+
+        # Card 4: Keyboard Idle Sleep
         idle_enabled = bool(self.cfg.get("idle_off_enabled", False))
         try:
             idle_sec_raw = int(self.cfg.get("idle_timeout_sec", 60))
@@ -1116,7 +1513,7 @@ class AutomationPage(QWidget):
         self.internal_only_row.switch.setChecked(bool(self.cfg.get("idle_internal_only", False)))
         self.internal_only_row.switch.blockSignals(False)
 
-        # Card 4: Boot & BMS Calibration
+        # Card 5: Boot & BMS Calibration
         self.chk_startup_apply.switch.blockSignals(True)
         self.chk_startup_apply.switch.setChecked(bool(self.cfg.get("startup_apply", False)))
         self.chk_startup_apply.switch.blockSignals(False)

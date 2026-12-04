@@ -7,6 +7,7 @@
 //! action.
 
 use crate::json::JsonValue;
+use gigamate_common::config_store;
 
 /// Deferral budget for a high-power AC profile while the dGPU rail settles.
 ///
@@ -23,19 +24,30 @@ const PROFILE_SYNC_GRACE_SEC: f64 = 4.0;
 pub struct AutomationInputs {
     pub cfg: JsonValue,
     pub ac_online: Option<bool>,
+    pub game_running: bool,
     pub high_power_allowed: bool,
-    pub gate_mode: String,                      // "optimus" | "eco" | "auto"
-    pub discovered_ids: Vec<i64>,               // profiles the BIOS exposes
-    pub follow_system_profile: Option<String>,  // "power-saver"|"balanced"|"performance"
-    pub conflicts: Vec<String>,                 // external power-manager ids
+    pub gate_mode: String,                     // "optimus" | "eco" | "auto"
+    pub discovered_ids: Vec<i64>,              // profiles the BIOS exposes
+    pub follow_system_profile: Option<String>, // "power-saver"|"balanced"|"performance"
+    pub conflicts: Vec<String>,                // external power-manager ids
     pub has_external_switching: bool,
+}
+
+#[derive(Clone, Copy)]
+struct PendingProfile {
+    profile_id: i64,
+    sync_system: bool,
+    deadline: f64,
+    game: bool,
 }
 
 #[derive(Default)]
 pub struct AutomationState {
     applied: Option<i64>,
     last_ac: Option<bool>,
-    pending: Option<(i64, bool, f64)>, // (profile, sync_sys, deadline)
+    pending: Option<PendingProfile>,
+    saved_profile: Option<i64>,
+    last_game: bool,
     notified: Vec<String>,
     sync_until: f64,
     last_seen_system_profile: Option<String>,
@@ -133,20 +145,39 @@ impl AutomationState {
 
     /// Keep a deferred AC profile alive while a rail transition owns the EC.
     pub fn hold_pending(&mut self, now: f64, grace_sec: f64) {
-        if let Some((target, sync_sys, deadline)) = self.pending {
-            self.pending = Some((target, sync_sys, deadline.max(now + grace_sec)));
+        if let Some(pending) = self.pending {
+            self.pending = Some(PendingProfile {
+                deadline: pending.deadline.max(now + grace_sec),
+                ..pending
+            });
         }
     }
 
     pub fn tick(&mut self, inp: &AutomationInputs, now: f64) -> Vec<AutomationAction> {
         let mut actions = Vec::new();
         let mode = inp.cfg.get_str("ac_profile_mode").unwrap_or("off");
+        let game = config_store::game_mode_config(&inp.cfg);
+        let game_active = inp.game_running && game.enabled && inp.ac_online == Some(true);
+        let game_started = game_active && !self.last_game;
+        let game_stopped = !game_active && self.last_game;
+        let mut restore_profile = None;
+        if game_started {
+            self.saved_profile = self.applied;
+            self.pending = None;
+        }
+        if game_stopped {
+            restore_profile = self.saved_profile.take();
+            self.pending = None;
+        }
+
         let mut target: Option<i64> = None;
         let mut sync_sys = true;
+        let mut game_target = false;
 
-        if mode != "switch" {
+        if mode != "switch" && self.pending.map(|pending| !pending.game).unwrap_or(false) {
             // A deferred AC target only exists for switch mode; never apply it
-            // after the user picks Off or Follow System.
+            // after the user picks Off or Follow System. Game deferrals are
+            // independent of the AC automation mode.
             self.pending = None;
         }
 
@@ -199,6 +230,19 @@ impl AutomationState {
             }
         }
 
+        if game_active {
+            // AC/DC edges are ignored while a game owns the active profile.
+            target = None;
+            if game_started {
+                target = Some(game.mode_id);
+                sync_sys = true;
+                game_target = true;
+            }
+        } else if game_stopped {
+            target = restore_profile;
+            sync_sys = true;
+        }
+
         match inp.ac_online {
             Some(false) => {
                 self.pending = None;
@@ -220,24 +264,25 @@ impl AutomationState {
                 }
             }
             Some(true) => {
-                if mode == "switch"
+                if (mode == "switch" || game_target)
                     && target.map(is_high_power).unwrap_or(false)
                     && !inp.high_power_allowed
                 {
-                    self.pending = Some((
-                        target.unwrap(),
-                        sync_sys,
-                        now + AC_PROFILE_DEFER_SEC,
-                    ));
+                    self.pending = Some(PendingProfile {
+                        profile_id: target.unwrap(),
+                        sync_system: sync_sys,
+                        deadline: now + AC_PROFILE_DEFER_SEC,
+                        game: game_target,
+                    });
                     target = None;
                 } else if target.is_none() {
-                    if let Some((p_target, p_sync, p_deadline)) = self.pending {
-                        if now > p_deadline {
+                    if let Some(pending) = self.pending {
+                        if now > pending.deadline {
                             self.pending = None;
                         } else if inp.high_power_allowed {
                             self.pending = None;
-                            target = Some(p_target);
-                            sync_sys = p_sync;
+                            target = Some(pending.profile_id);
+                            sync_sys = pending.sync_system;
                         }
                     }
                 }
@@ -265,6 +310,7 @@ impl AutomationState {
         if inp.ac_online.is_some() {
             self.last_ac = inp.ac_online;
         }
+        self.last_game = game_active;
 
         actions
     }
@@ -320,6 +366,7 @@ mod tests {
         AutomationInputs {
             cfg: cfg(mode, ac, battery, &[]),
             ac_online: None,
+            game_running: false,
             high_power_allowed: true,
             gate_mode: "optimus".to_string(),
             discovered_ids: vec![0, 1, 2, 3],

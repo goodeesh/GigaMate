@@ -153,6 +153,11 @@ In **GigaMate-Driven** mode, syncing the OS power backend (`power-profiles-daemo
 ### What does "Deactivate Conflicts (Take Over)" do? Can I undo it?
 If an external service (such as `tlp.service` or PowerDevil AC profile actions) is actively overwriting profiles on plug/unplug, clicking **Deactivate Conflicts (Take Over)** safely pauses those conflicting services/rules with polkit/pkexec authorization and saves a reversible hand-off record. You can restore your original power manager configuration at any time via **Restore Paused Power Managers**.
 
+### How does the per-process power profile work?
+In **Automation → ON PROCESS — Per-process power profile**, turn on **Enable per-process profile** and choose **Performance** or **Gaming** as the **Process power profile**. The picker lists only profiles enabled under **Settings → Visible Power Profiles**. Click **Add apps…** to search and multi-select installed desktop and Flatpak apps plus games detected automatically from your Steam library. The picker shows each desktop app's derived process name and each Steam game's app id, and disables entries already added; no typing is needed for Steam games. Matching is case-insensitive.
+
+GigaMate applies the selected profile when a listed process starts, only while on AC. It does not trigger on battery power, and removing AC ends the per-process profile. When it ends or the last listed process exits, GigaMate restores the profile from before the per-process profile took over.
+
 ---
 
 ## 7. Battery Care & Periodic Calibration

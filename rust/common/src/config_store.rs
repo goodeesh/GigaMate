@@ -17,6 +17,52 @@ extern "C" {
 const LOCK_EX: i32 = 2;
 const LOCK_UN: i32 = 8;
 
+/// Game-triggered profile settings, with defaults for configs written before
+/// game mode existed. Names are trimmed and deduplicated case-insensitively.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GameModeConfig {
+    pub enabled: bool,
+    pub mode_id: i64,
+    pub names: Vec<String>,
+    pub ac_only: bool,
+}
+
+fn normalized_game_names(value: Option<&JsonValue>) -> Vec<String> {
+    let Some(JsonValue::Array(items)) = value else {
+        return Vec::new();
+    };
+    let mut names = Vec::new();
+    let mut seen = Vec::new();
+    for item in items {
+        let JsonValue::Str(raw) = item else {
+            continue;
+        };
+        let name = raw.trim();
+        if name.is_empty() {
+            continue;
+        }
+        let folded = name.to_lowercase();
+        if seen.contains(&folded) {
+            continue;
+        }
+        seen.push(folded);
+        names.push(name.to_string());
+    }
+    names
+}
+
+pub fn game_mode_config(cfg: &JsonValue) -> GameModeConfig {
+    GameModeConfig {
+        enabled: cfg.get_bool("game_mode_enabled").unwrap_or(false),
+        mode_id: cfg
+            .get_i64("game_mode_id")
+            .filter(|id| (0..=3).contains(id))
+            .unwrap_or(3),
+        names: normalized_game_names(cfg.get("game_names")),
+        ac_only: cfg.get_bool("game_mode_ac_only").unwrap_or(false),
+    }
+}
+
 struct FlockGuard {
     file: File,
 }
@@ -169,10 +215,20 @@ pub fn patch_config_at(
         }
         if let Some(pairs) = cfg.as_object_mut() {
             for (k, v) in patch_pairs {
-                if let Some(slot) = pairs.iter_mut().find(|(ek, _)| ek == k) {
-                    slot.1 = v.clone();
+                let value = if k == "game_names" {
+                    JsonValue::Array(
+                        normalized_game_names(Some(v))
+                            .into_iter()
+                            .map(JsonValue::Str)
+                            .collect(),
+                    )
                 } else {
-                    pairs.push((k.clone(), v.clone()));
+                    v.clone()
+                };
+                if let Some(slot) = pairs.iter_mut().find(|(ek, _)| ek == k) {
+                    slot.1 = value;
+                } else {
+                    pairs.push((k.clone(), value));
                 }
             }
         }

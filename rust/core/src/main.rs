@@ -8,6 +8,7 @@ mod cpu_power;
 mod cpu_topology;
 mod dgpu;
 mod discovery;
+mod games;
 mod hid;
 mod hotkeys;
 mod idle;
@@ -810,9 +811,12 @@ impl Runtime {
             } else {
                 self.profiles.iter().map(|p| p.id).collect()
             };
+            let game_cfg = config_store::game_mode_config(&self.cfg);
+            let game_running = game_cfg.enabled && games::any_running(&game_cfg.names);
             let inputs = automation::AutomationInputs {
                 cfg: self.cfg.clone(),
                 ac_online,
+                game_running,
                 high_power_allowed: !world::gate_gated()
                     && cfg_str(&self.cfg, "dgpu_power_mode", "optimus") != "eco",
                 gate_mode: cfg_str(&self.cfg, "dgpu_power_mode", "optimus").to_string(),

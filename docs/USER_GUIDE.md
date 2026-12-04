@@ -87,7 +87,7 @@ When plugged into a `>= 90 W` USB-C Power Delivery charger, NVIDIA drivers norma
 
 ![Automation Page](screenshots/automation-dark.png)
 
-Organizes every background rule into four clear Trigger → Action cards:
+Organizes every background rule into five clear Trigger → Action cards:
 
 1. **ON AC / BATTERY — Power Source, Sync & dGPU Rules**
    - **Auto-gate dGPU off on battery (`auto` mode):** Prompts with a live confirmation window whenever AC is unplugged so you can close GPU apps (or keep the dGPU on for that session while keeping Auto mode enabled), and automatically wakes the GPU back up when AC returns.
@@ -97,11 +97,16 @@ Organizes every background rule into four clear Trigger → Action cards:
      - **GigaMate-Driven:** GigaMate owns AC (`On AC Power`, including Gaming) and Battery (`On Battery`) transitions directly, locking **Synchronize system power profile with fan profile** ON so firmware and Linux never drift out of sync. If external power tools conflict, click **Deactivate Conflicts (Take Over)** (fully reversible with **Restore Paused Power Managers**).
 2. **ON PROFILE SWITCH — Keyboard Lighting**
    - Assign distinct `#rrggbb` colours to **Quiet**, **Balanced**, **Performance**, and **Gaming**; switching profiles updates your keyboard backlight automatically.
-3. **ON INACTIVITY — Keyboard Idle Sleep**
+3. **ON PROCESS — Per-process power profile**
+   - Click **Add apps…** to search installed desktop and Flatpak apps plus games detected automatically from your Steam library, then select several at once. Entries already in the list are greyed out and disabled.
+   - Steam games appear by name and app id, with no typing needed. Desktop apps match by their derived process name; Steam games match by app id. Matching is case-insensitive.
+   - **Enable per-process profile** switches to your chosen **Process power profile** (**Performance** or **Gaming**) while any listed process runs. The picker lists only profiles enabled under **Settings → Visible Power Profiles**.
+   - The per-process profile applies only while on AC: it does not trigger on battery power, and removing AC ends it. When it ends or the last listed process exits, GigaMate restores the profile from before it took over.
+4. **ON INACTIVITY — Keyboard Idle Sleep**
    - Automatically turns off the keyboard backlight after `10s`, `30s`, `1m`, `2m`, `5m`, or `15m` of inactivity and restores it instantly on activity.
    - **Keep backlight on while plugged into AC:** Sleep lighting only on battery.
    - **Built-in keyboard & touchpad only:** Ignores external USB/Bluetooth peripherals when docked (using `evdev` + kernel `/dev/hidraw*` `input0` fallback for compatibility with **Toshy** / `xwaykeyz`).
-4. **ON BOOT & SCHEDULE — Startup & Periodic BMS Calibration**
+5. **ON BOOT & SCHEDULE — Startup & Periodic BMS Calibration**
    - **Restore keyboard backlight on login** (`startup_apply`)
    - **Auto-apply GPU tuning on boot and resume** (`dgpu_undervolt_auto`)
    - **Periodic BMS full-charge calibration** (`14d` / `30d` / `60d` cadence)
