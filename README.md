@@ -296,6 +296,7 @@ Run `gigamate --help` or `gigamate <subcommand> --help` for full options.
 
 - **[User Guide](docs/USER_GUIDE.md)** — Walkthrough of every page, setting, tray behavior, and workflow.
 - **[Frequently Asked Questions (FAQ)](docs/FAQ.md)** — Hardware support, `v4.5.x` upgrades, dGPU Power Gate safety, Wayland/Toshy idle detection, TLP/PowerDevil sync, and troubleshooting.
+- **[Troubleshooting](docs/TROUBLESHOOTING.md)** — Fixing the Gigabyte/Optimus `PG00._ON` `AE_AML_LOOP_TIMEOUT` / `0xbadf4100` warm-reboot dGPU wedge (automated helper + manual SSDT override & rollback).
 - **[Hardware Discovery Architecture](docs/HARDWARE_DISCOVERY.md)** — Deep dive into `WMBD(0xED)` AML parsing, `NPCF`, HID LampArray, dGPU PCIe/ACPI topology, and safety guards.
 - **[RGB Protocol Notes](docs/RGB_PROTOCOL.md)** — HID LampArray `Usage Page 0x59` report layout, udev `uaccess` permissions, and historical `0x08` reference.
 - **[Contributing](CONTRIBUTING.md)** — Bug report requirements (`gigamate doctor` + `gigamate profile report`), local dev environment, and running `pytest`.
