@@ -106,6 +106,9 @@ The discrete GPU exposes an HDMI/DP HDA audio controller (`.1`). If PipeWire/Wir
 ### Do V/F undervolt, boost clock cap, and VRAM offset wake a sleeping dGPU?
 **No.** Both GigaMate Center (`GpuPage`) and the `gigamate-core` dGPU policy loop read `/sys/bus/pci/devices/*/power/runtime_status` purely from sysfs and read cached state from disk. NVML is **only** touched while the dGPU is already awake and active (`active`), and offsets are cleared back to stock when idle or before sleep so runtime `D3cold` power saving keeps working normally.
 
+### Can the Overview show live CPU power and dGPU temperature?
+**Yes — both are opt-in** (Settings → *Overview Telemetry*, off by default). The dGPU part is deliberately narrow: it is only read while the Overview is open and focused, on AC, on the allowed power profiles (Performance/Gaming by default), and only when the dGPU is **already awake** — the read-only `gigamate-telemetry` helper checks sysfs `runtime_status` before every NVML call, so it can never wake a sleeping GPU. While those conditions hold, reading does keep an awake dGPU awake, which is why the setting is opt-in and why the tray never uses it. Leave the tab, minimize, or close Center and the helper stops within seconds, letting the dGPU return to `D3cold`. CPU package power (RAPL) has no wake cost and simply follows the Overview's foreground state; the RAPL counter is root-only, so the helper runs via `pkexec` under the same polkit rule as GigaMate's other helpers.
+
 ### Why didn't moving a slider on the GPU page change my clocks immediately?
 Moving **Core V/F Offset**, **Max Boost Cap**, or **VRAM Clock** stages changes locally until you click **Apply Tuning** (making a single atomic config update and helper call). Clicking **Reset** beside any individual control immediately resets that control back to stock.
 
