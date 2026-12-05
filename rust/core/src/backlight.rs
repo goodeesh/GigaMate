@@ -321,7 +321,7 @@ mod tests {
 
     #[test]
     fn user_brightness_clears_dim() {
-        let mut st = BacklightState { dimmed: true };
+        let mut st = BacklightState { dimmed: true, lights_off: false };
         assert_eq!(on_user_brightness(&mut st, 50), None);
         assert!(!st.dimmed);
         assert_eq!(on_user_brightness(&mut st, 0), Some(BacklightAction::Off));
@@ -331,7 +331,7 @@ mod tests {
     fn ac_return_only_restores_keep_on_ac_edges() {
         let keep = cfg(vec![("idle_keep_on_ac", JsonValue::Bool(true))]);
         let no_keep = cfg(vec![]);
-        let dimmed = BacklightState { dimmed: true };
+        let dimmed = BacklightState { dimmed: true, lights_off: false };
         let lit = BacklightState::default();
         assert!(ac_return_needs_restore(&dimmed, &keep, Some(false), Some(true)));
         assert!(!ac_return_needs_restore(&dimmed, &no_keep, Some(false), Some(true)));
