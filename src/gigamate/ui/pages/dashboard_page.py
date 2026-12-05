@@ -352,7 +352,10 @@ class DashboardPage(QWidget):
         layout.addWidget(prof_card)
 
         # ── Hero Telemetry Band (4-column Responsive Grid) ──
-        self.telemetry_grid = M3ResponsiveGrid(wide_cols=4, narrow_cols=1, breakpoint=620)
+        self.telemetry_grid = M3ResponsiveGrid(
+            wide_cols=4, narrow_cols=1, breakpoint=620,
+            tiers=[(1500, 4), (900, 2), (0, 1)],
+        )
 
         # 1. CPU Thermal Tile
         self.cpu_tile = M3Card()
@@ -502,14 +505,20 @@ class DashboardPage(QWidget):
         layout.addWidget(self.telemetry_grid)
 
         # ── Budget Band: fan tiles + wide Power Envelope (4-column grid) ──
-        self.budget_grid = M3ResponsiveGrid(wide_cols=4, narrow_cols=1, breakpoint=620)
+        self.budget_grid = M3ResponsiveGrid(
+            wide_cols=4, narrow_cols=1, breakpoint=620,
+            tiers=[(1500, 4), (900, 2), (0, 1)],
+        )
         self.budget_grid.addWidget(self.cpu_fan_tile)
         self.budget_grid.addWidget(self.gpu_fan_tile)
         self.budget_grid.addWidget(self.power_card, span=2)
         layout.addWidget(self.budget_grid)
 
         # ── Quick Hardware Strip (3-column Responsive Grid) ──
-        self.quick_grid = M3ResponsiveGrid(wide_cols=3, narrow_cols=1, breakpoint=620)
+        self.quick_grid = M3ResponsiveGrid(
+            wide_cols=3, narrow_cols=1, breakpoint=620,
+            tiers=[(1200, 3), (760, 2), (0, 1)],
+        )
 
         # 1. Discrete GPU Quick Card
         self.gpu_tile = M3Card()

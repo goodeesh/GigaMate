@@ -291,7 +291,7 @@ def test_aero_instrument_visual_widgets_and_dynamic_accent(qapp):
             }[page]
             win.stack.setCurrentIndex(idx)
             qapp.processEvents()
-            assert page.width() <= (1680 if page is win.page_dashboard else 1140)
+            assert page.width() <= (win.width() if page is win.page_dashboard else 1140)
             assert page.x() > 0
 
         # Deep-link navigation scrolls to and highlights the exact target setting

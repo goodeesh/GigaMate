@@ -16,6 +16,7 @@ class M3ResponsiveGrid(QWidget):
         wide_cols: int = 4,
         narrow_cols: int = 2,
         breakpoint: int = 660,
+        tiers: Optional[list[tuple[int, int]]] = None,
         h_spacing: int = 12,
         v_spacing: int = 12,
         parent: Optional[QWidget] = None,
@@ -24,6 +25,9 @@ class M3ResponsiveGrid(QWidget):
         self._wide_cols = max(1, wide_cols)
         self._narrow_cols = max(1, narrow_cols)
         self._breakpoint = breakpoint
+        # Optional multi-tier responsiveness: [(min_width, columns), ...],
+        # descending. When absent, the legacy wide/narrow breakpoint is used.
+        self._tiers = sorted(tiers, key=lambda pair: pair[0], reverse=True) if tiers else None
         self._widgets: list[tuple[QWidget, int]] = []
         self._current_cols: int = 0
 
@@ -38,6 +42,13 @@ class M3ResponsiveGrid(QWidget):
 
     def _target_columns(self, width: Optional[int] = None) -> int:
         w = self.width() if width is None else width
+        if self._tiers:
+            if w <= 0:
+                return self._tiers[0][1]
+            for min_w, cols in self._tiers:
+                if w >= min_w:
+                    return cols
+            return self._tiers[-1][1]
         if w <= 0:
             return self._wide_cols
         return self._wide_cols if w >= self._breakpoint else self._narrow_cols
@@ -58,7 +69,10 @@ class M3ResponsiveGrid(QWidget):
             self._grid.addWidget(widget, row, col, 1, eff_span)
             col += eff_span
 
-        max_cols = max(self._wide_cols, self._narrow_cols)
+        all_cols = [self._wide_cols, self._narrow_cols]
+        if self._tiers:
+            all_cols.extend(cols for _min_w, cols in self._tiers)
+        max_cols = max(all_cols)
         for col_idx in range(max_cols):
             self._grid.setColumnStretch(col_idx, 1 if col_idx < target else 0)
 
