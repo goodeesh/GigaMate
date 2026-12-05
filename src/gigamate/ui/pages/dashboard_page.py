@@ -586,6 +586,21 @@ class DashboardPage(QWidget):
         self.bat_bar.setFixedHeight(6)
         bat_l.addWidget(self.bat_bar)
 
+        self.bat_rate_lbl = QLabel("--")
+        self.bat_rate_lbl.setObjectName("bat_rate_lbl")
+        self.bat_rate_lbl.setStyleSheet(
+            f"color: {THEME.on_surface_variant}; font-size: 11px; font-weight: 700; "
+            f"font-family: {THEME.mono_family}; background: transparent;"
+        )
+        bat_l.addWidget(self.bat_rate_lbl)
+
+        self.bat_eta_lbl = QLabel("Estimating…")
+        self.bat_eta_lbl.setObjectName("bat_eta_lbl")
+        self.bat_eta_lbl.setStyleSheet(
+            f"color: {THEME.on_surface_muted}; font-size: 11px; background: transparent;"
+        )
+        bat_l.addWidget(self.bat_eta_lbl)
+
         bat_foot = QHBoxLayout()
         self.bat_cap_lbl = QLabel("Cap: --")
         self.bat_cap_lbl.setStyleSheet(
@@ -1223,6 +1238,49 @@ class DashboardPage(QWidget):
             f"color: {color}; font-size: 16px; font-weight: 700; background: transparent;"
         )
 
+    @staticmethod
+    def _format_eta(minutes: Optional[float]) -> str:
+        if minutes is None or not (0 <= minutes < 100000):
+            return "—"
+        total = max(1, int(round(minutes)))
+        hours, mins = divmod(total, 60)
+        if hours and mins:
+            return f"{hours} h {mins} min"
+        if hours:
+            return f"{hours} h"
+        return f"{mins} min"
+
+    def _refresh_battery_estimate(self, estimate: Optional[Dict[str, Any]]) -> None:
+        """Stable rate + ETA from core's smoothed battery estimator."""
+        est = estimate if isinstance(estimate, dict) else {}
+        state = str(est.get("state") or "unknown")
+        confidence = str(est.get("confidence") or "warming_up")
+        if state == "at_cap":
+            self.bat_rate_lbl.setText("At cap")
+            self.bat_eta_lbl.setText("Fully charged to limit")
+            return
+        if confidence != "ready":
+            self.bat_rate_lbl.setText("--")
+            self.bat_eta_lbl.setText("Estimating…")
+            return
+        drain = est.get("drain_w")
+        try:
+            drain_f = abs(float(drain))
+        except (TypeError, ValueError):
+            drain_f = -1.0
+        if drain_f < 0:
+            self.bat_rate_lbl.setText("--")
+            self.bat_eta_lbl.setText("Rate unavailable")
+            return
+        eta = self._format_eta(est.get("eta_minutes"))
+        if state == "charging":
+            target = est.get("target_pct")
+            self.bat_rate_lbl.setText(f"+{drain_f:.1f} W charging")
+            self.bat_eta_lbl.setText(f"~{eta} to {int(target)}%" if target is not None else f"~{eta} to full")
+        else:
+            self.bat_rate_lbl.setText(f"−{drain_f:.1f} W drain")
+            self.bat_eta_lbl.setText(f"~{eta} left")
+
     def _refresh_battery_quick_card(
         self,
         snap: Optional[Dict[str, Any]] = None,
@@ -1253,6 +1311,7 @@ class DashboardPage(QWidget):
             self.bat_health_lbl.setText(f"Health {health}")
             cap = bat.get("limit") if bat.get("limit") is not None else cfg_d.get("charge_limit", 80)
             self.bat_cap_lbl.setText(f"Cap: {int(cap)}%")
+            self._refresh_battery_estimate(bat.get("estimate"))
         except Exception:
             self.bat_pct_lbl.setText("--%")
 
