@@ -24,7 +24,7 @@ class M3ResponsiveGrid(QWidget):
         self._wide_cols = max(1, wide_cols)
         self._narrow_cols = max(1, narrow_cols)
         self._breakpoint = breakpoint
-        self._widgets: list[QWidget] = []
+        self._widgets: list[tuple[QWidget, int]] = []
         self._current_cols: int = 0
 
         self._grid = QGridLayout(self)
@@ -49,21 +49,27 @@ class M3ResponsiveGrid(QWidget):
         while self._grid.count():
             self._grid.takeAt(0)
 
-        for idx, widget in enumerate(self._widgets):
-            self._grid.addWidget(widget, idx // target, idx % target)
+        row, col = 0, 0
+        for widget, span in self._widgets:
+            eff_span = max(1, min(int(span), target))
+            if col + eff_span > target:
+                row += 1
+                col = 0
+            self._grid.addWidget(widget, row, col, 1, eff_span)
+            col += eff_span
 
         max_cols = max(self._wide_cols, self._narrow_cols)
-        for col in range(max_cols):
-            self._grid.setColumnStretch(col, 1 if col < target else 0)
+        for col_idx in range(max_cols):
+            self._grid.setColumnStretch(col_idx, 1 if col_idx < target else 0)
 
-    def addWidget(self, widget: QWidget) -> None:
-        self._widgets.append(widget)
+    def addWidget(self, widget: QWidget, span: int = 1) -> None:
+        self._widgets.append((widget, max(1, int(span))))
         self._relayout(self._target_columns())
 
     def clear(self) -> None:
         while self._grid.count():
             self._grid.takeAt(0)
-        for widget in self._widgets:
+        for widget, _span in self._widgets:
             widget.setParent(None)
             widget.deleteLater()
         self._widgets.clear()
@@ -74,7 +80,7 @@ class M3ResponsiveGrid(QWidget):
 
     def widgetAt(self, index: int) -> Optional[QWidget]:
         if 0 <= index < len(self._widgets):
-            return self._widgets[index]
+            return self._widgets[index][0]
         return None
 
     def current_columns(self) -> int:
@@ -93,7 +99,7 @@ class M3ResponsiveGrid(QWidget):
             self._relayout(target)
 
     def minimumSizeHint(self) -> QSize:
-        visible_children = [w for w in self._widgets if not w.isHidden()]
+        visible_children = [w for w, _span in self._widgets if not w.isHidden()]
         min_w = max(
             (min(w.minimumSizeHint().width(), 220) for w in visible_children),
             default=80,

@@ -261,6 +261,8 @@ class PowerEnvelopeBarWidget(QWidget):
         self._cpu_w: Optional[int] = None
         self._gpu_w: Optional[int] = None
         self._combined_w: Optional[int] = None
+        self._measured_cpu_w: Optional[float] = None
+        self._measured_gpu_w: Optional[float] = None
         self._max_w = 160
         self._accent = QColor(THEME.primary)
         self._gated = False
@@ -288,6 +290,17 @@ class PowerEnvelopeBarWidget(QWidget):
         self._max_w = max(1, int(max_w))
         self._accent = QColor(accent_hex)
         self._gated = gated
+        self.update()
+
+    def set_measured(
+        self,
+        cpu_w: Optional[float],
+        gpu_w: Optional[float],
+    ) -> None:
+        """Overlay the live measured draw inside the budget track (same scale
+        as the caps); `None` clears the overlay."""
+        self._measured_cpu_w = None if cpu_w is None else max(0.0, float(cpu_w))
+        self._measured_gpu_w = None if gpu_w is None else max(0.0, float(gpu_w))
         self.update()
 
     def paintEvent(self, event) -> None:  # noqa: N802
@@ -323,6 +336,24 @@ class PowerEnvelopeBarWidget(QWidget):
         if gpu_w_px > 0:
             p.setBrush(bar_color)
             p.drawRoundedRect(QRectF(cpu_w_px, bar_y, gpu_w_px, bar_h), 4.0, 4.0)
+
+        # Measured overlay: a slim strip along the bottom of the same track,
+        # so live draw (filled) and budget (outline above it) read together.
+        if self._measured_cpu_w is not None or self._measured_gpu_w is not None:
+            strip_h = 5.0
+            strip_y = bar_y + bar_h - strip_h
+            m_cpu = min(w, (self._measured_cpu_w or 0.0) * scale)
+            m_gpu = min(max(0.0, w - m_cpu), (self._measured_gpu_w or 0.0) * scale)
+            measured_color = QColor(self._accent)
+            measured_color.setAlphaF(0.95)
+            if m_cpu > 0:
+                p.setBrush(measured_color)
+                p.drawRoundedRect(QRectF(0.0, strip_y, m_cpu, strip_h), 2.5, 2.5)
+            if m_gpu > 0:
+                dim = QColor(self._accent)
+                dim.setAlphaF(0.55)
+                p.setBrush(dim)
+                p.drawRoundedRect(QRectF(m_cpu, strip_y, m_gpu, strip_h), 2.5, 2.5)
 
         # Combined cap tick
         if total > 0:

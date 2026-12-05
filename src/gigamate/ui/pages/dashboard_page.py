@@ -126,8 +126,13 @@ class DashboardPage(QWidget):
         self._accent_hex = accent_hex
         if hasattr(self, "cpu_sparkline"):
             self.cpu_sparkline.set_color(accent_hex)
-        if hasattr(self, "gpu_sparkline"):
-            self.gpu_sparkline.set_color(accent_hex)
+        for spark in (
+            getattr(self, "dgpu_thermal_sparkline", None),
+            getattr(self, "cpu_power_sparkline", None),
+            getattr(self, "dgpu_power_sparkline", None),
+        ):
+            if spark is not None:
+                spark.set_color(accent_hex)
         if hasattr(self, "active_profile_pill"):
             self.active_profile_pill.setStyleSheet(
                 f"color: {accent_hex}; background-color: {THEME.surface_container_high}; "
@@ -181,6 +186,57 @@ class DashboardPage(QWidget):
         if res.get("ok") and isinstance(res.get("config"), dict):
             return res["config"]
         return {}
+
+    def _make_live_tile(
+        self,
+        label: str,
+        tag: str = "",
+        spark_min: float = 0.0,
+        spark_max: float = 100.0,
+        tag_accent: bool = True,
+    ) -> tuple[M3Card, QLabel, QLabel, Optional[QLabel], SparklineWidget]:
+        """Build a hero telemetry tile: header (+ optional pill), value, sub, curve."""
+        card = M3Card()
+        lay = QVBoxLayout(card)
+        lay.setContentsMargins(16, 14, 16, 14)
+        lay.setSpacing(8)
+
+        hdr = QHBoxLayout()
+        hdr_lbl = QLabel(label)
+        hdr_lbl.setStyleSheet(
+            f"color: {THEME.on_surface_muted}; font-size: 10px; font-weight: 700; "
+            f"letter-spacing: 0.8px; background: transparent;"
+        )
+        hdr.addWidget(hdr_lbl)
+        hdr.addStretch()
+        tag_lbl: Optional[QLabel] = None
+        if tag:
+            tag_lbl = QLabel(tag)
+            edge = THEME.primary if tag_accent else THEME.outline_variant
+            tag_lbl.setStyleSheet(
+                f"color: {edge}; font-size: 9px; font-weight: 700; background: transparent; "
+                f"border: 1px solid {edge}; border-radius: 999px; padding: 1px 8px;"
+            )
+            hdr.addWidget(tag_lbl)
+        lay.addLayout(hdr)
+
+        val_lbl = QLabel("--")
+        val_lbl.setStyleSheet(
+            f"color: {THEME.on_surface}; font-size: 15px; font-weight: 700; "
+            f"font-family: {THEME.mono_family}; background: transparent;"
+        )
+        lay.addWidget(val_lbl)
+
+        sub_lbl = QLabel("")
+        sub_lbl.setStyleSheet(
+            f"color: {THEME.on_surface_muted}; font-size: 11px; background: transparent;"
+        )
+        sub_lbl.setWordWrap(True)
+        lay.addWidget(sub_lbl)
+
+        sparkline = SparklineWidget(min_val=spark_min, max_val=spark_max)
+        lay.addWidget(sparkline)
+        return card, val_lbl, sub_lbl, tag_lbl, sparkline
 
     def _init_ui(self) -> None:
         layout = QVBoxLayout(self)
@@ -295,8 +351,8 @@ class DashboardPage(QWidget):
 
         layout.addWidget(prof_card)
 
-        # ── Hero Telemetry Band (3-column Responsive Grid) ──
-        self.telemetry_grid = M3ResponsiveGrid(wide_cols=3, narrow_cols=1, breakpoint=620)
+        # ── Hero Telemetry Band (4-column Responsive Grid) ──
+        self.telemetry_grid = M3ResponsiveGrid(wide_cols=4, narrow_cols=1, breakpoint=620)
 
         # 1. CPU Thermal Tile
         self.cpu_tile = M3Card()
@@ -341,6 +397,33 @@ class DashboardPage(QWidget):
         cpu_right.addWidget(self.cpu_sparkline)
         cpu_body.addLayout(cpu_right, stretch=1)
         cpu_l.addLayout(cpu_body)
+
+        # 1b. dGPU Thermal Tile (gated live telemetry: curves, no gauges)
+        (
+            self.dgpu_thermal_tile,
+            self.dgpu_thermal_val,
+            self.dgpu_thermal_sub,
+            self.dgpu_thermal_tag,
+            self.dgpu_thermal_sparkline,
+        ) = self._make_live_tile("dGPU THERMAL", tag="LIVE · GATED", spark_min=30.0, spark_max=95.0)
+
+        # 1c. CPU Package Power Tile (RAPL, no wake cost)
+        (
+            self.cpu_power_tile,
+            self.cpu_power_val,
+            self.cpu_power_sub,
+            self.cpu_power_tag,
+            self.cpu_power_sparkline,
+        ) = self._make_live_tile("CPU PACKAGE", spark_min=0.0, spark_max=60.0)
+
+        # 1d. dGPU Power Tile (gated live telemetry)
+        (
+            self.dgpu_power_tile,
+            self.dgpu_power_val,
+            self.dgpu_power_sub,
+            self.dgpu_power_tag,
+            self.dgpu_power_sparkline,
+        ) = self._make_live_tile("dGPU POWER", tag="LIVE · GATED", spark_min=0.0, spark_max=120.0)
 
         # 2. Cooling Fans Tile
         self.fans_card = M3Card()
@@ -416,9 +499,16 @@ class DashboardPage(QWidget):
         pwr_l.addStretch()
 
         self.telemetry_grid.addWidget(self.cpu_tile)
-        self.telemetry_grid.addWidget(self.fans_card)
-        self.telemetry_grid.addWidget(self.power_card)
+        self.telemetry_grid.addWidget(self.dgpu_thermal_tile)
+        self.telemetry_grid.addWidget(self.cpu_power_tile)
+        self.telemetry_grid.addWidget(self.dgpu_power_tile)
         layout.addWidget(self.telemetry_grid)
+
+        # ── Budget Band: fans + wide Power Envelope (2-column span) ──
+        self.budget_grid = M3ResponsiveGrid(wide_cols=3, narrow_cols=1, breakpoint=620)
+        self.budget_grid.addWidget(self.fans_card)
+        self.budget_grid.addWidget(self.power_card, span=2)
+        layout.addWidget(self.budget_grid)
 
         # ── Quick Hardware Strip (3-column Responsive Grid) ──
         self.quick_grid = M3ResponsiveGrid(wide_cols=3, narrow_cols=1, breakpoint=620)
@@ -447,12 +537,6 @@ class DashboardPage(QWidget):
             f"color: {THEME.on_surface}; font-size: 16px; font-weight: 700; background: transparent;"
         )
         gpu_l.addWidget(self.gpu_status_val)
-
-        # Live dGPU temperature history (gated telemetry: only fed while the
-        # meter reports values; frozen in place while asleep, cleared when the
-        # GPU is gated/absent).
-        self.gpu_sparkline = SparklineWidget(min_val=30.0, max_val=95.0)
-        gpu_l.addWidget(self.gpu_sparkline)
 
         gpu_btn_row = QHBoxLayout()
         gpu_btn_row.setSpacing(8)
@@ -733,7 +817,11 @@ class DashboardPage(QWidget):
     def _apply_offline_state(self) -> None:
         """Render a safe, non-crashing state when gigamate-core is unreachable."""
         self.cpu_tile.setVisible(False)
+        self.dgpu_thermal_tile.setVisible(False)
+        self.cpu_power_tile.setVisible(False)
+        self.dgpu_power_tile.setVisible(False)
         self.fans_card.setVisible(False)
+        self.budget_grid.setVisible(False)
         self.power_card.setVisible(False)
         self._battery_notice_row.setVisible(False)
         self.power_battery_notice.setVisible(False)
@@ -783,7 +871,11 @@ class DashboardPage(QWidget):
 
         if acpi_available:
             self.telemetry_grid.setVisible(True)
+            self.budget_grid.setVisible(True)
             self.cpu_tile.setVisible(True)
+            self.dgpu_thermal_tile.setVisible(True)
+            self.cpu_power_tile.setVisible(True)
+            self.dgpu_power_tile.setVisible(True)
             self.fans_card.setVisible(True)
 
             usable = bool(profiles)
@@ -880,7 +972,11 @@ class DashboardPage(QWidget):
             self.fan_spin_icon.set_rpm(fan1_rpm, color=self._accent_hex)
         else:
             self.cpu_tile.setVisible(False)
+            self.dgpu_thermal_tile.setVisible(False)
+            self.cpu_power_tile.setVisible(False)
+            self.dgpu_power_tile.setVisible(False)
             self.fans_card.setVisible(False)
+            self.budget_grid.setVisible(False)
 
             is_gigabyte = bool(caps.get("is_gigabyte_laptop", False))
             self.acpi_warning_box.setVisible(True)
@@ -942,6 +1038,123 @@ class DashboardPage(QWidget):
         self._refresh_battery_quick_card(snap, caps, cfg)
         self._refresh_keyboard_quick_card(snap, caps, cfg)
 
+    _DGPU_GATE_REASONS = {
+        "active": "Live · keeps dGPU awake while open",
+        "asleep": "No reads while asleep",
+        "off_setting": "Live telemetry off in Settings",
+        "not_foreground": "Paused · Overview not open",
+        "on_battery": "Paused · battery",
+        "unknown_profile": "Paused · unknown profile",
+        "profile": "Paused · profile not allowed",
+        "gated": "dGPU gated off",
+        "absent": "dGPU not present",
+    }
+
+    def _style_live_val(self, lbl: QLabel, dim: bool) -> None:
+        color = THEME.on_surface_muted if dim else THEME.on_surface
+        lbl.setStyleSheet(
+            f"color: {color}; font-size: 15px; font-weight: 700; "
+            f"font-family: {THEME.mono_family}; background: transparent;"
+        )
+
+    def _meter_reason(self, perf: Dict[str, Any]) -> str:
+        return {
+            "off": "Live power off in Settings",
+            "starting": "Starting…",
+            "missing": "Helper not installed",
+            "unauthorized": "Helper declined (polkit)",
+            "error": "Helper error",
+        }.get(str(perf.get("meter") or ""), "No RAPL counter")
+
+    def _refresh_live_power_tiles(
+        self,
+        dgpu: Optional[Dict[str, Any]],
+        perf: Optional[Dict[str, Any]],
+        cap_cpu_w: Optional[int],
+        cap_gpu_w: Optional[int],
+    ) -> None:
+        """Update the dGPU thermal, CPU package and dGPU power hero tiles."""
+        perf = perf if isinstance(perf, dict) else {}
+        dgpu = dgpu if isinstance(dgpu, dict) else {}
+        runtime_status = str(dgpu.get("runtime_status") or "").lower()
+        gate = str(perf.get("dgpu_gate") or "")
+        stale = bool(perf.get("stale", False))
+        gate_reason = self._DGPU_GATE_REASONS.get(gate, "")
+        cpu_w = perf.get("cpu_w")
+        dgpu_temp = perf.get("dgpu_temp_c")
+        dgpu_w = perf.get("dgpu_w")
+
+        # CPU package watts (RAPL; no wake cost, no dGPU gating).
+        if cpu_w is not None:
+            try:
+                cpu_f = float(cpu_w)
+                self.cpu_power_val.setText(f"{cpu_f:.0f} W")
+                self.cpu_power_sparkline.push(cpu_f)
+            except (TypeError, ValueError):
+                cpu_f = -1.0
+                self.cpu_power_val.setText("--")
+            self._style_live_val(self.cpu_power_val, dim=stale)
+            self.cpu_power_sub.setText(
+                f"cap {cap_cpu_w} W" if cap_cpu_w else "measured · no cap exposed"
+            )
+        else:
+            self.cpu_power_val.setText("--")
+            self._style_live_val(self.cpu_power_val, dim=True)
+            self.cpu_power_sub.setText(self._meter_reason(perf))
+
+        # Shared dGPU state for both gated tiles.
+        present = bool(dgpu.get("present"))
+        gated = bool(dgpu.get("gated"))
+        temp_str: Optional[str] = None
+        power_str: Optional[str] = None
+        if present and not gated and runtime_status == "active":
+            if dgpu_temp is not None:
+                try:
+                    temp_str = f"{int(dgpu_temp)} °C"
+                    self.dgpu_thermal_sparkline.push(float(dgpu_temp))
+                except (TypeError, ValueError):
+                    temp_str = None
+            if dgpu_w is not None:
+                try:
+                    power_str = f"{float(dgpu_w):.0f} W"
+                    self.dgpu_power_sparkline.push(float(dgpu_w))
+                except (TypeError, ValueError):
+                    power_str = None
+
+        if not present:
+            thermal_val, thermal_sub = "Not Present", "iGPU only"
+            power_val, power_sub = "—", "iGPU only"
+            self.dgpu_thermal_sparkline.set_data([])
+            self.dgpu_power_sparkline.set_data([])
+        elif gated:
+            thermal_val, thermal_sub = "Gated Off", "0 W rail"
+            power_val, power_sub = "—", "0 W rail"
+            self.dgpu_thermal_sparkline.set_data([])
+            self.dgpu_power_sparkline.set_data([])
+        elif runtime_status == "suspended":
+            thermal_val, thermal_sub = "Asleep (D3cold)", gate_reason or "No reads while asleep"
+            power_val, power_sub = "Asleep (D3cold)", gate_reason or "No reads while asleep"
+        elif temp_str is not None or power_str is not None:
+            thermal_val = temp_str or "—"
+            thermal_sub = (
+                f"{power_str} draw" if power_str else (gate_reason or "Live · gated reads on")
+            )
+            power_val = power_str or "—"
+            power_sub = f"cap {cap_gpu_w} W" if (cap_gpu_w and power_str) else (gate_reason or "Live · gated reads on")
+        else:
+            # Awake but the gate closed the reads (battery, profile, setting).
+            thermal_val, power_val = "—", "—"
+            thermal_sub = gate_reason or "Live telemetry off"
+            power_sub = gate_reason or "Live telemetry off"
+
+        dim_tiles = stale or temp_str is None
+        self.dgpu_thermal_val.setText(thermal_val)
+        self._style_live_val(self.dgpu_thermal_val, dim=dim_tiles)
+        self.dgpu_thermal_sub.setText(thermal_sub)
+        self.dgpu_power_val.setText(power_val)
+        self._style_live_val(self.dgpu_power_val, dim=stale or power_str is None)
+        self.dgpu_power_sub.setText(power_sub)
+
     def _refresh_gpu_quick_card(
         self,
         dgpu: Dict[str, Any],
@@ -959,7 +1172,6 @@ class DashboardPage(QWidget):
             )
             self.btn_gpu_on.setEnabled(False)
             self.btn_gpu_off.setEnabled(False)
-            self.gpu_sparkline.set_data([])
             return
 
         on_ac = bool(ac_online) if ac_online is not None else True
@@ -988,18 +1200,12 @@ class DashboardPage(QWidget):
         if gated:
             self.gpu_status_val.setText("Off (0 W · Gated)")
             color = THEME.gated
-            self.gpu_sparkline.set_data([])
         elif runtime_status == "suspended":
             self.gpu_status_val.setText("Asleep (D3cold)")
             color = THEME.success
         else:
             self.gpu_status_val.setText(f"Active (D0){live_suffix}")
             color = THEME.on_surface_muted if live_muted else THEME.warning
-            if dgpu_temp is not None:
-                try:
-                    self.gpu_sparkline.push(float(dgpu_temp))
-                except (TypeError, ValueError):
-                    pass
         self.gpu_status_val.setStyleSheet(
             f"color: {color}; font-size: 16px; font-weight: 700; background: transparent;"
         )
@@ -1178,6 +1384,9 @@ class DashboardPage(QWidget):
             self._battery_notice_row.setVisible(False)
             self.power_battery_notice.setVisible(False)
             self.power_limits_container.setVisible(False)
+            self.power_envelope_bar.set_measured(None, None)
+            self.power_measured_lbl.setVisible(False)
+            self._refresh_live_power_tiles(dgpu, perf, None, None)
             return
 
         limits = ipc_client.get_power_limits()
@@ -1196,6 +1405,9 @@ class DashboardPage(QWidget):
             self._battery_notice_row.setVisible(False)
             self.power_battery_notice.setVisible(False)
             self.power_limits_container.setVisible(False)
+            self.power_envelope_bar.set_measured(None, None)
+            self.power_measured_lbl.setVisible(False)
+            self._refresh_live_power_tiles(dgpu, perf, None, None)
             return
 
         on_battery = bool(limits.get("on_battery", False))
@@ -1205,6 +1417,7 @@ class DashboardPage(QWidget):
 
         # Update PowerEnvelopeBarWidget for active profile
         active_row = next((r for r in prof_list if r.get("id") == active_prof_id), None)
+        combined_w: Optional[int] = None
         gated = bool(isinstance(dgpu, dict) and dgpu.get("gated"))
         max_w = max(
             (
@@ -1231,6 +1444,13 @@ class DashboardPage(QWidget):
                 accent_hex=accent_hex,
                 gated=gated,
             )
+            # Live measured draw overlays the cap bar at the same scale, and
+            # the hero tiles pick up the active profile's caps.
+            perf_d = perf if isinstance(perf, dict) else {}
+            measured_cpu = perf_d.get("cpu_w")
+            measured_gpu = None if gated else perf_d.get("dgpu_w")
+            self.power_envelope_bar.set_measured(measured_cpu, measured_gpu)
+            self._refresh_live_power_tiles(dgpu, perf, bar_cpu_w, gpu_w)
             if gated:
                 self.power_envelope_sub.setText(f"CPU-only {cpu_solo} W · dGPU Off (0 W)")
             else:
@@ -1238,7 +1458,11 @@ class DashboardPage(QWidget):
                     f"Shared {cpu_shared} W CPU + {gpu_w} W GPU = {combined_w} W cap (CPU-only {cpu_solo} W)"
                 )
 
-        self._update_power_measured_row(perf, gated=gated)
+        if active_row is None:
+            self.power_envelope_bar.set_measured(None, None)
+            self._refresh_live_power_tiles(dgpu, perf, None, None)
+
+        self._update_power_measured_row(perf, gated=gated, combined_w=combined_w if active_row is not None else None)
         self._battery_notice_row.setVisible(on_battery)
         self.power_battery_notice.setVisible(on_battery)
 
@@ -1280,25 +1504,32 @@ class DashboardPage(QWidget):
         self,
         perf: Optional[Dict[str, Any]],
         gated: bool,
+        combined_w: Optional[int] = None,
     ) -> None:
         """Show measured live watts from the gated meter, or hide the row."""
         perf = perf if isinstance(perf, dict) else {}
         cpu_w = perf.get("cpu_w")
         dgpu_w = perf.get("dgpu_w")
+        cpu_val: Optional[float] = None
+        gpu_val: Optional[float] = None
         bits: List[str] = []
         if cpu_w is not None:
             try:
-                bits.append(f"Pkg {float(cpu_w):.0f} W")
+                cpu_val = float(cpu_w)
+                bits.append(f"Pkg {cpu_val:.0f} W")
             except (TypeError, ValueError):
                 pass
         if dgpu_w is not None and not gated:
             try:
-                bits.append(f"dGPU {float(dgpu_w):.0f} W")
+                gpu_val = float(dgpu_w)
+                bits.append(f"dGPU {gpu_val:.0f} W")
             except (TypeError, ValueError):
                 pass
         if not bits:
             self.power_measured_lbl.setVisible(False)
             return
+        if combined_w and cpu_val is not None and gpu_val is not None:
+            bits.append(f"{cpu_val + gpu_val:.0f} W of {combined_w} W")
         stale = bool(perf.get("stale", False))
         self.power_measured_lbl.setText(f"Measured · {' · '.join(bits)}")
         color = THEME.on_surface_muted if stale else THEME.on_surface_variant
