@@ -993,8 +993,6 @@ class DashboardPage(QWidget):
         "off_setting": "Live telemetry off in Settings",
         "not_foreground": "Paused · Overview not open",
         "on_battery": "Paused · battery",
-        "unknown_profile": "Paused · unknown profile",
-        "profile": "Paused · profile not allowed",
         "gated": "dGPU gated off",
         "absent": "dGPU not present",
     }

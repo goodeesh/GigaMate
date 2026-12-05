@@ -125,13 +125,10 @@ impl PowerMeter {
         &mut self,
         cfg: &JsonValue,
         ac_online: bool,
-        profile: Option<i64>,
-        discovered: &[i64],
         suspended: bool,
         now: f64,
     ) {
         let fg = !suspended && self.foreground(now);
-        let cpu_cfg = cfg_bool(cfg, "overview_cpu_power_enabled", false);
         let dgpu_cfg = cfg_bool(cfg, "overview_dgpu_telemetry_enabled", false);
 
         self.dgpu_gate = if !dgpu_cfg {
@@ -140,10 +137,6 @@ impl PowerMeter {
             "not_foreground"
         } else if !ac_online {
             "on_battery"
-        } else if profile.is_none() {
-            "unknown_profile"
-        } else if !allowed_profiles(cfg, discovered).contains(&profile.unwrap()) {
-            "profile"
         } else if world::gate_gated() {
             "gated"
         } else {
@@ -157,7 +150,9 @@ impl PowerMeter {
             }
         };
 
-        let want_rapl = cpu_cfg && fg;
+        // CPU package power has no wake cost: always measured while the
+        // Overview is open, with no opt-in setting.
+        let want_rapl = fg;
         let want_nvml = matches!(self.dgpu_gate, "active" | "asleep");
         let wanted = if want_rapl || want_nvml {
             Some(Flags {
@@ -360,30 +355,6 @@ impl PowerMeter {
     pub(crate) fn shutdown(&mut self) {
         self.stop();
     }
-}
-
-/// Profile ids allowed to read dGPU telemetry. Explicit list from config;
-/// absent key defaults to the high-performance end of the discovered set
-/// (ids >= 2, i.e. Performance + Gaming on 4-profile machines, the top id
-/// otherwise).
-fn allowed_profiles(cfg: &JsonValue, discovered: &[i64]) -> Vec<i64> {
-    if let Some(items) = cfg.get_array("overview_dgpu_profiles") {
-        let ids: Vec<i64> = items
-            .iter()
-            .filter_map(|v| match v {
-                JsonValue::Int(n) => Some(*n),
-                _ => None,
-            })
-            .collect();
-        if !ids.is_empty() {
-            return ids;
-        }
-    }
-    let hi: Vec<i64> = discovered.iter().copied().filter(|id| *id >= 2).collect();
-    if !hi.is_empty() {
-        return hi;
-    }
-    discovered.iter().copied().max().into_iter().collect()
 }
 
 fn dgpu_runtime_status(bdf: &str) -> Option<String> {

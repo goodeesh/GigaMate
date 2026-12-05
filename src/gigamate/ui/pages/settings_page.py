@@ -261,7 +261,6 @@ class SettingsPage(QWidget):
         self._sections: Dict[str, QWidget] = {"visible_profiles": self.profiles_card}
 
         # ── Card 1b: Overview Telemetry (opt-in live measured power) ──
-        self._overview_profile_checks: Dict[int, QCheckBox] = {}
         self.overview_card = M3Card()
         o_layout = QVBoxLayout(self.overview_card)
         o_layout.setContentsMargins(20, 18, 20, 18)
@@ -272,45 +271,16 @@ class SettingsPage(QWidget):
                 "Opt-in live measured power and dGPU thermals. The dGPU part is gated so it never wakes a sleeping GPU.",
             )
         )
-        self.overview_cpu_row = M3SwitchRow(
-            "CPU package power",
-            "Measured from the RAPL energy counter via a read-only GigaMate system helper. "
-            "The helper runs only while the Overview is open (not minimized).",
-            checked=bool(self.cfg.get("overview_cpu_power_enabled", False)),
-        )
-        self.overview_cpu_row.switch.toggled.connect(self._on_overview_cpu_power_toggled)
-        o_layout.addWidget(self.overview_cpu_row)
         self.overview_dgpu_row = M3SwitchRow(
             "dGPU temperature & power",
-            "Only while the Overview is open (not minimized), on AC, on the allowed profiles below, and when "
-            "the dGPU is already awake. Reading keeps the dGPU awake until you leave the Overview. "
-            "Never shown in the tray.",
+            "Only while the Overview is open (not minimized), on AC, and when the dGPU is already "
+            "awake. Reading keeps the dGPU awake until you leave the Overview. Never shown in the tray. "
+            "CPU package power has no wake cost and is always shown on the Overview.",
             checked=bool(self.cfg.get("overview_dgpu_telemetry_enabled", False)),
         )
         self.overview_dgpu_row.switch.toggled.connect(self._on_overview_dgpu_telemetry_toggled)
         o_layout.addWidget(self.overview_dgpu_row)
-        o_profile_col = QVBoxLayout()
-        o_profile_col.setSpacing(6)
-        o_allowed_lbl = QLabel(
-            "Allowed profiles — dGPU telemetry is only read on these power profiles"
-        )
-        o_allowed_lbl.setProperty("class", "CardSubtitle")
-        o_allowed_lbl.setWordWrap(True)
-        o_profile_col.addWidget(o_allowed_lbl)
-        o_checks_row = QHBoxLayout()
-        o_checks_row.setSpacing(16)
-        for pid, name in self._all_discovered_profiles():
-            chk = QCheckBox(name)
-            chk.toggled.connect(
-                lambda checked, p=pid: self._on_overview_dgpu_profile_toggled(p, checked)
-            )
-            self._overview_profile_checks[pid] = chk
-            o_checks_row.addWidget(chk)
-        o_checks_row.addStretch()
-        o_profile_col.addLayout(o_checks_row)
-        o_layout.addLayout(o_profile_col)
         layout.addWidget(self.overview_card)
-        self._sync_overview_profile_checks()
 
         # ── Card 2: Input & Desktop Shortcuts ──
         shortcuts_card = M3Card()
@@ -544,58 +514,9 @@ class SettingsPage(QWidget):
 
         self.reload_from_config()
 
-    def _default_overview_dgpu_profiles(self) -> set[int]:
-        """Allowed dGPU-telemetry profiles when the config key is absent.
-
-        Mirrors the Rust default: the high-performance end of the discovered
-        set (ids >= 2, i.e. Performance + Gaming on 4-profile machines, the
-        top id otherwise).
-        """
-        ids = [pid for pid, _name in self._all_discovered_profiles()]
-        hi = {pid for pid in ids if pid >= 2}
-        return hi or ({max(ids)} if ids else set())
-
-    def _overview_allowed_profiles(self) -> set[int]:
-        raw = self.cfg.get("overview_dgpu_profiles")
-        if isinstance(raw, list) and raw:
-            try:
-                return {int(x) for x in raw if not isinstance(x, bool)}
-            except (TypeError, ValueError):
-                pass
-        return self._default_overview_dgpu_profiles()
-
-    def _sync_overview_profile_checks(self) -> None:
-        """Reflect the dGPU-telemetry master switch and allowed profile set."""
-        master = bool(self.cfg.get("overview_dgpu_telemetry_enabled", False))
-        allowed = self._overview_allowed_profiles()
-        for pid, chk in self._overview_profile_checks.items():
-            chk.blockSignals(True)
-            chk.setChecked(pid in allowed)
-            chk.setEnabled(master)
-            chk.setToolTip("" if master else "Enable dGPU temperature & power first")
-            chk.blockSignals(False)
-
-    def _on_overview_cpu_power_toggled(self, checked: bool) -> None:
-        self.cfg["overview_cpu_power_enabled"] = bool(checked)
-        ipc_client.patch_config({"overview_cpu_power_enabled": bool(checked)})
-
     def _on_overview_dgpu_telemetry_toggled(self, checked: bool) -> None:
         self.cfg["overview_dgpu_telemetry_enabled"] = bool(checked)
         ipc_client.patch_config({"overview_dgpu_telemetry_enabled": bool(checked)})
-        self._sync_overview_profile_checks()
-
-    def _on_overview_dgpu_profile_toggled(self, pid: int, checked: bool) -> None:
-        allowed = {
-            p for p, chk in self._overview_profile_checks.items() if chk.isChecked()
-        }
-        if not allowed:
-            # Keep at least one allowed profile so the setting can never
-            # silently fall back to the Rust default.
-            self._sync_overview_profile_checks()
-            return
-        new_ids = sorted(allowed)
-        self.cfg["overview_dgpu_profiles"] = new_ids
-        ipc_client.patch_config({"overview_dgpu_profiles": new_ids})
 
     def _all_discovered_profiles(self) -> list[tuple[int, str]]:
         try:
@@ -1144,7 +1065,6 @@ class SettingsPage(QWidget):
         self.cfg = self._load_cfg()
         self._sync_theme_buttons()
         self._sync_profile_enable_checks()
-        self._sync_overview_profile_checks()
         for action, _title, default_key in _SHORTCUT_ACTIONS:
             lbl = self._hotkey_labels.get(action)
             if lbl is not None:

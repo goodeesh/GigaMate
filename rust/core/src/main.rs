@@ -753,13 +753,9 @@ impl Runtime {
         if let Some(fg) = foreground {
             self.meter.set_foreground(fg, now);
         }
-        let discovered: Vec<i64> = self.profiles.iter().map(|p| p.id).collect();
-        let profile = self.acpi.get_profile();
         self.meter.sync(
             &self.cfg,
             self.last_battery_info.ac_online,
-            profile,
-            &discovered,
             self.suspended,
             now,
         );
