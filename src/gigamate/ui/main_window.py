@@ -547,7 +547,10 @@ class MainWindow(QMainWindow):
             self.page_automation,
             self.page_settings,
         )):
-            area = self._wrap_scrollable(page)
+            area = self._wrap_scrollable(
+                page,
+                max_width=1680 if page is self.page_dashboard else 1140,
+            )
             self.stack.addWidget(area)
             self._pages_by_idx[idx] = page
             self._scroll_by_idx[idx] = area
