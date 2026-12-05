@@ -654,6 +654,7 @@ fn build_snapshot(rt: &Runtime) -> String {
                 .map(|w| JsonValue::Int((w * 1_000_000.0).round() as i64))
                 .unwrap_or(JsonValue::Null),
         ),
+        ("estimate", rt.battery_estimator.snapshot()),
     ]);
 
     let rgb = JsonValue::obj(vec![
