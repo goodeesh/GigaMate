@@ -21,6 +21,7 @@ mod profiles;
 mod rpc;
 mod sleep;
 mod sni;
+mod telemetry;
 mod updates;
 mod usbc;
 mod usbc_sysfs;
@@ -150,6 +151,7 @@ pub(crate) struct Runtime {
     pub(crate) power_supply_dir: PathBuf,
     pub(crate) usbc: usbc::Usbc,
     pub(crate) dgpu: dgpu::DgpuCoordinator,
+    pub(crate) meter: telemetry::PowerMeter,
     pub(crate) ecores: cpu_power::EfficiencyCoreController,
     pub(crate) profiles: Vec<profiles::ProfileInfo>,
     pub(crate) latest_version: Option<String>,
@@ -196,6 +198,7 @@ impl Runtime {
             power_supply_dir: PathBuf::from("/sys/class/power_supply"),
             usbc: usbc::Usbc::new(),
             dgpu: dgpu::DgpuCoordinator::new(),
+            meter: telemetry::PowerMeter::new(),
             ecores: cpu_power::EfficiencyCoreController::new(cpu_topology::discover()),
             profiles: profiles::discover(),
             latest_version: None,
@@ -244,6 +247,7 @@ impl Runtime {
             power_supply_dir,
             usbc: usbc::Usbc::new(),
             dgpu: dgpu::DgpuCoordinator::new_for_test(),
+            meter: telemetry::PowerMeter::new(),
             ecores: cpu_power::EfficiencyCoreController::new(cpu_topology::CpuTopology::default()),
             profiles: vec![
                 profiles::ProfileInfo {
@@ -731,6 +735,28 @@ impl Runtime {
         state
     }
 
+    /// Overview live-telemetry gate: `foreground` is `Some(bool)` when the
+    /// dashboard reported its state with the `snapshot` RPC (only `Some(true)`
+    /// refreshes the lease; `Some(false)` clears it). `None` re-evaluates
+    /// AC/profile/config/suspend changes only.
+    pub(crate) fn sync_power_meter(&mut self, foreground: Option<bool>) {
+        let now = monotonic();
+        if let Some(fg) = foreground {
+            self.meter.set_foreground(fg, now);
+        }
+        let discovered: Vec<i64> = self.profiles.iter().map(|p| p.id).collect();
+        let profile = self.acpi.get_profile();
+        self.meter.sync(
+            &self.cfg,
+            self.last_battery_info.ac_online,
+            profile,
+            &discovered,
+            self.suspended,
+            now,
+        );
+        self.meter.poll(now);
+    }
+
     fn poll(&mut self) {
         let now = wall_now();
         let mono = monotonic();
@@ -888,6 +914,10 @@ impl Runtime {
             self.last_dgpu_tick = mono;
             self.dgpu.tick(&self.cfg, &self.acpi, mono);
         }
+
+        // Overview live-telemetry meter: keep the helper in sync with AC,
+        // profile, config and suspend changes; drain its samples.
+        self.sync_power_meter(None);
 
         // Tooltip + tray icon.
         let tooltip = self.tooltip();
@@ -1165,6 +1195,7 @@ fn main() {
     };
     rt.usbc.shutdown(&mut io, &rt.cfg);
     rt.ecores.cleanup();
+    rt.meter.shutdown();
 
     if let Some(mut server) = ipc_server.take() {
         server.stop();

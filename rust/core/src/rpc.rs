@@ -12,6 +12,7 @@ use crate::discovery;
 use crate::hid;
 use crate::hotkeys;
 use crate::json::JsonValue;
+use crate::monotonic;
 use crate::ppd;
 use crate::usbc_sysfs;
 use crate::world;
@@ -749,6 +750,7 @@ fn build_snapshot(rt: &Runtime) -> String {
         ("battery", battery_obj),
         ("rgb", rgb),
         ("dgpu", rt.dgpu.status_json()),
+        ("perf", rt.meter.snapshot(monotonic())),
         ("automation", automation),
         ("transition_running", JsonValue::Bool(transitioning)),
         ("config", rt.cfg.clone()),
@@ -765,7 +767,12 @@ pub(crate) fn handle_rpc(rt: &mut Runtime, cmd: &str, payload: &JsonValue) -> St
             rt.request_quit();
             ok_response(vec![])
         }
-        "snapshot" => build_snapshot(rt),
+        "snapshot" => {
+            // `overview` carries the dashboard's foreground state (only
+            // `Some(true)` refreshes the meter's lease).
+            rt.sync_power_meter(payload.get_bool("overview"));
+            build_snapshot(rt)
+        }
         "capabilities.get" => {
             let refresh = payload.get_bool("refresh").unwrap_or(false);
             if refresh || rt.cached_capabilities.is_none() {
