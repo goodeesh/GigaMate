@@ -78,6 +78,20 @@ class DashboardPage(QWidget):
         self.timer.timeout.connect(self._on_telemetry_tick)
         self.timer.start(1500)
 
+    def _telemetry_foreground(self) -> bool:
+        """Whether the Overview is in front of the user right now.
+
+        The core daemon uses this to gate the live power/thermal meter: it
+        must never sample (and so never keep the dGPU awake) while the page is
+        hidden, the window is minimized or another window has focus.
+        """
+        window = self.window()
+        return bool(
+            self.isVisible()
+            and self.isActiveWindow()
+            and not window.isMinimized()
+        )
+
     def _on_telemetry_tick(self) -> None:
         """Timer entry point that skips work while the page is hidden or switching."""
         if not self.isVisible():
@@ -388,6 +402,17 @@ class DashboardPage(QWidget):
         )
         self.power_envelope_sub.setWordWrap(True)
         pwr_l.addWidget(self.power_envelope_sub)
+
+        # Measured live power from the gated telemetry meter; hidden unless
+        # the meter currently reports numbers.
+        self.power_measured_lbl = QLabel("")
+        self.power_measured_lbl.setObjectName("power_measured_lbl")
+        self.power_measured_lbl.setStyleSheet(
+            f"color: {THEME.on_surface_variant}; font-size: 11px; "
+            f"font-family: {THEME.mono_family}; background: transparent;"
+        )
+        self.power_measured_lbl.setVisible(False)
+        pwr_l.addWidget(self.power_measured_lbl)
         pwr_l.addStretch()
 
         self.telemetry_grid.addWidget(self.cpu_tile)
@@ -732,7 +757,7 @@ class DashboardPage(QWidget):
 
     def _refresh_telemetry(self) -> None:
         """Update sensor numbers, profile highlight, and quick hardware cards."""
-        snap = ipc_client.snapshot()
+        snap = ipc_client.snapshot(overview=self._telemetry_foreground())
         if not snap.get("ok"):
             self._apply_offline_state()
             return
@@ -893,8 +918,9 @@ class DashboardPage(QWidget):
 
         # GPU State & Quick Card
         dgpu = snap.get("dgpu") if isinstance(snap.get("dgpu"), dict) else {}
+        perf = snap.get("perf") if isinstance(snap.get("perf"), dict) else {}
         ac_online = snap.get("ac_online")
-        self._refresh_gpu_quick_card(dgpu, cfg, ac_online)
+        self._refresh_gpu_quick_card(dgpu, cfg, ac_online, perf)
 
         # Power Envelope & Limits
         self._update_power_limits_ui(
@@ -903,6 +929,7 @@ class DashboardPage(QWidget):
             dgpu=dgpu,
             cfg=cfg,
             discovered=profiles,
+            perf=perf,
         )
 
         # Battery & Keyboard Quick Cards
@@ -914,6 +941,7 @@ class DashboardPage(QWidget):
         dgpu: Dict[str, Any],
         cfg: Dict[str, Any],
         ac_online: Optional[bool],
+        perf: Optional[Dict[str, Any]] = None,
     ) -> None:
         auto_on = str(cfg.get("dgpu_power_mode", DGPU_MODE_OPTIMUS)).lower() == DGPU_MODE_AUTO
         self.gpu_auto_link_pill.setText(f"Auto: {'ON' if auto_on else 'OFF'} ↗")
@@ -931,21 +959,37 @@ class DashboardPage(QWidget):
         gated = bool(dgpu.get("gated", False))
         runtime_status = str(dgpu.get("runtime_status") or "").lower()
 
+        # Live temperature/power suffix from the gated meter. Only ever read
+        # while the dGPU is already awake; anything else keeps the stock text.
+        perf = perf if isinstance(perf, dict) else {}
+        live_bits: List[str] = []
+        dgpu_temp = perf.get("dgpu_temp_c")
+        dgpu_w = perf.get("dgpu_w")
+        if runtime_status == "active" and dgpu_temp is not None:
+            try:
+                live_bits.append(f"{int(dgpu_temp)} °C")
+            except (TypeError, ValueError):
+                pass
+        if runtime_status == "active" and dgpu_w is not None:
+            try:
+                live_bits.append(f"{float(dgpu_w):.0f} W")
+            except (TypeError, ValueError):
+                pass
+        live_suffix = f" · {' · '.join(live_bits)}" if live_bits else ""
+        live_muted = bool(perf.get("stale", False)) and bool(live_bits)
+
         if gated:
             self.gpu_status_val.setText("Off (0 W · Gated)")
-            self.gpu_status_val.setStyleSheet(
-                f"color: {THEME.gated}; font-size: 16px; font-weight: 700; background: transparent;"
-            )
+            color = THEME.gated
         elif runtime_status == "suspended":
             self.gpu_status_val.setText("Asleep (D3cold)")
-            self.gpu_status_val.setStyleSheet(
-                f"color: {THEME.success}; font-size: 16px; font-weight: 700; background: transparent;"
-            )
+            color = THEME.success
         else:
-            self.gpu_status_val.setText("Active (D0)")
-            self.gpu_status_val.setStyleSheet(
-                f"color: {THEME.warning}; font-size: 16px; font-weight: 700; background: transparent;"
-            )
+            self.gpu_status_val.setText(f"Active (D0){live_suffix}")
+            color = THEME.on_surface_muted if live_muted else THEME.warning
+        self.gpu_status_val.setStyleSheet(
+            f"color: {color}; font-size: 16px; font-weight: 700; background: transparent;"
+        )
 
         self.btn_gpu_on.blockSignals(True)
         self.btn_gpu_off.blockSignals(True)
@@ -1113,6 +1157,7 @@ class DashboardPage(QWidget):
         dgpu: Optional[Dict[str, Any]] = None,
         cfg: Optional[Dict[str, Any]] = None,
         discovered: Optional[Dict[int, Dict[str, Any]]] = None,
+        perf: Optional[Dict[str, Any]] = None,
     ) -> None:
         """Update PowerEnvelopeBarWidget and the always-visible power comparison matrix."""
         if not usable:
@@ -1180,6 +1225,7 @@ class DashboardPage(QWidget):
                     f"Shared {cpu_shared} W CPU + {gpu_w} W GPU = {combined_w} W cap (CPU-only {cpu_solo} W)"
                 )
 
+        self._update_power_measured_row(perf, gated=gated)
         self._battery_notice_row.setVisible(on_battery)
         self.power_battery_notice.setVisible(on_battery)
 
@@ -1216,6 +1262,38 @@ class DashboardPage(QWidget):
                 self._rebuild_compare_matrix(filtered_profiles, active_prof_id, gpu_gated=gated)
         else:
             self._style_compare_matrix(active_prof_id)
+
+    def _update_power_measured_row(
+        self,
+        perf: Optional[Dict[str, Any]],
+        gated: bool,
+    ) -> None:
+        """Show measured live watts from the gated meter, or hide the row."""
+        perf = perf if isinstance(perf, dict) else {}
+        cpu_w = perf.get("cpu_w")
+        dgpu_w = perf.get("dgpu_w")
+        bits: List[str] = []
+        if cpu_w is not None:
+            try:
+                bits.append(f"Pkg {float(cpu_w):.0f} W")
+            except (TypeError, ValueError):
+                pass
+        if dgpu_w is not None and not gated:
+            try:
+                bits.append(f"dGPU {float(dgpu_w):.0f} W")
+            except (TypeError, ValueError):
+                pass
+        if not bits:
+            self.power_measured_lbl.setVisible(False)
+            return
+        stale = bool(perf.get("stale", False))
+        self.power_measured_lbl.setText(f"Measured · {' · '.join(bits)}")
+        color = THEME.on_surface_muted if stale else THEME.on_surface_variant
+        self.power_measured_lbl.setStyleSheet(
+            f"color: {color}; font-size: 11px; "
+            f"font-family: {THEME.mono_family}; background: transparent;"
+        )
+        self.power_measured_lbl.setVisible(True)
 
     def _style_compare_matrix(self, active_prof_id: Optional[int]) -> None:
         """Update active-row highlight in place without rebuilding any widgets."""
