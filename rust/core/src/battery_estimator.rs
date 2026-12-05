@@ -158,11 +158,8 @@ impl BatteryEstimator {
             None
         };
         self.last_eta_min = eta_minutes;
-        let drain_w = if state == "discharging" {
-            smooth.map(|w| (w.abs() * 100.0).round() / 100.0)
-        } else {
-            None
-        };
+        // Magnitude of the smoothed power, for both discharge and charge.
+        let drain_w = smooth.map(|w| (w.abs() * 100.0).round() / 100.0);
         JsonValue::obj(vec![
             (
                 "power_w",

@@ -275,14 +275,14 @@ class SettingsPage(QWidget):
         self.overview_cpu_row = M3SwitchRow(
             "CPU package power",
             "Measured from the RAPL energy counter via a read-only GigaMate system helper. "
-            "The helper runs only while the Overview is open and focused.",
+            "The helper runs only while the Overview is open (not minimized).",
             checked=bool(self.cfg.get("overview_cpu_power_enabled", False)),
         )
         self.overview_cpu_row.switch.toggled.connect(self._on_overview_cpu_power_toggled)
         o_layout.addWidget(self.overview_cpu_row)
         self.overview_dgpu_row = M3SwitchRow(
             "dGPU temperature & power",
-            "Only while the Overview is open and focused, on AC, on the allowed profiles below, and when "
+            "Only while the Overview is open (not minimized), on AC, on the allowed profiles below, and when "
             "the dGPU is already awake. Reading keeps the dGPU awake until you leave the Overview. "
             "Never shown in the tray.",
             checked=bool(self.cfg.get("overview_dgpu_telemetry_enabled", False)),

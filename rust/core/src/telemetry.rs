@@ -8,10 +8,12 @@
 //! only touched when the dGPU's sysfs `runtime_status` is already `active`).
 //!
 //! Foreground lease: the dashboard passes `overview: true` with its `snapshot`
-//! RPC every 1.5 s while the Overview page is visible and the window is
-//! active. A lease older than `FOREGROUND_LEASE_SEC` (or an explicit `false`)
-//! stops the helper, so tab switches, minimizes, defocus and Center crashes
-//! all stop sampling without any extra signalling.
+//! RPC every 1.5 s while the Overview page is visible and the window is not
+//! minimized. Window focus is deliberately NOT required, so sampling continues
+//! while a fullscreen game covers the window. A lease older than
+//! `FOREGROUND_LEASE_SEC` (or an explicit `false`) stops the helper, so tab
+//! switches, minimizes and Center crashes all stop sampling without extra
+//! signalling.
 
 use std::io::{BufRead, BufReader};
 use std::process::{Child, ChildStdin, Command, Stdio};

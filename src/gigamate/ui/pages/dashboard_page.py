@@ -808,6 +808,8 @@ class DashboardPage(QWidget):
         self.bat_pct_lbl.setText("--%")
         self.bat_health_lbl.setText("Health --")
         self.bat_cap_lbl.setText("Cap: --")
+        self.bat_rate_lbl.setText("--")
+        self.bat_eta_lbl.setText("Estimating…")
 
     def _refresh_telemetry(self) -> None:
         """Update sensor numbers, profile highlight, and quick hardware cards."""
