@@ -848,15 +848,15 @@ impl Runtime {
             } else {
                 100
             };
-            self.battery_estimator.sample(
+            self.battery_estimator.sample(battery_estimator::EstimateTick {
                 now,
-                discovery::read_battery_power_w(),
-                &info.status,
-                info.capacity,
-                info.charge_full,
-                battery_estimator::read_voltage_uv(&info.name),
+                power_w: discovery::read_battery_power_w(),
+                status: info.status.clone(),
+                capacity: info.capacity,
+                charge_full_uah: info.charge_full,
+                voltage_uv: battery_estimator::read_voltage_uv(&info.name),
                 target_pct,
-            );
+            });
         }
 
         // Gate transitions own the ACPI/EC: park any AC target meanwhile.

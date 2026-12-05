@@ -45,6 +45,18 @@ pub struct BatteryEstimator {
     last: JsonValue,
 }
 
+/// One 15 s battery tick. Grouped so `sample` stays within clippy's
+/// argument limit while carrying everything the ETA needs.
+pub(crate) struct EstimateTick {
+    pub now: f64,
+    pub power_w: Option<f64>,
+    pub status: String,
+    pub capacity: i64,
+    pub charge_full_uah: Option<i64>,
+    pub voltage_uv: Option<i64>,
+    pub target_pct: i64,
+}
+
 impl BatteryEstimator {
     pub fn new() -> Self {
         BatteryEstimator {
@@ -67,23 +79,23 @@ impl BatteryEstimator {
     /// signed sysfs rate (negative while discharging); `None` keeps the
     /// smoothed state and only re-renders. `charge_full_uah`/`voltage_uv`
     /// are the µAh/µV sysfs values; `target_pct` is the configured cap.
-    pub fn sample(
-        &mut self,
-        now: f64,
-        power_w: Option<f64>,
-        status: &str,
-        capacity: i64,
-        charge_full_uah: Option<i64>,
-        voltage_uv: Option<i64>,
-        target_pct: i64,
-    ) -> JsonValue {
-        let key = normalize_status(status);
+    pub fn sample(&mut self, tick: EstimateTick) -> JsonValue {
+        let EstimateTick {
+            now,
+            power_w,
+            status,
+            capacity,
+            charge_full_uah,
+            voltage_uv,
+            target_pct,
+        } = tick;
+        let key = normalize_status(&status);
         // AC plug/unplug, charge completion or a long gap (suspend) make the
         // window history meaningless: start over so the ETA re-converges.
         let gap = self
             .samples
             .back()
-            .map_or(false, |(t, _)| now - t > GAP_SEC);
+            .is_some_and(|(t, _)| now - t > GAP_SEC);
         if gap || (!self.last_status.is_empty() && self.last_status != key) {
             self.samples.clear();
             self.ema_w = None;
