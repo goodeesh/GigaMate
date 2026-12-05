@@ -150,9 +150,10 @@ impl PowerMeter {
             }
         };
 
-        // CPU package power has no wake cost: always measured while the
-        // Overview is open, with no opt-in setting.
-        let want_rapl = fg;
+        // CPU package power has no wake cost: the daemon measures it at all
+        // times (like fan speeds), independently of the Overview and of any
+        // setting. The GPU half remains gated below.
+        let want_rapl = !suspended;
         let want_nvml = matches!(self.dgpu_gate, "active" | "asleep");
         let wanted = if want_rapl || want_nvml {
             Some(Flags {
