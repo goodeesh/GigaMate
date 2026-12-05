@@ -101,11 +101,14 @@ impl PowerMeter {
     }
 
     /// Record the Overview's foreground state. Only `Some(true)` refreshes
-    /// the lease; `Some(false)` clears it; `None` leaves it untouched.
+    /// the lease; `Some(false)` clears it; `None` leaves it untouched. A
+    /// *transition* into foreground (not a lease refresh) clears the retry
+    /// backoff, so a declined pkexec cannot prompt-storm at the dashboard's
+    /// 1.5 s cadence.
     pub(crate) fn set_foreground(&mut self, fg: bool, now: f64) {
+        let was_fg = self.foreground(now);
         self.foreground_at = if fg { now } else { f64::NEG_INFINITY };
-        if fg {
-            // A fresh foreground transition may retry a failed helper.
+        if fg && !was_fg {
             self.retry_at = None;
         }
     }
@@ -168,6 +171,11 @@ impl PowerMeter {
             self.last_wanted = wanted;
         }
         if self.running_flags == wanted {
+            if wanted.is_none() {
+                // Settings were turned off after a failure: stop reporting
+                // the stale error/unauthorized state.
+                self.status = Status::Off;
+            }
             return; // already running the right helper (or correctly stopped)
         }
         if let Some(at) = self.retry_at {
@@ -219,9 +227,6 @@ impl PowerMeter {
             c.arg(TELEMETRY_HELPER);
             c
         } else {
-            if !std::path::Path::new(TELEMETRY_HELPER).exists() {
-                return None;
-            }
             Command::new(TELEMETRY_HELPER)
         };
         cmd.args(&args)
