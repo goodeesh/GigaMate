@@ -103,12 +103,79 @@ pub fn profile_hex(cfg: &JsonValue, profile_id: i64) -> String {
 #[derive(Default)]
 pub struct BacklightState {
     pub dimmed: bool,
+    pub lights_off: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum BacklightAction {
     Off,
     Set { hex: String, pct: i64 },
+}
+
+fn parse_hhmm(value: &str) -> Option<u32> {
+    let (hour, minute) = value.split_once(':')?;
+    if hour.len() != 2
+        || minute.len() != 2
+        || !hour.bytes().all(|b| b.is_ascii_digit())
+        || !minute.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let hour = hour.parse::<u32>().ok()?;
+    let minute = minute.parse::<u32>().ok()?;
+    if hour < 24 && minute < 60 {
+        Some(hour * 60 + minute)
+    } else {
+        None
+    }
+}
+
+/// Whether `local_minute` falls in the daily lights-off window. End is
+/// exclusive, overnight windows wrap through midnight, and equal times disable
+/// the window.
+pub fn lights_off_active(cfg: &JsonValue, local_minute: u32) -> bool {
+    if !cfg.get_bool("lights_off_enabled").unwrap_or(false) || local_minute >= 1440 {
+        return false;
+    }
+    let Some(start) = parse_hhmm(cfg.get_str("lights_off_start").unwrap_or("23:00")) else {
+        return false;
+    };
+    let Some(end) = parse_hhmm(cfg.get_str("lights_off_end").unwrap_or("07:00")) else {
+        return false;
+    };
+    if start == end {
+        return false;
+    }
+    if start < end {
+        local_minute >= start && local_minute < end
+    } else {
+        local_minute >= start || local_minute < end
+    }
+}
+
+/// Force the panel dark while the daily window is active and restore the saved
+/// colour on exit unless idle sleep still owns the dark state.
+pub fn reconcile_lights_off(
+    state: &mut BacklightState,
+    cfg: &JsonValue,
+    local_minute: u32,
+) -> Option<BacklightAction> {
+    let active = lights_off_active(cfg, local_minute);
+    if active == state.lights_off {
+        return None;
+    }
+    state.lights_off = active;
+    if active {
+        return Some(BacklightAction::Off);
+    }
+    let pct = effective_pct(cfg);
+    if state.dimmed || !is_enabled(cfg) || pct <= 0 {
+        return None;
+    }
+    Some(BacklightAction::Set {
+        hex: effective_hex(cfg),
+        pct,
+    })
 }
 
 /// Daemon `_on_idle_fired`: off unless disabled, 0 % or keep-on-AC.

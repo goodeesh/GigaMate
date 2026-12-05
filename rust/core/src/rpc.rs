@@ -885,16 +885,18 @@ pub(crate) fn handle_rpc(rt: &mut Runtime, cmd: &str, payload: &JsonValue) -> St
             }
             let _ = config_store::patch_config(&JsonValue::Object(patch));
             rt.reload_config();
+            rt.reconcile_lights_off();
             let _ = backlight::on_user_brightness(&mut rt.backlight, pct);
             if pct > 0 {
                 rt.backlight.dimmed = false;
                 rt.idle_reset_pending = true;
             }
+            let output_pct = if rt.backlight.lights_off { 0 } else { pct };
             let ok = if let Some(kbd) = hid::find_keyboard() {
-                if pct == 0 {
+                if output_pct == 0 {
                     kbd.set_rgb(0, 0, 0, 0)
                 } else if let Some((r, g, b)) = backlight::color_for(hex) {
-                    kbd.set_rgb(r, g, b, pct)
+                    kbd.set_rgb(r, g, b, output_pct)
                 } else {
                     false
                 }
@@ -1080,6 +1082,7 @@ pub(crate) fn handle_rpc(rt: &mut Runtime, cmd: &str, payload: &JsonValue) -> St
             if let Some(patch @ JsonValue::Object(_)) = payload.get("patch") {
                 let _ = config_store::patch_config(patch);
                 rt.reload_config();
+                rt.reconcile_lights_off();
                 rt.reconcile_charge_limit(false);
                 rt.sync_ecores();
                 ok_response(vec![])

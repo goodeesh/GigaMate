@@ -259,6 +259,7 @@ version = "6.0.3"
 dependencies = [
  "gigamate-common",
  "ksni",
+ "libc",
  "zbus",
 ]
 

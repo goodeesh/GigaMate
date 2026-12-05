@@ -785,6 +785,47 @@ class AutomationPage(QWidget):
         self.internal_only_row.switch.toggled.connect(self._on_idle_internal_only_toggled)
         idle_layout.addWidget(self.internal_only_row)
 
+        self.lights_off_row = M3SwitchRow(
+            "Daily lights-off window",
+            "Force the backlight off between these local times. Overnight windows are supported; equal times disable the window.",
+            checked=bool(self.cfg.get("lights_off_enabled", False)),
+        )
+        self.lights_off_row.switch.toggled.connect(self._on_lights_off_toggled)
+        idle_layout.addWidget(self.lights_off_row)
+
+        self.lights_off_times_widget = QWidget()
+        lights_off_time_row = QHBoxLayout(self.lights_off_times_widget)
+        lights_off_time_row.setContentsMargins(0, 0, 0, 0)
+        lights_off_time_row.setSpacing(8)
+        self.lights_off_start_hour_combo = M3ComboBox()
+        self.lights_off_start_minute_combo = M3ComboBox()
+        self.lights_off_end_hour_combo = M3ComboBox()
+        self.lights_off_end_minute_combo = M3ComboBox()
+        for combo, count in (
+            (self.lights_off_start_hour_combo, 24),
+            (self.lights_off_start_minute_combo, 60),
+            (self.lights_off_end_hour_combo, 24),
+            (self.lights_off_end_minute_combo, 60),
+        ):
+            for value in range(count):
+                combo.addItem(f"{value:02d}", value)
+            combo.currentIndexChanged.connect(self._on_lights_off_time_changed)
+
+        from_lbl = QLabel("From")
+        until_lbl = QLabel("Until")
+        for lbl in (from_lbl, until_lbl):
+            lbl.setStyleSheet(
+                f"color: {THEME.on_surface}; font-size: 13px; background: transparent;"
+            )
+        lights_off_time_row.addWidget(from_lbl)
+        lights_off_time_row.addWidget(self.lights_off_start_hour_combo)
+        lights_off_time_row.addWidget(self.lights_off_start_minute_combo)
+        lights_off_time_row.addStretch()
+        lights_off_time_row.addWidget(until_lbl)
+        lights_off_time_row.addWidget(self.lights_off_end_hour_combo)
+        lights_off_time_row.addWidget(self.lights_off_end_minute_combo)
+        idle_layout.addWidget(self.lights_off_times_widget)
+
         layout.addWidget(self.idle_card)
 
         # ── Card 5: ON BOOT & SCHEDULE — Startup & Periodic BMS Calibration ──
@@ -1321,6 +1362,21 @@ class AutomationPage(QWidget):
     def _on_idle_internal_only_toggled(self, checked: bool) -> None:
         self._patch_config({"idle_internal_only": bool(checked)})
 
+    def _on_lights_off_toggled(self, checked: bool) -> None:
+        self.lights_off_times_widget.setEnabled(checked)
+        self._patch_config({"lights_off_enabled": bool(checked)})
+
+    def _on_lights_off_time_changed(self) -> None:
+        start = (
+            f"{int(self.lights_off_start_hour_combo.currentData()):02d}:"
+            f"{int(self.lights_off_start_minute_combo.currentData()):02d}"
+        )
+        end = (
+            f"{int(self.lights_off_end_hour_combo.currentData()):02d}:"
+            f"{int(self.lights_off_end_minute_combo.currentData()):02d}"
+        )
+        self._patch_config({"lights_off_start": start, "lights_off_end": end})
+
     def _on_startup_apply_toggled(self, checked: bool) -> None:
         self._patch_config({"startup_apply": bool(checked)})
 
@@ -1512,6 +1568,27 @@ class AutomationPage(QWidget):
         self.internal_only_row.switch.blockSignals(True)
         self.internal_only_row.switch.setChecked(bool(self.cfg.get("idle_internal_only", False)))
         self.internal_only_row.switch.blockSignals(False)
+
+        lights_off_enabled = bool(self.cfg.get("lights_off_enabled", False))
+        self.lights_off_row.switch.blockSignals(True)
+        self.lights_off_row.switch.setChecked(lights_off_enabled)
+        self.lights_off_row.switch.blockSignals(False)
+        self.lights_off_times_widget.setEnabled(lights_off_enabled)
+        for hour_combo, minute_combo, key, default in (
+            (self.lights_off_start_hour_combo, self.lights_off_start_minute_combo, "lights_off_start", "23:00"),
+            (self.lights_off_end_hour_combo, self.lights_off_end_minute_combo, "lights_off_end", "07:00"),
+        ):
+            try:
+                hour_text, minute_text = str(self.cfg.get(key, default)).split(":")
+                hour, minute = int(hour_text), int(minute_text)
+                if not (0 <= hour < 24 and 0 <= minute < 60):
+                    raise ValueError
+            except (TypeError, ValueError):
+                hour, minute = (int(part) for part in default.split(":"))
+            for combo, value in ((hour_combo, hour), (minute_combo, minute)):
+                combo.blockSignals(True)
+                combo.setCurrentIndex(combo.findData(value))
+                combo.blockSignals(False)
 
         # Card 5: Boot & BMS Calibration
         self.chk_startup_apply.switch.blockSignals(True)

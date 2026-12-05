@@ -63,6 +63,18 @@ pub(crate) fn monotonic() -> f64 {
     BASE.get_or_init(std::time::Instant::now).elapsed().as_secs_f64()
 }
 
+fn local_minute() -> Option<u32> {
+    let timestamp = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs() as libc::time_t;
+    unsafe {
+        let mut local: libc::tm = std::mem::zeroed();
+        if libc::localtime_r(&timestamp, &mut local).is_null() {
+            None
+        } else {
+            Some((local.tm_hour * 60 + local.tm_min) as u32)
+        }
+    }
+}
+
 static STOP: AtomicBool = AtomicBool::new(false);
 /// Write side of the wake pipe; `-1` until main creates it. The signal handler
 /// writes one byte so a `poll(2)` wait returns immediately on SIGTERM/SIGINT.
@@ -336,6 +348,7 @@ impl Runtime {
                 backlight::effective_pct(&self.cfg),
             );
             self.reload_config();
+            self.reconcile_lights_off();
             let next_rgb = (
                 backlight::is_enabled(&self.cfg),
                 backlight::effective_hex(&self.cfg),
@@ -482,8 +495,14 @@ impl Runtime {
     fn apply_backlight(&self, action: Option<backlight::BacklightAction>) {
         let Some(action) = action else { return };
         let Some(keyboard) = hid::find_keyboard() else { return };
+        let lights_off = local_minute()
+            .map(|minute| backlight::lights_off_active(&self.cfg, minute))
+            .unwrap_or(self.backlight.lights_off);
         match action {
             backlight::BacklightAction::Off => {
+                let _ = keyboard.set_rgb(0, 0, 0, 0);
+            }
+            backlight::BacklightAction::Set { .. } if lights_off => {
                 let _ = keyboard.set_rgb(0, 0, 0, 0);
             }
             backlight::BacklightAction::Set { hex, pct } => {
@@ -494,17 +513,24 @@ impl Runtime {
         }
     }
 
+    pub(crate) fn reconcile_lights_off(&mut self) {
+        let Some(minute) = local_minute() else { return };
+        let action = backlight::reconcile_lights_off(&mut self.backlight, &self.cfg, minute);
+        self.apply_backlight(action);
+    }
+
     /// `hardware.apply_hardware_settings`: profile, charge cap and keyboard,
     /// with independent error domains (each block is best-effort).
     pub(crate) fn apply_hardware(&mut self, force_keyboard: bool) {
         self.reload_config();
+        self.reconcile_lights_off();
         // Startup/resume always re-assert the cap: the EC may have forgotten it
         // across a power loss or suspend, and the in-process cache would skip it.
         self.reconcile_charge_limit(true);
 
         if cfg_bool(&self.cfg, "startup_apply", false) || force_keyboard {
             let Some(keyboard) = hid::find_keyboard() else { return };
-            if !backlight::is_enabled(&self.cfg) {
+            if !backlight::is_enabled(&self.cfg) || self.backlight.lights_off {
                 let _ = keyboard.set_rgb(0, 0, 0, 0);
             } else {
                 let pct = backlight::effective_pct(&self.cfg).max(1);
@@ -591,12 +617,10 @@ impl Runtime {
                 JsonValue::Str(hex.clone()),
             )]));
             self.reload_config();
-            if let Some(keyboard) = hid::find_keyboard() {
-                if let Some((r, g, b)) = backlight::color_for(&hex) {
-                    let pct = backlight::effective_pct(&self.cfg).max(1);
-                    let _ = keyboard.set_rgb(r, g, b, pct);
-                }
-            }
+            self.apply_backlight(Some(backlight::BacklightAction::Set {
+                hex,
+                pct: backlight::effective_pct(&self.cfg).max(1),
+            }));
             // Keep the new profile colour visible for a full idle timeout.
             self.backlight.dimmed = false;
             self.idle_reset_pending = true;
@@ -734,6 +758,7 @@ impl Runtime {
 
         // Config reload is cheap and keeps Center edits live.
         self.reload_config();
+        self.reconcile_lights_off();
 
         // Self-heal: the kernel module may load after the session starts.
         if !transitioning && !self.acpi.available() && mono - self.last_acpi_attempt >= 30.0 {
