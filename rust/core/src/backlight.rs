@@ -104,6 +104,10 @@ pub fn profile_hex(cfg: &JsonValue, profile_id: i64) -> String {
 pub struct BacklightState {
     pub dimmed: bool,
     pub lights_off: bool,
+    /// A manual `rgb.set`/brightness-cycle (> 0) inside the lights-off window
+    /// suppresses the schedule's force-off until the window ends (or until a
+    /// manual off / daemon restart re-arms it). Never persisted.
+    pub lights_off_manual: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -153,20 +157,77 @@ pub fn lights_off_active(cfg: &JsonValue, local_minute: u32) -> bool {
     }
 }
 
+/// Idle threshold for the lights-off window (`lights_off_idle_minutes`,
+/// minutes). Default 4: the schedule is an unattended-lights-off rule, not a
+/// kill-switch, so it only forces the panel dark once the session has been
+/// idle that long and leaves it lit while the owner is using the machine.
+/// An explicit `0` opts back into the legacy immediate force-off for the
+/// whole window.
+pub fn lights_off_idle_ms(cfg: &JsonValue) -> i64 {
+    cfg.get_i64("lights_off_idle_minutes")
+        .unwrap_or(DEFAULT_LIGHTS_OFF_IDLE_MIN)
+        .clamp(0, 240) as i64
+        * 60_000
+}
+
+pub const DEFAULT_LIGHTS_OFF_IDLE_MIN: i64 = 4;
+
+/// Whether the window is idle-gated (and therefore needs the input monitor).
+pub fn lights_off_idle_gated(cfg: &JsonValue) -> bool {
+    cfg.get_bool("lights_off_enabled").unwrap_or(false) && lights_off_idle_ms(cfg) > 0
+}
+
 /// Force the panel dark while the daily window is active and restore the saved
 /// colour on exit unless idle sleep still owns the dark state.
+///
+/// Precedence matrix (manual > idle-window > AC-policy):
+///
+/// | situation | winner |
+/// |---|---|
+/// | manual `rgb.set` / brightness-cycle > 0 | manual colour; the schedule stops re-applying off for the rest of the window |
+/// | manual `rgb.off` / cycle to 0 | off; override cleared, schedule re-armed |
+/// | window active + session idle ≥ `lights_off_idle_minutes` | schedule force-off (the window beats `idle_keep_on_ac`) |
+/// | window active + user active | saved colour stays on; the schedule does nothing |
+/// | window inactive | unchanged: idle-dim rules apply, `idle_keep_on_ac` wins on AC |
+///
+/// `None` means no activity backend is available (no evdev monitor, no
+/// Mutter/ScreenSaver session); the window then falls back to the legacy
+/// immediate force-off so an unattended machine still goes dark. A suspended
+/// machine is handled by sleep.rs, which force-offs on PrepareForSleep and
+/// lets resume restore through this function.
 pub fn reconcile_lights_off(
     state: &mut BacklightState,
     cfg: &JsonValue,
     local_minute: u32,
+    idle_ms: Option<i64>,
 ) -> Option<BacklightAction> {
     let active = lights_off_active(cfg, local_minute);
-    if active == state.lights_off {
+    if !active {
+        state.lights_off_manual = false;
+        if !state.lights_off {
+            return None;
+        }
+        state.lights_off = false;
+    } else if state.lights_off_manual {
+        // Manual override wins for the rest of the window.
+        state.lights_off = false;
         return None;
-    }
-    state.lights_off = active;
-    if active {
-        return Some(BacklightAction::Off);
+    } else {
+        let threshold = lights_off_idle_ms(cfg);
+        let idle = threshold == 0 || idle_ms.map_or(true, |ms| ms >= threshold);
+        if idle {
+            if state.lights_off {
+                return None;
+            }
+            state.lights_off = true;
+            return Some(BacklightAction::Off);
+        }
+        // Owner is using the machine inside the window: the schedule must
+        // not suppress their lights; restore once if the window dimmed them.
+        if !state.lights_off {
+            return None;
+        }
+        state.lights_off = false;
     }
     let pct = effective_pct(cfg);
     if state.dimmed || !is_enabled(cfg) || pct <= 0 {
@@ -321,7 +382,7 @@ mod tests {
 
     #[test]
     fn user_brightness_clears_dim() {
-        let mut st = BacklightState { dimmed: true, lights_off: false };
+        let mut st = BacklightState { dimmed: true, ..Default::default() };
         assert_eq!(on_user_brightness(&mut st, 50), None);
         assert!(!st.dimmed);
         assert_eq!(on_user_brightness(&mut st, 0), Some(BacklightAction::Off));
@@ -331,7 +392,7 @@ mod tests {
     fn ac_return_only_restores_keep_on_ac_edges() {
         let keep = cfg(vec![("idle_keep_on_ac", JsonValue::Bool(true))]);
         let no_keep = cfg(vec![]);
-        let dimmed = BacklightState { dimmed: true, lights_off: false };
+        let dimmed = BacklightState { dimmed: true, ..Default::default() };
         let lit = BacklightState::default();
         assert!(ac_return_needs_restore(&dimmed, &keep, Some(false), Some(true)));
         assert!(!ac_return_needs_restore(&dimmed, &no_keep, Some(false), Some(true)));

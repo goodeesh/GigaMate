@@ -50,6 +50,10 @@ const POLL_AC_SEC: f64 = 5.0;
 const POLL_BATTERY_SEC: f64 = 15.0;
 const POLL_USBC_SEC: f64 = 2.0;
 const POLL_DGPU_SEC: f64 = 2.0;
+/// Cadence for the session-idle probe that gates the lights-off window
+/// (`backlight::lights_off_idle_ms`); a Mutter/ScreenSaver GetIdletime call
+/// is cheap but not free, and poll() wakes every few seconds.
+const LIGHTS_OFF_IDLE_PROBE_SEC: f64 = 5.0;
 const UPDATE_INTERVAL_SEC: f64 = 24.0 * 3600.0;
 const BACKLIGHT_STEPS: [i64; 4] = [0, 15, 50, 100];
 
@@ -180,6 +184,16 @@ pub(crate) struct Runtime {
     pub(crate) cached_capabilities: Option<JsonValue>,
     pub(crate) cached_lamparray_diag: Option<JsonValue>,
     pub(crate) idle_reset_pending: bool,
+    /// Owned input-activity monitor: the idle-dim feature and the lights-off
+    /// window both read idle time from it (see `probe_lights_idle_ms`).
+    pub(crate) idle_monitor: Option<idle::IdleMonitor>,
+    pub(crate) hotkeys: Option<hotkeys::HotkeyListener>,
+    idle_tx: Sender<idle::IdleEvent>,
+    hotkey_tx: Sender<String>,
+    /// Cached session idle time for the lights-off window fallback (no evdev
+    /// monitor), refreshed at most every `LIGHTS_OFF_IDLE_PROBE_SEC`.
+    lights_idle_ms: Option<i64>,
+    last_idle_probe: f64,
     pub(crate) last_battery_info: battery::BatteryInfo,
     /// Overview battery rate/ETA state (kept in the core so UI restarts
     /// never reset the smoothing window).
@@ -188,10 +202,10 @@ pub(crate) struct Runtime {
 }
 
 /// The config values that decide whether the idle monitor must be restarted.
-type IdleSignature = (bool, u32, bool, u16, u16);
+type IdleSignature = (bool, u32, bool, u16, u16, bool);
 
 impl Runtime {
-    fn new() -> Self {
+    fn new(idle_tx: Sender<idle::IdleEvent>, hotkey_tx: Sender<String>) -> Self {
         let cfg = config_store::load_config();
         let acpi = acpi::Acpi::new();
         let applied = acpi.get_profile().or_else(|| cfg.get_i64("acpi_profile"));
@@ -231,6 +245,12 @@ impl Runtime {
             cached_capabilities: None,
             cached_lamparray_diag: None,
             idle_reset_pending: false,
+            idle_monitor: None,
+            hotkeys: None,
+            idle_tx,
+            hotkey_tx,
+            lights_idle_ms: None,
+            last_idle_probe: f64::NEG_INFINITY,
             last_battery_info: battery::read_info(),
             battery_estimator: battery_estimator::BatteryEstimator::new(),
             last_battery_sample: f64::NEG_INFINITY,
@@ -293,6 +313,12 @@ impl Runtime {
             cached_capabilities: None,
             cached_lamparray_diag: None,
             idle_reset_pending: false,
+            idle_monitor: None,
+            hotkeys: None,
+            idle_tx: channel().0,
+            hotkey_tx: channel().0,
+            lights_idle_ms: None,
+            last_idle_probe: f64::NEG_INFINITY,
             last_battery_info: battery::BatteryInfo::default(),
             battery_estimator: battery_estimator::BatteryEstimator::new(),
             last_battery_sample: f64::NEG_INFINITY,
@@ -483,6 +509,7 @@ impl Runtime {
                 ),
                 ("pending_ac_profile".to_string(), Json::Null),
                 ("idle_dimmed".to_string(), Json::Bool(self.backlight.dimmed)),
+                ("lights_off".to_string(), Json::Bool(self.backlight.lights_off)),
                 ("gated_off".to_string(), Json::Bool(world::gate_gated())),
                 (
                     "transition_running".to_string(),
@@ -508,9 +535,11 @@ impl Runtime {
     fn apply_backlight(&self, action: Option<backlight::BacklightAction>) {
         let Some(action) = action else { return };
         let Some(keyboard) = hid::find_keyboard() else { return };
-        let lights_off = local_minute()
-            .map(|minute| backlight::lights_off_active(&self.cfg, minute))
-            .unwrap_or(self.backlight.lights_off);
+        // `reconcile_lights_off` is authoritative for `lights_off`: it already
+        // knows about manual overrides and the idle gate, so do not re-derive
+        // it from the wall clock here (that re-derivation is what used to
+        // stomp manual sets inside the window).
+        let lights_off = self.backlight.lights_off;
         match action {
             backlight::BacklightAction::Off => {
                 let _ = keyboard.set_rgb(0, 0, 0, 0);
@@ -528,7 +557,9 @@ impl Runtime {
 
     pub(crate) fn reconcile_lights_off(&mut self) {
         let Some(minute) = local_minute() else { return };
-        let action = backlight::reconcile_lights_off(&mut self.backlight, &self.cfg, minute);
+        let idle_ms = self.probe_lights_idle_ms();
+        let action =
+            backlight::reconcile_lights_off(&mut self.backlight, &self.cfg, minute, idle_ms);
         self.apply_backlight(action);
     }
 
@@ -697,6 +728,9 @@ impl Runtime {
             .copied()
             .find(|p| *p > current)
             .unwrap_or(0);
+        // A manual cycle > 0 wins over the lights-off window for the rest of
+        // it; cycling down to 0 clears the override and re-arms the schedule.
+        self.backlight.lights_off_manual = next > 0;
         let mut patch = vec![
             ("rgb_enabled".to_string(), JsonValue::Bool(next > 0)),
             (
@@ -1000,6 +1034,25 @@ impl Runtime {
         None
     }
 
+    /// Idle time for the lights-off window, milliseconds. The evdev monitor
+    /// is the primary source (Wayland-safe, exact, sees keyboard and
+    /// touchpad); without it, fall back to the cached Mutter/ScreenSaver
+    /// session probe. `None` means no backend answered; the window then
+    /// falls back to its legacy immediate force-off.
+    fn probe_lights_idle_ms(&mut self) -> Option<i64> {
+        if let Some(monitor) = &self.idle_monitor {
+            if monitor.running() {
+                return Some((monitor.idle_secs() * 1000.0) as i64);
+            }
+        }
+        let mono = monotonic();
+        if mono - self.last_idle_probe >= LIGHTS_OFF_IDLE_PROBE_SEC {
+            self.last_idle_probe = mono;
+            self.lights_idle_ms = self.session_idle_ms();
+        }
+        self.lights_idle_ms
+    }
+
     fn poll_fallback_idle(&mut self) {
         let Some(ms) = self.session_idle_ms() else {
             return;
@@ -1084,7 +1137,7 @@ fn main() {
     bridge(hotkey_rx, event_tx.clone(), wake.clone(), Event::Hotkey);
     bridge(sleep_rx, event_tx, wake.clone(), Event::Sleep);
 
-    let mut rt = Runtime::new();
+    let mut rt = Runtime::new(idle_tx, hotkey_tx);
     if let Some(ref w) = wake {
         rt.dgpu.set_wake(w.clone());
     }
@@ -1095,9 +1148,7 @@ fn main() {
     });
     rt.tray = sni::start("gigamate", "GigaMate starting…", activate);
     let mut ipc_server = ipc::IpcServer::start(ipc_tx, world::state_path());
-    let mut idle_monitor: Option<idle::IdleMonitor> = None;
-    let mut hotkeys: Option<hotkeys::HotkeyListener> = None;
-    sync_listeners(&mut rt, &mut idle_monitor, &mut hotkeys, &idle_tx, &hotkey_tx);
+    sync_listeners(&mut rt);
     let sleep_listener = sleep::SleepListener::start(sleep_tx);
     let ppd_stop = Arc::new(AtomicBool::new(false));
     let ppd_watcher = wake
@@ -1113,17 +1164,18 @@ fn main() {
     eprintln!("gigamate-core: started (version {VERSION})");
 
     while !STOP.load(Ordering::SeqCst) {
-        drain_events(&mut rt, &event_rx, &mut idle_monitor, &mut hotkeys);
+        drain_events(&mut rt, &event_rx);
         if rt.idle_reset_pending {
             rt.idle_reset_pending = false;
-            if let Some(monitor) = idle_monitor.as_ref() {
+            if let Some(monitor) = rt.idle_monitor.as_ref() {
                 monitor.reset_idle_timer();
             }
         }
 
         rt.poll();
-        sync_listeners(&mut rt, &mut idle_monitor, &mut hotkeys, &idle_tx, &hotkey_tx);
-        let idle_running = idle_monitor
+        sync_listeners(&mut rt);
+        let idle_running = rt
+            .idle_monitor
             .as_ref()
             .map(|monitor| monitor.running())
             .unwrap_or(false);
@@ -1225,7 +1277,7 @@ fn main() {
     if let Some(mut server) = ipc_server.take() {
         server.stop();
     }
-    if let Some(mut monitor) = idle_monitor.take() {
+    if let Some(mut monitor) = rt.idle_monitor.take() {
         monitor.stop();
     }
     ppd_stop.store(true, Ordering::SeqCst);
@@ -1233,7 +1285,7 @@ fn main() {
     if let Some(listener) = sleep_listener {
         drop(listener);
     }
-    if let Some(mut listener) = hotkeys.take() {
+    if let Some(mut listener) = rt.hotkeys.take() {
         listener.stop();
     }
     eprintln!("gigamate-core: stopping");
@@ -1241,12 +1293,7 @@ fn main() {
 
 /// Drain queued events. Returns true when at least one event was handled, so
 /// the caller can poll immediately instead of waiting out the poll interval.
-fn drain_events(
-    rt: &mut Runtime,
-    event_rx: &Receiver<Event>,
-    idle_monitor: &mut Option<idle::IdleMonitor>,
-    hotkeys: &mut Option<hotkeys::HotkeyListener>,
-) -> bool {
+fn drain_events(rt: &mut Runtime, event_rx: &Receiver<Event>) -> bool {
     let mut handled = false;
     while let Ok(event) = event_rx.try_recv() {
         handled = true;
@@ -1264,13 +1311,22 @@ fn drain_events(
             },
             Event::Idle(event) => match event {
                 idle::IdleEvent::Idle => {
-                    let ac = battery::read_info().ac_online;
-                    let action = backlight::on_idle(&mut rt.backlight, &rt.cfg, Some(ac));
-                    rt.apply_backlight(action);
+                    // Idle-dim only when the user opted in; the lights-off
+                    // window reconciles from the idle state either way.
+                    if cfg_bool(&rt.cfg, "idle_off_enabled", false) {
+                        let ac = battery::read_info().ac_online;
+                        let action = backlight::on_idle(&mut rt.backlight, &rt.cfg, Some(ac));
+                        rt.apply_backlight(action);
+                    }
+                    rt.reconcile_lights_off();
                 }
                 idle::IdleEvent::Active => {
                     let action = backlight::on_active(&mut rt.backlight, &rt.cfg);
                     rt.apply_backlight(action);
+                    // Fresh input: restore the light immediately when the
+                    // lights-off window had dimmed it, without waiting for
+                    // the next poll tick.
+                    rt.reconcile_lights_off();
                 }
             },
             Event::Hotkey(action) => match action.as_str() {
@@ -1282,17 +1338,27 @@ fn drain_events(
             Event::Sleep(event) => match event {
                 sleep::SleepEvent::Prepare => {
                     rt.suspended = true;
-                    if let Some(monitor) = idle_monitor.as_mut() {
+                    if let Some(mut monitor) = rt.idle_monitor.take() {
                         monitor.stop();
                     }
-                    *idle_monitor = None;
-                    if let Some(mut listener) = hotkeys.take() {
+                    if let Some(mut listener) = rt.hotkeys.take() {
                         listener.stop();
                     }
                     rt.idle_sig = None;
                     rt.reload_config();
                     // `sleep_handler._do_suspend`: managed backlight goes dark.
+                    // The lights-off window also force-offs right before sleep
+                    // regardless of idle (a suspended machine is unattended);
+                    // a manual override still wins, and resume restores the
+                    // light only when the user is active.
                     if cfg_bool(&rt.cfg, "startup_apply", false) {
+                        rt.apply_backlight(Some(backlight::BacklightAction::Off));
+                    } else if local_minute()
+                        .map(|m| backlight::lights_off_active(&rt.cfg, m))
+                        .unwrap_or(false)
+                        && !rt.backlight.lights_off_manual
+                    {
+                        rt.backlight.lights_off = true;
                         rt.apply_backlight(Some(backlight::BacklightAction::Off));
                     }
                     let source = usbc_sysfs::detect_power_source();
@@ -1313,6 +1379,10 @@ fn drain_events(
                     // re-read the AML blob and re-apply opted-in settings.
                     rt.profiles = profiles::discover();
                     rt.reload_config();
+                    // Restart the listeners before the hardware pass: the
+                    // lights-off window restores on resume only when the
+                    // user is active, and that needs a live idle source.
+                    sync_listeners(rt);
                     rt.apply_hardware(true);
                     rt.apply_profile_if_needed(cfg_bool(&rt.cfg, "sync_system_power", false));
                     if rt.backlight.dimmed {
@@ -1320,6 +1390,9 @@ fn drain_events(
                         rt.apply_backlight(action);
                     }
                     rt.idle_sig = None;
+                    // The pre-suspend idle reading is stale; re-probe so the
+                    // lights-off window restores on an active user.
+                    rt.last_idle_probe = f64::NEG_INFINITY;
                     rt.hotkey_specs = None;
                     rt.last_idle_attempt = f64::NEG_INFINITY;
                     rt.last_hotkey_attempt = f64::NEG_INFINITY;
@@ -1350,59 +1423,56 @@ fn drain_events(
 
 /// (Re)start the idle and hotkey listeners when their config changes, and
 /// retry when a device was missing at boot (`_init_idle` / `_init_hotkeys`).
-fn sync_listeners(
-    rt: &mut Runtime,
-    idle_monitor: &mut Option<idle::IdleMonitor>,
-    hotkeys: &mut Option<hotkeys::HotkeyListener>,
-    idle_tx: &Sender<idle::IdleEvent>,
-    hotkey_tx: &Sender<String>,
-) {
+fn sync_listeners(rt: &mut Runtime) {
     let sig = idle_signature(&rt.cfg);
     if rt.idle_sig != Some(sig) {
         rt.idle_sig = Some(sig);
-        if let Some(mut monitor) = idle_monitor.take() {
+        if let Some(mut monitor) = rt.idle_monitor.take() {
             monitor.stop();
         }
         if rt.suspended {
-            *idle_monitor = None;
+            rt.idle_monitor = None;
             rt.last_idle_attempt = monotonic();
         } else {
-            *idle_monitor = start_idle(&rt.cfg, idle_tx.clone());
+            rt.idle_monitor = start_idle(&rt.cfg, rt.idle_tx.clone());
             rt.last_idle_attempt = monotonic();
         }
     }
-    let idle_running = idle_monitor
+    let idle_running = rt
+        .idle_monitor
         .as_ref()
         .map(|monitor| monitor.running())
         .unwrap_or(false);
-    let idle_enabled = cfg_bool(&rt.cfg, "idle_off_enabled", false);
-    if !rt.suspended && idle_enabled && !idle_running && monotonic() - rt.last_idle_attempt >= 30.0
+    let idle_wanted = cfg_bool(&rt.cfg, "idle_off_enabled", false)
+        || backlight::lights_off_idle_gated(&rt.cfg);
+    if !rt.suspended && idle_wanted && !idle_running && monotonic() - rt.last_idle_attempt >= 30.0
     {
         rt.last_idle_attempt = monotonic();
-        if let Some(mut monitor) = idle_monitor.take() {
+        if let Some(mut monitor) = rt.idle_monitor.take() {
             monitor.stop();
         }
-        *idle_monitor = start_idle(&rt.cfg, idle_tx.clone());
+        rt.idle_monitor = start_idle(&rt.cfg, rt.idle_tx.clone());
     }
 
-    let hotkeys_running = hotkeys
+    let hotkeys_running = rt
+        .hotkeys
         .as_ref()
         .map(|listener| listener.running())
         .unwrap_or(false);
     let specs = hotkeys::specs_from_cfg(&rt.cfg);
     if rt.hotkey_specs.as_ref() != Some(&specs) {
         rt.hotkey_specs = Some(specs.clone());
-        if let Some(mut listener) = hotkeys.take() {
+        if let Some(mut listener) = rt.hotkeys.take() {
             listener.stop();
         }
-        *hotkeys = hotkeys::HotkeyListener::start(specs, hotkey_tx.clone());
+        rt.hotkeys = hotkeys::HotkeyListener::start(specs, rt.hotkey_tx.clone());
         rt.last_hotkey_attempt = monotonic();
     } else if !rt.suspended && !hotkeys_running && monotonic() - rt.last_hotkey_attempt >= 30.0 {
         rt.last_hotkey_attempt = monotonic();
-        if let Some(mut listener) = hotkeys.take() {
+        if let Some(mut listener) = rt.hotkeys.take() {
             listener.stop();
         }
-        *hotkeys = hotkeys::HotkeyListener::start(specs, hotkey_tx.clone());
+        rt.hotkeys = hotkeys::HotkeyListener::start(specs, rt.hotkey_tx.clone());
     }
 }
 
@@ -1414,6 +1484,7 @@ fn idle_signature(cfg: &JsonValue) -> IdleSignature {
         cfg_bool(cfg, "idle_internal_only", false),
         vid.0,
         vid.1,
+        backlight::lights_off_idle_gated(cfg),
     )
 }
 
@@ -1430,7 +1501,10 @@ fn idle_usb_id(cfg: &JsonValue) -> (u16, u16) {
 }
 
 fn idle_config_from(cfg: &JsonValue) -> Option<idle::IdleConfig> {
-    if !cfg_bool(cfg, "idle_off_enabled", false) {
+    // The monitor serves the idle-dim feature and the lights-off window;
+    // start it when either is active (the window needs real input idle time
+    // even where no session D-Bus idle API exists, e.g. KDE Wayland).
+    if !cfg_bool(cfg, "idle_off_enabled", false) && !backlight::lights_off_idle_gated(cfg) {
         return None;
     }
     Some(idle::IdleConfig {

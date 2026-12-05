@@ -545,6 +545,14 @@ impl IdleMonitor {
                 .map(|timer| !timer.is_finished())
                 .unwrap_or(false)
     }
+
+    /// Seconds since the last input event across the watched devices
+    /// (keyboard, touchpad, ...). Counts from monitor start before the first
+    /// event, so a freshly started monitor reads as "user just active".
+    pub fn idle_secs(&self) -> f64 {
+        let state = self.shared.lock();
+        (self.shared.now() - state.last_activity).max(0.0)
+    }
 }
 
 impl Drop for IdleMonitor {

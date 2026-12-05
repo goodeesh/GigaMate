@@ -886,6 +886,10 @@ pub(crate) fn handle_rpc(rt: &mut Runtime, cmd: &str, payload: &JsonValue) -> St
         "rgb.set" => {
             let hex = payload.get_str("hex").unwrap_or("#ffffff");
             let pct = payload.get_i64("pct").unwrap_or(100).clamp(0, 100);
+            // Manual command wins over the lights-off window for the rest of
+            // the window; must be set before reconcile so the schedule does
+            // not stomp the colour back off.
+            rt.backlight.lights_off_manual = pct > 0;
             let mut patch = vec![("rgb_enabled".to_string(), JsonValue::Bool(pct > 0))];
             if pct > 0 {
                 patch.push(("rgb_hex".to_string(), JsonValue::Str(hex.to_string())));
@@ -914,6 +918,8 @@ pub(crate) fn handle_rpc(rt: &mut Runtime, cmd: &str, payload: &JsonValue) -> St
             JsonValue::obj(vec![("ok", JsonValue::Bool(ok))]).render()
         }
         "rgb.off" => {
+            // A manual off re-arms the lights-off window schedule.
+            rt.backlight.lights_off_manual = false;
             let _ = config_store::patch_config(&JsonValue::obj(vec![(
                 "rgb_enabled",
                 JsonValue::Bool(false),

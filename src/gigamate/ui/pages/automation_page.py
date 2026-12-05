@@ -790,7 +790,7 @@ class AutomationPage(QWidget):
 
         self.lights_off_row = M3SwitchRow(
             "Daily lights-off window",
-            "Force the backlight off between these local times. Overnight windows are supported; equal times disable the window.",
+            "Dark at night while the laptop is unattended — the counterpart of the keep-on-AC rule. The backlight goes off after 4 min without input; touching the keyboard or touchpad lights it back up instantly, and a manual colour or brightness change wins until the window ends.",
             checked=bool(self.cfg.get("lights_off_enabled", False)),
         )
         self.lights_off_row.switch.toggled.connect(self._on_lights_off_toggled)
