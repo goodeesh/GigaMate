@@ -91,7 +91,7 @@ if [[ "${CARGO_OFFLINE:-0}" == "1" ]]; then
 fi
 CARGO_ARGS+=(--workspace --manifest-path rust/Cargo.toml --target-dir "$RUST_TARGET")
 ( cd "$REPO_ROOT" && GIGAMATE_VERSION="$VERSION" cargo "${CARGO_ARGS[@]}" >/dev/null )
-for helper in gigamate-dgpu-gate gigamate-dgpu-nvml gigamate-repair; do
+for helper in gigamate-dgpu-gate gigamate-dgpu-nvml gigamate-repair gigamate-telemetry; do
     install -Dm0755 "$RUST_TARGET/release/$helper" "$APP/usr/lib/gigamate/$helper"
 done
 install -Dm0755 "$RUST_TARGET/release/gigamate" "$APP/usr/bin/gigamate"
@@ -116,7 +116,7 @@ for rule in 70-gigamate.rules 99-gigamate-dgpu-ac.rules 99-gigamate-smartshift.r
 done
 
 # 7. Polkit actions
-for policy in org.gigamate.dgpu.policy org.gigamate.dgpu-gate.policy org.gigamate.repair.policy; do
+for policy in org.gigamate.dgpu.policy org.gigamate.dgpu-gate.policy org.gigamate.repair.policy org.gigamate.telemetry.policy; do
     install -Dm0644 "$REPO_ROOT/data/$policy" "$APP/usr/share/polkit-1/actions/$policy"
 done
 

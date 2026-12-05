@@ -6,6 +6,7 @@ polkit.addRule(function(action, subject) {
         if (action.id == "org.gigamate.dgpu.control" ||
             action.id == "org.gigamate.dgpu-gate.control" ||
             action.id == "org.gigamate.repair.driver" ||
+            action.id == "org.gigamate.telemetry.read" ||
             (action.id == "org.freedesktop.systemd1.manage-units" &&
              action.lookup("unit") == "nvidia-powerd.service")) {
             return polkit.Result.YES;
