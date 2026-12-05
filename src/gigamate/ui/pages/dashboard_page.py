@@ -443,7 +443,7 @@ class DashboardPage(QWidget):
             self.cpu_fan_val,
             self.cpu_fan_sub,
             self.cpu_fan_sparkline,
-        ) = self._make_live_tile("CPU FAN", "CPU", "RPM", 0, 6000, 0, 6000)
+        ) = self._make_live_tile("CPU FAN", "CPU", "", 0, 6000, 0, 6000)
 
         (
             self.gpu_fan_tile,
@@ -452,7 +452,7 @@ class DashboardPage(QWidget):
             self.gpu_fan_val,
             self.gpu_fan_sub,
             self.gpu_fan_sparkline,
-        ) = self._make_live_tile("GPU FAN", "GPU", "RPM", 0, 6000, 0, 6000)
+        ) = self._make_live_tile("GPU FAN", "GPU", "", 0, 6000, 0, 6000)
 
         # 3. Power Envelope Tile
         self.power_card = M3Card()
