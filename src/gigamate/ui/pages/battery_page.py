@@ -202,7 +202,8 @@ class BatteryPage(QWidget):
         h_layout.addWidget(h_title)
 
         self.health_grid = M3ResponsiveGrid(
-            wide_cols=3, narrow_cols=1, breakpoint=500, h_spacing=12, v_spacing=12
+            wide_cols=3, narrow_cols=1, breakpoint=500, h_spacing=12, v_spacing=12,
+            tiers=[(1200, 3), (760, 2), (0, 1)],
         )
 
         # Tile 1: Health Arc Gauge + Full vs Design Wh + health_label

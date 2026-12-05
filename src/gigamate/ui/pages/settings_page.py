@@ -480,6 +480,7 @@ class SettingsPage(QWidget):
             wide_cols=3,
             narrow_cols=2,
             breakpoint=620,
+            tiers=[(1400, 3), (800, 2), (0, 1)],
             h_spacing=12,
             v_spacing=12,
         )

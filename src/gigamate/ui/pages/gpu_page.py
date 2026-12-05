@@ -1555,7 +1555,10 @@ class GpuPage(QWidget):
         self.vf_curve = VfCurveWidget()
         box.addWidget(self.vf_curve)
 
-        grid = M3ResponsiveGrid(wide_cols=3, narrow_cols=1, breakpoint=560, h_spacing=12, v_spacing=12)
+        grid = M3ResponsiveGrid(
+            wide_cols=3, narrow_cols=1, breakpoint=560, h_spacing=12, v_spacing=12,
+            tiers=[(1400, 3), (900, 2), (0, 1)],
+        )
 
         # ── Column 1: V/F Curve Offset ──
         uv_col = QFrame()

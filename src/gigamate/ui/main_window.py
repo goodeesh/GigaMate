@@ -547,10 +547,7 @@ class MainWindow(QMainWindow):
             self.page_automation,
             self.page_settings,
         )):
-            area = self._wrap_scrollable(
-                page,
-                max_width=None if page is self.page_dashboard else 1140,
-            )
+            area = self._wrap_scrollable(page)
             self.stack.addWidget(area)
             self._pages_by_idx[idx] = page
             self._scroll_by_idx[idx] = area
@@ -694,9 +691,8 @@ class MainWindow(QMainWindow):
         overlay.hide_overlay()
 
     @staticmethod
-    def _wrap_scrollable(page: QWidget, max_width: Optional[int] = 1140) -> QScrollArea:
-        """Put ``page`` in a scrollable viewport; ``max_width=None`` lets the
-        page fill the window (used by the fluid Overview layout)."""
+    def _wrap_scrollable(page: QWidget, max_width: Optional[int] = None) -> QScrollArea:
+        """Put ``page`` in a fluid, gutter-padded scrollable viewport."""
         page.setMaximumWidth(max_width if max_width is not None else 16777215)
         page.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
 
@@ -706,9 +702,7 @@ class MainWindow(QMainWindow):
         h_layout = QHBoxLayout(container)
         h_layout.setContentsMargins(0, 0, 0, 0)
         h_layout.setSpacing(0)
-        # Fluid pages (no cap) keep a small gutter; capped pages stay centered.
-        if max_width is None:
-            h_layout.setContentsMargins(12, 0, 12, 0)
+        h_layout.setContentsMargins(12, 0, 12, 0)
         h_layout.addSpacerItem(
             QSpacerItem(0, 0, QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
         )
