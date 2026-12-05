@@ -195,6 +195,18 @@ if [ -f /usr/share/polkit-1/actions/org.gigamate.dgpu.policy ]; then
     info "dGPU polkit action removed."
 fi
 
+# --- Remove telemetry helper + polkit policy ---
+if [ -e /usr/lib/gigamate/gigamate-telemetry ]; then
+    info "Removing telemetry helper (needs sudo)..."
+    sudo rm -f /usr/lib/gigamate/gigamate-telemetry
+    info "Telemetry helper removed."
+fi
+[ -d /usr/lib/gigamate ] && sudo rmdir /usr/lib/gigamate 2>/dev/null || true
+if [ -f /usr/share/polkit-1/actions/org.gigamate.telemetry.policy ]; then
+    sudo rm -f /usr/share/polkit-1/actions/org.gigamate.telemetry.policy
+    info "Telemetry polkit action removed."
+fi
+
 # --- GPU power (nvidia-powerd) ---
 # install.sh enables nvidia-powerd on Gigabyte + NVIDIA laptops for Dynamic
 # Boost. We deliberately leave it enabled on uninstall (it benefits GPU

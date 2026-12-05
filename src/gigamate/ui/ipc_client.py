@@ -110,8 +110,17 @@ def is_daemon_running() -> bool:
 # ── Read & Discovery Endpoints (Part 1) ──
 
 
-def snapshot() -> Dict[str, Any]:
-    return rpc("snapshot", timeout=5.0)
+def snapshot(overview: Optional[bool] = None) -> Dict[str, Any]:
+    """Fetch the live snapshot.
+
+    `overview` reports the dashboard's foreground state to the core daemon so
+    it can gate the live power/thermal meter; it is omitted entirely when the
+    caller has no opinion (core then keeps the last lease).
+    """
+    extra: Dict[str, Any] = {}
+    if overview is not None:
+        extra["overview"] = bool(overview)
+    return rpc("snapshot", timeout=5.0, **extra)
 
 
 def state_dump() -> Dict[str, Any]:

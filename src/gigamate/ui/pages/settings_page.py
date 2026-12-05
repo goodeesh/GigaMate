@@ -44,6 +44,7 @@ from ..widgets import (
     M3ResponsiveGrid,
     M3SegmentButton,
     M3StatusPill,
+    M3SwitchRow,
 )
 
 _PROFILE_NAMES = PROFILE_NAMES
@@ -259,6 +260,28 @@ class SettingsPage(QWidget):
         layout.addWidget(self.profiles_card)
         self._sections: Dict[str, QWidget] = {"visible_profiles": self.profiles_card}
 
+        # ── Card 1b: Overview Telemetry (opt-in live measured power) ──
+        self.overview_card = M3Card()
+        o_layout = QVBoxLayout(self.overview_card)
+        o_layout.setContentsMargins(20, 18, 20, 18)
+        o_layout.setSpacing(10)
+        o_layout.addLayout(
+            self._make_card_header(
+                "Overview Telemetry",
+                "Opt-in live measured power and dGPU thermals. The dGPU part is gated so it never wakes a sleeping GPU.",
+            )
+        )
+        self.overview_dgpu_row = M3SwitchRow(
+            "dGPU temperature & power",
+            "Only while the Overview is open (not minimized), on AC, and when the dGPU is already "
+            "awake. Reading keeps the dGPU awake until you leave the Overview. Never shown in the tray. "
+            "CPU package power has no wake cost and is always shown on the Overview.",
+            checked=bool(self.cfg.get("overview_dgpu_telemetry_enabled", False)),
+        )
+        self.overview_dgpu_row.switch.toggled.connect(self._on_overview_dgpu_telemetry_toggled)
+        o_layout.addWidget(self.overview_dgpu_row)
+        layout.addWidget(self.overview_card)
+
         # ── Card 2: Input & Desktop Shortcuts ──
         shortcuts_card = M3Card()
         sh_layout = QVBoxLayout(shortcuts_card)
@@ -457,6 +480,7 @@ class SettingsPage(QWidget):
             wide_cols=3,
             narrow_cols=2,
             breakpoint=620,
+            tiers=[(1400, 3), (800, 2), (0, 1)],
             h_spacing=12,
             v_spacing=12,
         )
@@ -490,6 +514,10 @@ class SettingsPage(QWidget):
         layout.addStretch()
 
         self.reload_from_config()
+
+    def _on_overview_dgpu_telemetry_toggled(self, checked: bool) -> None:
+        self.cfg["overview_dgpu_telemetry_enabled"] = bool(checked)
+        ipc_client.patch_config({"overview_dgpu_telemetry_enabled": bool(checked)})
 
     def _all_discovered_profiles(self) -> list[tuple[int, str]]:
         try:

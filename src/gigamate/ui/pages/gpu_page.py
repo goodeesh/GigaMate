@@ -47,7 +47,6 @@ from gigamate.ui import icons, ipc_client
 from ..constants import (
     DGPU_DISCLAIMER_TEXT,
     DGPU_DISCLAIMER_TITLE,
-    DGPU_MAX_CLOCK_HEADROOM,
     DGPU_MAX_CLOCK_MHZ,
     DGPU_MAX_CLOCK_SPAN,
     DGPU_MAX_OFFSET_MHZ,
@@ -289,7 +288,7 @@ class GpuPage(QWidget):
         self._recompute_normal_max()
 
     def _recompute_normal_max(self, force: bool = False) -> None:
-        """Track the highest reported GPU max clock and add headroom."""
+        """Track the highest reported GPU max clock; stock is the slider maximum."""
         _ = force
         prev_range = (self._normal_min, self._normal_max)
         ceiling = (
@@ -305,10 +304,23 @@ class GpuPage(QWidget):
             self._observed_ceiling = max(self._observed_ceiling, ceiling_int)
         if self._observed_ceiling <= 0:
             self._observed_ceiling = 3000  # sensible fallback if unreadable
-        self._normal_max = self._observed_ceiling + DGPU_MAX_CLOCK_HEADROOM
-        self._normal_min = max(300, self._observed_ceiling - DGPU_MAX_CLOCK_SPAN)
-        if (self._normal_min, self._normal_max) != prev_range and hasattr(self, "max_slider"):
-            self.max_slider.setRange(self._normal_min, self._normal_max)
+        # Stock (unlocked) is the far end of the slider; caps occupy the
+        # range below the observed ceiling. Saved caps above it still widen
+        # the effective maximum in `_read_published`.
+        new_max = self._observed_ceiling
+        new_min = max(300, self._observed_ceiling - DGPU_MAX_CLOCK_SPAN)
+        if (new_min, new_max) == prev_range:
+            return
+        if hasattr(self, "max_slider") and self.max_slider.isSliderDown():
+            # A probe that changes the observed ceiling mid-drag must not
+            # move the handle or commit the range; the next tick applies it
+            # on release.
+            return
+        self._normal_min, self._normal_max = new_min, new_max
+        if hasattr(self, "max_slider"):
+            # Saved caps above the new ceiling still widen the effective
+            # maximum in `_read_published`.
+            self.max_slider.setRange(new_min, new_max)
             self._max_cfg_key = None
 
     def _mem_offset(self) -> int:
@@ -1555,7 +1567,10 @@ class GpuPage(QWidget):
         self.vf_curve = VfCurveWidget()
         box.addWidget(self.vf_curve)
 
-        grid = M3ResponsiveGrid(wide_cols=3, narrow_cols=1, breakpoint=560, h_spacing=12, v_spacing=12)
+        grid = M3ResponsiveGrid(
+            wide_cols=3, narrow_cols=1, breakpoint=560, h_spacing=12, v_spacing=12,
+            tiers=[(1400, 3), (900, 2), (0, 1)],
+        )
 
         # ── Column 1: V/F Curve Offset ──
         uv_col = QFrame()

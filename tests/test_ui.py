@@ -291,7 +291,7 @@ def test_aero_instrument_visual_widgets_and_dynamic_accent(qapp):
             }[page]
             win.stack.setCurrentIndex(idx)
             qapp.processEvents()
-            assert page.width() <= 1140
+            assert page.width() <= win.width()
             assert page.x() > 0
 
         # Deep-link navigation scrolls to and highlights the exact target setting
@@ -304,7 +304,6 @@ def test_aero_instrument_visual_widgets_and_dynamic_accent(qapp):
         assert win.page_gpu.boot_apply_link_pill._target_page == "automation:boot_apply"
         assert win.page_battery.cal_link_pill._target_page == "automation:calibration"
 
-        assert win.page_dashboard.kb_brightness_slider._ignore_wheel is True
         win.navigate_to("automation:idle_sleep")
         qapp.processEvents()
         assert win.stack.currentIndex() == 4

@@ -4,6 +4,7 @@ mod acpi;
 mod automation;
 mod backlight;
 mod battery;
+mod battery_estimator;
 mod cpu_power;
 mod cpu_topology;
 mod dgpu;
@@ -21,6 +22,7 @@ mod profiles;
 mod rpc;
 mod sleep;
 mod sni;
+mod telemetry;
 mod updates;
 mod usbc;
 mod usbc_sysfs;
@@ -150,6 +152,7 @@ pub(crate) struct Runtime {
     pub(crate) power_supply_dir: PathBuf,
     pub(crate) usbc: usbc::Usbc,
     pub(crate) dgpu: dgpu::DgpuCoordinator,
+    pub(crate) meter: telemetry::PowerMeter,
     pub(crate) ecores: cpu_power::EfficiencyCoreController,
     pub(crate) profiles: Vec<profiles::ProfileInfo>,
     pub(crate) latest_version: Option<String>,
@@ -178,6 +181,10 @@ pub(crate) struct Runtime {
     pub(crate) cached_lamparray_diag: Option<JsonValue>,
     pub(crate) idle_reset_pending: bool,
     pub(crate) last_battery_info: battery::BatteryInfo,
+    /// Overview battery rate/ETA state (kept in the core so UI restarts
+    /// never reset the smoothing window).
+    pub(crate) battery_estimator: battery_estimator::BatteryEstimator,
+    last_battery_sample: f64,
 }
 
 /// The config values that decide whether the idle monitor must be restarted.
@@ -196,6 +203,7 @@ impl Runtime {
             power_supply_dir: PathBuf::from("/sys/class/power_supply"),
             usbc: usbc::Usbc::new(),
             dgpu: dgpu::DgpuCoordinator::new(),
+            meter: telemetry::PowerMeter::new(),
             ecores: cpu_power::EfficiencyCoreController::new(cpu_topology::discover()),
             profiles: profiles::discover(),
             latest_version: None,
@@ -224,6 +232,8 @@ impl Runtime {
             cached_lamparray_diag: None,
             idle_reset_pending: false,
             last_battery_info: battery::read_info(),
+            battery_estimator: battery_estimator::BatteryEstimator::new(),
+            last_battery_sample: f64::NEG_INFINITY,
         };
         rt.reload_config();
         // Startup apply: the EC may have reset to firmware defaults while the
@@ -244,6 +254,7 @@ impl Runtime {
             power_supply_dir,
             usbc: usbc::Usbc::new(),
             dgpu: dgpu::DgpuCoordinator::new_for_test(),
+            meter: telemetry::PowerMeter::new(),
             ecores: cpu_power::EfficiencyCoreController::new(cpu_topology::CpuTopology::default()),
             profiles: vec![
                 profiles::ProfileInfo {
@@ -283,6 +294,8 @@ impl Runtime {
             cached_lamparray_diag: None,
             idle_reset_pending: false,
             last_battery_info: battery::BatteryInfo::default(),
+            battery_estimator: battery_estimator::BatteryEstimator::new(),
+            last_battery_sample: f64::NEG_INFINITY,
         }
     }
 
@@ -731,6 +744,24 @@ impl Runtime {
         state
     }
 
+    /// Overview live-telemetry gate: `foreground` is `Some(bool)` when the
+    /// dashboard reported its state with the `snapshot` RPC (only `Some(true)`
+    /// refreshes the lease; `Some(false)` clears it). `None` re-evaluates
+    /// AC/profile/config/suspend changes only.
+    pub(crate) fn sync_power_meter(&mut self, foreground: Option<bool>) {
+        let now = monotonic();
+        if let Some(fg) = foreground {
+            self.meter.set_foreground(fg, now);
+        }
+        self.meter.sync(
+            &self.cfg,
+            self.last_battery_info.ac_online,
+            self.suspended,
+            now,
+        );
+        self.meter.poll(now);
+    }
+
     fn poll(&mut self) {
         let now = wall_now();
         let mono = monotonic();
@@ -806,6 +837,26 @@ impl Runtime {
                 // Top-up start writes 100 %, finish/timeout restores the cap.
                 self.reconcile_charge_limit(false);
             }
+        }
+
+        // Overview battery estimator: one median/EMA tick per 15 s (a power
+        // scan plus a single `voltage_now` read, battery only).
+        if !transitioning && mono - self.last_battery_sample >= POLL_BATTERY_SEC {
+            self.last_battery_sample = mono;
+            let target_pct = if cfg_bool(&self.cfg, "charge_limit_enabled", false) {
+                cfg_i64(&self.cfg, "charge_limit", 80).clamp(40, 100)
+            } else {
+                100
+            };
+            self.battery_estimator.sample(
+                now,
+                discovery::read_battery_power_w(),
+                &info.status,
+                info.capacity,
+                info.charge_full,
+                battery_estimator::read_voltage_uv(&info.name),
+                target_pct,
+            );
         }
 
         // Gate transitions own the ACPI/EC: park any AC target meanwhile.
@@ -888,6 +939,10 @@ impl Runtime {
             self.last_dgpu_tick = mono;
             self.dgpu.tick(&self.cfg, &self.acpi, mono);
         }
+
+        // Overview live-telemetry meter: keep the helper in sync with AC,
+        // profile, config and suspend changes; drain its samples.
+        self.sync_power_meter(None);
 
         // Tooltip + tray icon.
         let tooltip = self.tooltip();
@@ -1165,6 +1220,7 @@ fn main() {
     };
     rt.usbc.shutdown(&mut io, &rt.cfg);
     rt.ecores.cleanup();
+    rt.meter.shutdown();
 
     if let Some(mut server) = ipc_server.take() {
         server.stop();

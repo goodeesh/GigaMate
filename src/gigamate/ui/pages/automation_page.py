@@ -53,6 +53,7 @@ from ..styles import dialog_stylesheet
 from ..theme import THEME
 from ..widgets import (
     M3Banner,
+    M3ResponsiveGrid,
     M3Card,
     M3ComboBox,
     M3IconHelpButton,
@@ -491,14 +492,16 @@ class AutomationPage(QWidget):
         ac_layout.addWidget(mode_lbl)
 
         self._ac_mode_cards: Dict[str, _AcModeCard] = {}
-        cards_row = QHBoxLayout()
-        cards_row.setSpacing(10)
+        self._ac_mode_grid = M3ResponsiveGrid(
+            wide_cols=3, narrow_cols=1, breakpoint=760,
+            tiers=[(1200, 3), (760, 2), (0, 1)],
+        )
         for key, title, subtitle, tooltip in _AC_MODES:
             card = _AcModeCard(key, title, subtitle, tooltip)
             card.clicked.connect(lambda k=key: self._set_ac_mode(k, persist=True))
             self._ac_mode_cards[key] = card
-            cards_row.addWidget(card, 1)
-        ac_layout.addLayout(cards_row)
+            self._ac_mode_grid.addWidget(card)
+        ac_layout.addWidget(self._ac_mode_grid)
 
         self.ac_mode_desc_lbl = QLabel("")
         self.ac_mode_desc_lbl.setWordWrap(True)
