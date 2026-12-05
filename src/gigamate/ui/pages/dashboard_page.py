@@ -79,18 +79,16 @@ class DashboardPage(QWidget):
         self.timer.start(1500)
 
     def _telemetry_foreground(self) -> bool:
-        """Whether the Overview is in front of the user right now.
+        """Whether the Overview is on screen right now.
 
         The core daemon uses this to gate the live power/thermal meter: it
         must never sample (and so never keep the dGPU awake) while the page is
-        hidden, the window is minimized or another window has focus.
+        hidden or the window is minimized. Window *focus* is deliberately NOT
+        required, so the meter keeps running while a fullscreen game covers
+        the Center (e.g. on a second monitor, or for a quick glance).
         """
         window = self.window()
-        return bool(
-            self.isVisible()
-            and self.isActiveWindow()
-            and not window.isMinimized()
-        )
+        return bool(self.isVisible() and not window.isMinimized())
 
     def _on_telemetry_tick(self) -> None:
         """Timer entry point that skips work while the page is hidden or switching."""
@@ -128,6 +126,8 @@ class DashboardPage(QWidget):
         self._accent_hex = accent_hex
         if hasattr(self, "cpu_sparkline"):
             self.cpu_sparkline.set_color(accent_hex)
+        if hasattr(self, "gpu_sparkline"):
+            self.gpu_sparkline.set_color(accent_hex)
         if hasattr(self, "active_profile_pill"):
             self.active_profile_pill.setStyleSheet(
                 f"color: {accent_hex}; background-color: {THEME.surface_container_high}; "
@@ -447,6 +447,12 @@ class DashboardPage(QWidget):
             f"color: {THEME.on_surface}; font-size: 16px; font-weight: 700; background: transparent;"
         )
         gpu_l.addWidget(self.gpu_status_val)
+
+        # Live dGPU temperature history (gated telemetry: only fed while the
+        # meter reports values; frozen in place while asleep, cleared when the
+        # GPU is gated/absent).
+        self.gpu_sparkline = SparklineWidget(min_val=30.0, max_val=95.0)
+        gpu_l.addWidget(self.gpu_sparkline)
 
         gpu_btn_row = QHBoxLayout()
         gpu_btn_row.setSpacing(8)
@@ -953,6 +959,7 @@ class DashboardPage(QWidget):
             )
             self.btn_gpu_on.setEnabled(False)
             self.btn_gpu_off.setEnabled(False)
+            self.gpu_sparkline.set_data([])
             return
 
         on_ac = bool(ac_online) if ac_online is not None else True
@@ -981,12 +988,18 @@ class DashboardPage(QWidget):
         if gated:
             self.gpu_status_val.setText("Off (0 W · Gated)")
             color = THEME.gated
+            self.gpu_sparkline.set_data([])
         elif runtime_status == "suspended":
             self.gpu_status_val.setText("Asleep (D3cold)")
             color = THEME.success
         else:
             self.gpu_status_val.setText(f"Active (D0){live_suffix}")
             color = THEME.on_surface_muted if live_muted else THEME.warning
+            if dgpu_temp is not None:
+                try:
+                    self.gpu_sparkline.push(float(dgpu_temp))
+                except (TypeError, ValueError):
+                    pass
         self.gpu_status_val.setStyleSheet(
             f"color: {color}; font-size: 16px; font-weight: 700; background: transparent;"
         )
