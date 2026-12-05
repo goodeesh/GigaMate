@@ -1,0 +1,11 @@
+[package]
+name = "telemetry-helper"
+version.workspace = true
+edition = "2021"
+
+[dependencies]
+gigamate-common = { path = "../common" }
+
+[[bin]]
+name = "gigamate-telemetry"
+path = "src/main.rs"

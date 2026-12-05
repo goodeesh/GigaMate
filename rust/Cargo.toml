@@ -1,5 +1,5 @@
 [workspace]
-members = ["common", "gate-helper", "nvml-helper", "repair-helper", "core", "cli"]
+members = ["common", "gate-helper", "nvml-helper", "repair-helper", "telemetry-helper", "core", "cli"]
 resolver = "2"
 
 [workspace.package]
