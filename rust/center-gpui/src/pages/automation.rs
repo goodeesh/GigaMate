@@ -1475,13 +1475,6 @@ impl CenterApp {
                             }),
                         )),
                 );
-            } else {
-                ac = ac.child(ui::banner(
-                    "GigaMate is the sole AC/Battery controller",
-                    "Other power managers are paused or absent; GigaMate manages AC and Battery transitions directly.",
-                    Tone::Accent,
-                    &t,
-                ));
             }
         } else if s
             .power_info
@@ -1523,12 +1516,29 @@ impl CenterApp {
         }
 
         if is_switch && (s.dgpu_mode == "auto" || s.dgpu_mode == "eco") {
-            ac = ac.child(ui::banner(
-                "Battery profile guard active",
-                "Performance & Gaming are locked for On Battery while dGPU Auto-Gate is active (they require NVIDIA Dynamic Boost). On AC Power, the dGPU wakes first and then applies your AC target.",
-                Tone::Warning,
-                &t,
-            ));
+            ac = ac.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .px(px(10.0))
+                    .py(px(6.0))
+                    .rounded(px(8.0))
+                    .bg(rgb(t.surface_container_high))
+                    .border_1()
+                    .border_color(rgb(t.outline_variant))
+                    .child(ui::icon("icons/info.svg", 13.0, t.text_muted))
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(px(11.5))
+                            .text_color(rgb(t.text_secondary))
+                            .child(
+                                "Battery profile guard: Performance & Gaming are locked on battery while dGPU Auto-Gate is active.",
+                            ),
+                    ),
+            );
         }
 
         if is_switch {
