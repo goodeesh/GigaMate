@@ -30,6 +30,8 @@ pub fn card(t: &ThemeTokens) -> Div {
     div()
         .flex()
         .flex_col()
+        .w_full()
+        .min_w(px(0.0))
         .gap_3()
         .p(px(16.0))
         .rounded(px(14.0))
@@ -219,6 +221,7 @@ pub fn banner(
         .flex_col()
         .gap_1()
         .flex_1()
+        .min_w(px(0.0))
         .child(
             div()
                 .text_size(px(13.0))
