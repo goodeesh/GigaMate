@@ -219,6 +219,8 @@ impl ThemeTokens {
         if self.dark {
             let eff = if luma < 0.15 {
                 blend(raw, 0xFFFFFF, 0.35)
+            } else if luma > 0.85 {
+                blend(raw, 0x000000, 0.35)
             } else {
                 raw
             };
