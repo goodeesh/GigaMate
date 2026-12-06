@@ -364,6 +364,67 @@ impl AutomationState {
             .unwrap_or_else(|| format!("Profile {pid}"))
     }
 
+    pub fn ac_profile_options(&self) -> Vec<(i64, String)> {
+        self.enabled_ids()
+            .into_iter()
+            .map(|pid| (pid, self.name_of(pid)))
+            .collect()
+    }
+
+    pub fn bat_profile_options(&self) -> Vec<(i64, String)> {
+        let gate_active = self.dgpu_mode == "auto" || self.dgpu_mode == "eco";
+        self.enabled_ids()
+            .into_iter()
+            .filter(|pid| !(gate_active && (*pid == 2 || *pid == 3)))
+            .map(|pid| (pid, self.name_of(pid)))
+            .collect()
+    }
+
+    pub fn game_profile_options(&self) -> Vec<(i64, String)> {
+        let enabled = self.enabled_ids();
+        [2i64, 3]
+            .into_iter()
+            .filter(|pid| enabled.contains(pid))
+            .map(|pid| (pid, self.name_of(pid)))
+            .collect()
+    }
+
+    pub fn ac_profile_name(&self) -> String {
+        self.name_of(self.ac_target)
+    }
+
+    pub fn bat_profile_name(&self) -> String {
+        self.name_of(self.bat_target)
+    }
+
+    pub fn game_profile_name(&self) -> String {
+        self.name_of(self.game_mode_id)
+    }
+
+    pub fn idle_timeout_options() -> Vec<String> {
+        IDLE_STEPS
+            .iter()
+            .map(|(_, label)| (*label).to_string())
+            .collect()
+    }
+
+    pub fn current_idle_label(&self) -> String {
+        let idle_on = self
+            .config
+            .get_bool("idle_off_enabled")
+            .unwrap_or(false);
+        let secs = if idle_on {
+            nearest_idle_step(self.config.get_i64("idle_timeout_sec").unwrap_or(60) as i32)
+        } else {
+            0
+        };
+        IDLE_STEPS
+            .iter()
+            .find(|(s, _)| *s == secs)
+            .map(|(_, label)| (*label).to_string())
+            .unwrap_or_else(|| "Off".to_string())
+    }
+
     /// Local merge + `patch_config`, cf. `_patch_config`.
     fn patch(&mut self, patch: Vec<(String, JsonValue)>) -> bool {
         if let JsonValue::Object(pairs) = &mut self.config {
@@ -1039,6 +1100,91 @@ impl CenterApp {
         Self::automation_patch_bg(cx, vec![(key.to_string(), JsonValue::Str(val))]);
     }
 
+    pub fn automation_select_ac_profile(&mut self, name: &str, cx: &mut Context<Self>) {
+        if let Some((pid, _)) = self
+            .automation
+            .ac_profile_options()
+            .into_iter()
+            .find(|(_, n)| n == name)
+        {
+            self.automation.ac_target = pid;
+            cx.notify();
+            Self::automation_patch_bg(
+                cx,
+                vec![("ac_profile_id".to_string(), JsonValue::Int(pid))],
+            );
+        }
+    }
+
+    pub fn automation_select_bat_profile(&mut self, name: &str, cx: &mut Context<Self>) {
+        if let Some((pid, _)) = self
+            .automation
+            .bat_profile_options()
+            .into_iter()
+            .find(|(_, n)| n == name)
+        {
+            self.automation.bat_target = pid;
+            cx.notify();
+            Self::automation_patch_bg(
+                cx,
+                vec![("battery_profile_id".to_string(), JsonValue::Int(pid))],
+            );
+        }
+    }
+
+    pub fn automation_select_game_profile(&mut self, name: &str, cx: &mut Context<Self>) {
+        if let Some((pid, _)) = self
+            .automation
+            .game_profile_options()
+            .into_iter()
+            .find(|(_, n)| n == name)
+        {
+            self.automation.game_mode_id = pid;
+            cx.notify();
+            Self::automation_patch_bg(
+                cx,
+                vec![("game_mode_id".to_string(), JsonValue::Int(pid))],
+            );
+        }
+    }
+
+    pub fn automation_select_idle_timeout(&mut self, label: &str, cx: &mut Context<Self>) {
+        let Some((secs, _)) = IDLE_STEPS.iter().find(|(_, l)| *l == label).copied() else {
+            return;
+        };
+        if secs == 0 {
+            set_cfg_key(
+                &mut self.automation.config,
+                "idle_off_enabled",
+                JsonValue::Bool(false),
+            );
+            cx.notify();
+            Self::automation_patch_bg(
+                cx,
+                vec![("idle_off_enabled".to_string(), JsonValue::Bool(false))],
+            );
+        } else {
+            set_cfg_key(
+                &mut self.automation.config,
+                "idle_off_enabled",
+                JsonValue::Bool(true),
+            );
+            set_cfg_key(
+                &mut self.automation.config,
+                "idle_timeout_sec",
+                JsonValue::Int(secs as i64),
+            );
+            cx.notify();
+            Self::automation_patch_bg(
+                cx,
+                vec![
+                    ("idle_off_enabled".to_string(), JsonValue::Bool(true)),
+                    ("idle_timeout_sec".to_string(), JsonValue::Int(secs as i64)),
+                ],
+            );
+        }
+    }
+
     pub fn render_automation(&self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.tokens();
         let p = self.pal();
@@ -1367,16 +1513,14 @@ impl CenterApp {
         }
 
         if is_switch {
-            let enabled = s.enabled_ids();
-            let ac_t = s.ac_target;
-            let bat_t = s.bat_target;
-            let gate_active = s.dgpu_mode == "auto" || s.dgpu_mode == "eco";
             ac = ac
                 .child(
                     div()
                         .flex()
-                        .flex_col()
-                        .gap_1()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap_3()
                         .child(
                             div()
                                 .text_size(px(12.5))
@@ -1384,42 +1528,19 @@ impl CenterApp {
                                 .text_color(rgb(t.text_primary))
                                 .child("On AC Power"),
                         )
-                        .child(div().flex().flex_row().gap_2().children(
-                            enabled.iter().map(|pid| {
-                                let pid = *pid;
-                                let name = s.name_of(pid);
-                                let active = pid == ac_t;
-                                let bg = if active { t.primary_container } else { t.surface_container_high };
-                                let border = if active { t.primary } else { t.outline_variant };
-                                let fg = if active { t.on_primary_container } else { t.text_secondary };
-                                div()
-                                    .id(("acp", pid as u64))
-                                    .px(px(12.0))
-                                    .py(px(5.0))
-                                    .rounded(px(8.0))
-                                    .bg(rgb(bg))
-                                    .border_1()
-                                    .border_color(rgb(border))
-                                    .text_size(px(12.0))
-                                    .text_color(rgb(fg))
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(move |this, _e: &ClickEvent, _window, cx| {
-                                        this.automation.ac_target = pid;
-                                        cx.notify();
-                                        Self::automation_patch_bg(
-                                            cx,
-                                            vec![("ac_profile_id".to_string(), JsonValue::Int(pid))],
-                                        );
-                                    }))
-                                    .child(name)
-                            }),
-                        )),
+                        .child(
+                            div()
+                                .w(px(200.0))
+                                .child(Select::new(&self.auto_ac_profile_select)),
+                        ),
                 )
                 .child(
                     div()
                         .flex()
-                        .flex_col()
-                        .gap_1()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap_3()
                         .child(
                             div()
                                 .text_size(px(12.5))
@@ -1427,39 +1548,11 @@ impl CenterApp {
                                 .text_color(rgb(t.text_primary))
                                 .child("On Battery"),
                         )
-                        .child(div().flex().flex_row().gap_2().children(
-                            enabled
-                                .iter()
-                                .filter(|pid| !(gate_active && (**pid == 2 || **pid == 3)))
-                                .map(|pid| {
-                                    let pid = *pid;
-                                    let name = s.name_of(pid);
-                                    let active = pid == bat_t;
-                                    let bg = if active { t.primary_container } else { t.surface_container_high };
-                                    let border = if active { t.primary } else { t.outline_variant };
-                                    let fg = if active { t.on_primary_container } else { t.text_secondary };
-                                    div()
-                                        .id(("batp", pid as u64))
-                                        .px(px(12.0))
-                                        .py(px(5.0))
-                                        .rounded(px(8.0))
-                                        .bg(rgb(bg))
-                                        .border_1()
-                                        .border_color(rgb(border))
-                                        .text_size(px(12.0))
-                                        .text_color(rgb(fg))
-                                        .cursor_pointer()
-                                        .on_click(cx.listener(move |this, _e: &ClickEvent, _window, cx| {
-                                            this.automation.bat_target = pid;
-                                            cx.notify();
-                                            Self::automation_patch_bg(
-                                                cx,
-                                                vec![("battery_profile_id".to_string(), JsonValue::Int(pid))],
-                                            );
-                                        }))
-                                        .child(name)
-                                }),
-                        )),
+                        .child(
+                            div()
+                                .w(px(200.0))
+                                .child(Select::new(&self.auto_bat_profile_select)),
+                        ),
                 );
         }
 
@@ -1668,38 +1761,11 @@ impl CenterApp {
                                     .text_color(rgb(t.text_primary))
                                     .child("Process power profile"),
                             )
-                            .child(div().flex().flex_row().gap_2().children(
-                                [2i64, 3]
-                                    .iter()
-                                    .filter(|pid| s.enabled_ids().contains(pid))
-                                    .map(|pid| {
-                                        let pid = *pid;
-                                        let active = pid == s.game_mode_id;
-                                        let bg = if active { t.primary_container } else { t.surface_container_high };
-                                        let border = if active { t.primary } else { t.outline_variant };
-                                        let fg = if active { t.on_primary_container } else { t.text_secondary };
-                                        div()
-                                            .id(("gamep", pid as u64))
-                                            .px(px(12.0))
-                                            .py(px(5.0))
-                                            .rounded(px(8.0))
-                                            .bg(rgb(bg))
-                                            .border_1()
-                                            .border_color(rgb(border))
-                                            .text_size(px(12.0))
-                                            .text_color(rgb(fg))
-                                            .cursor_pointer()
-                                            .on_click(cx.listener(move |this, _e: &ClickEvent, _window, cx| {
-                                                this.automation.game_mode_id = pid;
-                                                cx.notify();
-                                                Self::automation_patch_bg(
-                                                    cx,
-                                                    vec![("game_mode_id".to_string(), JsonValue::Int(pid))],
-                                                );
-                                            }))
-                                            .child(s.name_of(pid))
-                                    }),
-                            )),
+                            .child(
+                                div()
+                                    .w(px(200.0))
+                                    .child(Select::new(&self.auto_game_profile_select)),
+                            ),
                     )
                     .child(ui::action_button(
                         "btn-add-apps",
@@ -1795,11 +1861,6 @@ impl CenterApp {
 
         // ── Card 4: ON INACTIVITY ──
         let idle_on = s.config.get_bool("idle_off_enabled").unwrap_or(false);
-        let idle_sec = if idle_on {
-            nearest_idle_step(s.config.get_i64("idle_timeout_sec").unwrap_or(60) as i32)
-        } else {
-            0
-        };
         let keep_ac = s.config.get_bool("idle_keep_on_ac").unwrap_or(false);
         let internal_only = s.config.get_bool("idle_internal_only").unwrap_or(false);
         let lights_on = s.config.get_bool("lights_off_enabled").unwrap_or(false);
@@ -1810,8 +1871,10 @@ impl CenterApp {
                 "hl-idle-sleep",
                 div()
                     .flex()
-                    .flex_col()
-                    .gap_2()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
                     .child(
                         div()
                             .text_size(px(12.5))
@@ -1820,60 +1883,9 @@ impl CenterApp {
                             .child("Idle timeout"),
                     )
                     .child(
-                        div().flex().flex_row().flex_wrap().gap_2().children(
-                            IDLE_STEPS.iter().enumerate().map(|(i, (secs, label))| {
-                                let secs = *secs;
-                                let active = idle_sec == secs;
-                                let bg = if active { t.primary_container } else { t.surface_container_high };
-                                let border = if active { t.primary } else { t.outline_variant };
-                                let fg = if active { t.on_primary_container } else { t.text_secondary };
-                                div()
-                                    .id(("idle", i))
-                                    .px(px(11.0))
-                                    .py(px(5.0))
-                                    .rounded(px(8.0))
-                                    .bg(rgb(bg))
-                                    .border_1()
-                                    .border_color(rgb(border))
-                                    .text_size(px(12.0))
-                                    .text_color(rgb(fg))
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(move |this, _e: &ClickEvent, _window, cx| {
-                                        if secs == 0 {
-                                            set_cfg_key(
-                                                &mut this.automation.config,
-                                                "idle_off_enabled",
-                                                JsonValue::Bool(false),
-                                            );
-                                            cx.notify();
-                                            Self::automation_patch_bg(
-                                                cx,
-                                                vec![("idle_off_enabled".to_string(), JsonValue::Bool(false))],
-                                            );
-                                        } else {
-                                            set_cfg_key(
-                                                &mut this.automation.config,
-                                                "idle_off_enabled",
-                                                JsonValue::Bool(true),
-                                            );
-                                            set_cfg_key(
-                                                &mut this.automation.config,
-                                                "idle_timeout_sec",
-                                                JsonValue::Int(secs as i64),
-                                            );
-                                            cx.notify();
-                                            Self::automation_patch_bg(
-                                                cx,
-                                                vec![
-                                                    ("idle_off_enabled".to_string(), JsonValue::Bool(true)),
-                                                    ("idle_timeout_sec".to_string(), JsonValue::Int(secs as i64)),
-                                                ],
-                                            );
-                                        }
-                                    }))
-                                    .child(*label)
-                            }),
-                        ),
+                        div()
+                            .w(px(200.0))
+                            .child(Select::new(&self.auto_idle_timeout_select)),
                     ),
                 self.is_section_highlighted("idle_sleep"),
                 &t,

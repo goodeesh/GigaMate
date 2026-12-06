@@ -69,6 +69,11 @@ pub struct CenterApp {
     pub app_picker_custom_input: Entity<InputState>,
     pub lights_off_start_select: Entity<SelectState<Vec<SharedString>>>,
     pub lights_off_end_select: Entity<SelectState<Vec<SharedString>>>,
+    pub gpu_cpu_profile_select: Entity<SelectState<Vec<String>>>,
+    pub auto_ac_profile_select: Entity<SelectState<Vec<String>>>,
+    pub auto_bat_profile_select: Entity<SelectState<Vec<String>>>,
+    pub auto_game_profile_select: Entity<SelectState<Vec<String>>>,
+    pub auto_idle_timeout_select: Entity<SelectState<Vec<String>>>,
     pub dark: bool,
     kit_dark: Option<(bool, Option<i64>)>,
     window_appearance: WindowAppearance,
@@ -418,6 +423,101 @@ impl CenterApp {
         )
         .detach();
 
+        let default_profiles: Vec<String> = vec![
+            "Quiet".into(),
+            "Balanced".into(),
+            "Performance".into(),
+            "Gaming".into(),
+        ];
+        let gpu_cpu_profile_select = cx.new(|cx| {
+            SelectState::new(default_profiles.clone(), None, window, cx)
+        });
+        cx.subscribe(
+            &gpu_cpu_profile_select,
+            |this, _sel, event: &SelectEvent<Vec<String>>, cx| {
+                if this.syncing_sliders {
+                    return;
+                }
+                if let SelectEvent::Confirm(Some(val)) = event {
+                    if let Some(idx) = this.gpu.cpu_profiles.iter().position(|(_, n)| n == val) {
+                        this.gpu.select_cpu_profile(idx);
+                        this.sliders_dirty = true;
+                        cx.notify();
+                    }
+                }
+            },
+        )
+        .detach();
+
+        let auto_ac_profile_select = cx.new(|cx| {
+            SelectState::new(default_profiles.clone(), None, window, cx)
+        });
+        cx.subscribe(
+            &auto_ac_profile_select,
+            |this, _sel, event: &SelectEvent<Vec<String>>, cx| {
+                if this.syncing_sliders {
+                    return;
+                }
+                if let SelectEvent::Confirm(Some(val)) = event {
+                    this.automation_select_ac_profile(val, cx);
+                }
+            },
+        )
+        .detach();
+
+        let auto_bat_profile_select = cx.new(|cx| {
+            SelectState::new(default_profiles, None, window, cx)
+        });
+        cx.subscribe(
+            &auto_bat_profile_select,
+            |this, _sel, event: &SelectEvent<Vec<String>>, cx| {
+                if this.syncing_sliders {
+                    return;
+                }
+                if let SelectEvent::Confirm(Some(val)) = event {
+                    this.automation_select_bat_profile(val, cx);
+                }
+            },
+        )
+        .detach();
+
+        let auto_game_profile_select = cx.new(|cx| {
+            SelectState::new(vec!["Performance".into(), "Gaming".into()], None, window, cx)
+        });
+        cx.subscribe(
+            &auto_game_profile_select,
+            |this, _sel, event: &SelectEvent<Vec<String>>, cx| {
+                if this.syncing_sliders {
+                    return;
+                }
+                if let SelectEvent::Confirm(Some(val)) = event {
+                    this.automation_select_game_profile(val, cx);
+                }
+            },
+        )
+        .detach();
+
+        let auto_idle_timeout_select = cx.new(|cx| {
+            SelectState::new(
+                pages::automation::AutomationState::idle_timeout_options(),
+                None,
+                window,
+                cx,
+            )
+        });
+        cx.subscribe(
+            &auto_idle_timeout_select,
+            |this, _sel, event: &SelectEvent<Vec<String>>, cx| {
+                if this.syncing_sliders {
+                    return;
+                }
+                if let SelectEvent::Confirm(Some(val)) = event {
+                    this.automation_select_idle_timeout(val, cx);
+                }
+            },
+        )
+        .detach();
+
         let app = Self {
             selected: 0,
             pending_section: None,
@@ -446,6 +546,11 @@ impl CenterApp {
             app_picker_custom_input,
             lights_off_start_select,
             lights_off_end_select,
+            gpu_cpu_profile_select,
+            auto_ac_profile_select,
+            auto_bat_profile_select,
+            auto_game_profile_select,
+            auto_idle_timeout_select,
             dark,
             kit_dark,
             window_appearance: appearance,
@@ -504,6 +609,54 @@ impl CenterApp {
         let end_slot = SharedString::from(format!("{eh:02}:{:02}", if em < 30 { 0 } else { 30 }));
         self.lights_off_end_select
             .update(cx, |sel, cx| sel.set_selected_value(&end_slot, window, cx));
+
+        let cpu_prof_items = self.gpu.cpu_profile_names();
+        let cpu_prof_val = self.gpu.cpu_profile_name();
+        self.gpu_cpu_profile_select.update(cx, |sel, cx| {
+            sel.set_items(cpu_prof_items, window, cx);
+            sel.set_selected_value(&cpu_prof_val, window, cx);
+        });
+
+        let ac_items: Vec<String> = self
+            .automation
+            .ac_profile_options()
+            .into_iter()
+            .map(|(_, n)| n)
+            .collect();
+        let ac_val = self.automation.ac_profile_name();
+        self.auto_ac_profile_select.update(cx, |sel, cx| {
+            sel.set_items(ac_items, window, cx);
+            sel.set_selected_value(&ac_val, window, cx);
+        });
+
+        let bat_items: Vec<String> = self
+            .automation
+            .bat_profile_options()
+            .into_iter()
+            .map(|(_, n)| n)
+            .collect();
+        let bat_val = self.automation.bat_profile_name();
+        self.auto_bat_profile_select.update(cx, |sel, cx| {
+            sel.set_items(bat_items, window, cx);
+            sel.set_selected_value(&bat_val, window, cx);
+        });
+
+        let game_items: Vec<String> = self
+            .automation
+            .game_profile_options()
+            .into_iter()
+            .map(|(_, n)| n)
+            .collect();
+        let game_val = self.automation.game_profile_name();
+        self.auto_game_profile_select.update(cx, |sel, cx| {
+            sel.set_items(game_items, window, cx);
+            sel.set_selected_value(&game_val, window, cx);
+        });
+
+        let idle_val = self.automation.current_idle_label();
+        self.auto_idle_timeout_select
+            .update(cx, |sel, cx| sel.set_selected_value(&idle_val, window, cx));
+
         self.sync_gpu_sliders(window, cx);
         self.syncing_sliders = false;
     }

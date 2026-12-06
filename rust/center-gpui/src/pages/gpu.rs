@@ -9,6 +9,7 @@
 use std::time::{Duration, Instant};
 
 use gpui::{div, prelude::*, px, rgb, Context, FontWeight, Window};
+use gpui_component::select::Select;
 use gpui_component::slider::Slider;
 use gpui_component::switch::Switch;
 use gigamate_common::json::JsonValue;
@@ -614,6 +615,26 @@ impl GpuState {
             self.cpu_pid = pid;
             self.sync_cpu_card();
         }
+    }
+
+    pub fn select_cpu_profile(&mut self, idx: usize) {
+        if let Some((pid, _)) = self.cpu_profiles.get(idx) {
+            let pid = *pid;
+            self.set_cpu_pid(pid);
+        }
+    }
+
+    pub fn cpu_profile_names(&self) -> Vec<String> {
+        self.cpu_profiles.iter().map(|(_, n)| n.clone()).collect()
+    }
+
+    pub fn cpu_profile_name(&self) -> String {
+        self.cpu_profiles
+            .iter()
+            .find(|(p, _)| *p == self.cpu_pid)
+            .or_else(|| self.cpu_profiles.first())
+            .map(|(_, n)| n.clone())
+            .unwrap_or_else(|| "Balanced".to_string())
     }
 
     pub fn set_cpu_value(&mut self, field: &str, val: i32) {
@@ -1431,56 +1452,25 @@ impl CenterApp {
             );
 
             if s.cpu_supported {
-                // Profile selector bar
+                // Profile selector dropdown
                 let prof_bar = div()
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(4.0))
-                    .p(px(3.0))
-                    .rounded(px(10.0))
-                    .bg(rgb(t.surface_container_high))
-                    .border_1()
-                    .border_color(rgb(t.outline_variant))
-                    .children(s.cpu_profiles.iter().map(|(pid, name)| {
-                        let pid = *pid;
-                        let active = pid == s.cpu_pid;
-                        let name = name.clone();
+                    .justify_between()
+                    .gap_3()
+                    .child(
                         div()
-                            .id(("cpup", pid as u64))
-                            .px(px(12.0))
-                            .py(px(5.0))
-                            .rounded(px(8.0))
-                            .bg(rgb(if active {
-                                t.primary_container
-                            } else {
-                                t.surface_container_high
-                            }))
-                            .border_1()
-                            .border_color(rgb(if active {
-                                t.primary
-                            } else {
-                                t.surface_container_high
-                            }))
-                            .text_size(px(12.0))
-                            .font_weight(if active {
-                                FontWeight::SEMIBOLD
-                            } else {
-                                FontWeight::MEDIUM
-                            })
-                            .text_color(rgb(if active {
-                                t.on_primary_container
-                            } else {
-                                t.text_secondary
-                            }))
-                            .cursor_pointer()
-                            .on_click(cx.listener(move |this, _ev, window, cx| {
-                                this.gpu.set_cpu_pid(pid);
-                                this.sync_gpu_sliders(window, cx);
-                                cx.notify();
-                            }))
-                            .child(name)
-                    }));
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(t.text_primary))
+                            .child("Profile"),
+                    )
+                    .child(
+                        div()
+                            .w(px(200.0))
+                            .child(Select::new(&self.gpu_cpu_profile_select)),
+                    );
 
                 cpu = cpu
                     .child(prof_bar)
