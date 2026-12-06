@@ -1,9 +1,16 @@
 [workspace]
-members = ["common", "gate-helper", "nvml-helper", "repair-helper", "telemetry-helper", "core", "cli"]
+members = ["common", "gate-helper", "nvml-helper", "repair-helper", "telemetry-helper", "core", "cli", "center-gpui"]
 resolver = "2"
 
 [workspace.package]
-version = "6.0.3"
+version = "7.0.0"
+
+# EXPERIMENTAL (experiment/gpui only): xattr 0.2.3 is incompatible with
+# libc >= 0.2.17x on Linux (`libc::ENOATTR` removed; ENODATA is the same
+# errno). One-line vendored fix in rust/patches/xattr; unpinned if upstream
+# zed-async-tar moves off xattr 0.2. Remove with the experiment if dropped.
+[patch.crates-io]
+xattr = { path = "patches/xattr" }
 
 [profile.release]
 lto = true

@@ -118,12 +118,7 @@ fn cmd_center() -> i32 {
     let mut cmd = if Path::new("/usr/bin/gigamate-center").is_file() {
         Command::new("/usr/bin/gigamate-center")
     } else {
-        let mut c = Command::new("python3");
-        c.args(["-m", "gigamate.ui.main_window"]);
-        if Path::new("/usr/lib/gigamate/py/gigamate").is_dir() {
-            c.env("PYTHONPATH", "/usr/lib/gigamate/py");
-        }
-        c
+        Command::new("gigamate-center")
     };
     cmd.stdin(Stdio::null());
     match cmd.status() {
