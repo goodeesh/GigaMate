@@ -180,12 +180,20 @@ pub fn gpu_gate_cancel() -> Result<JsonValue, String> {
     rpc("gpu.gate.cancel", Duration::from_secs(5), &[])
 }
 
+/// `snapshot` (5 s), live daemon telemetry snapshot.
+pub fn snapshot() -> Result<JsonValue, String> {
+    rpc("snapshot", Duration::from_secs(5), &[])
+}
+
 /// `gpu.gate.confirm` (30 s), cf. `ipc_client.gpu_gate_confirm`.
-pub fn gpu_gate_confirm(action: &str) -> Result<JsonValue, String> {
+pub fn gpu_gate_confirm(action: &str, close_apps: bool) -> Result<JsonValue, String> {
     rpc(
         "gpu.gate.confirm",
         Duration::from_secs(30),
-        &[("action", JsonValue::Str(action.to_string()))],
+        &[
+            ("action", JsonValue::Str(action.to_string())),
+            ("close_apps", JsonValue::Bool(close_apps)),
+        ],
     )
 }
 

@@ -1314,7 +1314,48 @@ fn spawn_window_activator(
     .detach();
 }
 
+#[derive(Default)]
+struct GateConfirmArgs {
+    enabled: bool,
+    trigger: Option<String>,
+    target_mode: Option<String>,
+    prev_mode: Option<String>,
+}
+
+fn parse_gate_confirm_args() -> GateConfirmArgs {
+    let mut out = GateConfirmArgs::default();
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        if arg == "--gate-confirm" {
+            out.enabled = true;
+        } else if arg == "--trigger" {
+            out.trigger = args.next();
+        } else if let Some(val) = arg.strip_prefix("--trigger=") {
+            out.trigger = Some(val.to_string());
+        } else if arg == "--target-mode" {
+            out.target_mode = args.next();
+        } else if let Some(val) = arg.strip_prefix("--target-mode=") {
+            out.target_mode = Some(val.to_string());
+        } else if arg == "--prev-mode" {
+            out.prev_mode = args.next();
+        } else if let Some(val) = arg.strip_prefix("--prev-mode=") {
+            out.prev_mode = Some(val.to_string());
+        }
+    }
+    out
+}
+
 fn main() {
+    let gate_args = parse_gate_confirm_args();
+    if gate_args.enabled {
+        overlays::run_gate_confirm_window(
+            gate_args.trigger,
+            gate_args.target_mode,
+            gate_args.prev_mode,
+        );
+        return;
+    }
+
     // Single-instance election before touching any windows: a live owner
     // gets an ACTIVATE poke and we exit quietly (no focus steal, no dup).
     let mut instance = match single::try_acquire() {

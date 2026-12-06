@@ -7,14 +7,16 @@ use std::time::{Duration, Instant};
 
 use gigamate_common::json::JsonValue;
 use gpui::{
-    div, prelude::*, px, rgb, Animation, AnimationExt, Context, Div, FontWeight,
+    div, prelude::*, px, rgb, size, Animation, AnimationExt, App, Bounds, ClickEvent, Context,
+    Div, FontWeight, Window, WindowAppearance, WindowBounds, WindowControlArea, WindowDecorations,
+    WindowOptions,
 };
 use gpui_component::input::Input;
 
 use crate::apps::{self, AppEntry};
-use crate::theme::{ThemeTokens, Tone};
+use crate::theme::{self, ThemeTokens, Tone};
 use crate::ui::{self, ButtonVariant};
-use crate::{ipc, jobs, widgets, CenterApp};
+use crate::{assets, ipc, jobs, widgets, CenterApp};
 
 /// State for the dGPU transition overlay.
 #[derive(Default)]
@@ -758,11 +760,12 @@ impl CenterApp {
                 t,
                 cx.listener(move |this, _, _, cx| {
                     this.overlays.gate_confirm.busy = true;
+                    let close_apps = !this.overlays.gate_confirm.holders.is_empty();
                     cx.notify();
                     let act = action_name.to_string();
                     jobs::run_background(
                         cx,
-                        move || match ipc::gpu_gate_confirm(&act) {
+                        move || match ipc::gpu_gate_confirm(&act, close_apps) {
                             Ok(_) => String::new(),
                             Err(e) => e,
                         },
@@ -1033,4 +1036,495 @@ impl CenterApp {
 
         modal_scrim(card)
     }
+}
+
+struct GateSnapshotData {
+    ac_online: Option<bool>,
+    displays: Vec<String>,
+    holders: Vec<String>,
+    theme_pref: Option<String>,
+}
+
+fn parse_display_list(val: Option<&JsonValue>) -> Vec<String> {
+    let Some(JsonValue::Array(arr)) = val else {
+        return Vec::new();
+    };
+    arr.iter()
+        .filter_map(|v| match v {
+            JsonValue::Str(s) if !s.trim().is_empty() => Some(s.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn parse_holder_list(val: Option<&JsonValue>) -> Vec<String> {
+    let Some(JsonValue::Array(arr)) = val else {
+        return Vec::new();
+    };
+    arr.iter()
+        .filter_map(|v| match v {
+            JsonValue::Str(s) if !s.trim().is_empty() => Some(s.clone()),
+            _ => {
+                let name = v
+                    .get_str("label")
+                    .or_else(|| v.get_str("name"))
+                    .or_else(|| v.get_str("comm"))
+                    .filter(|s| !s.trim().is_empty())?;
+                match v.get_i64("pid") {
+                    Some(pid) => Some(format!("{name} (PID {pid})")),
+                    None => Some(name.to_string()),
+                }
+            }
+        })
+        .collect()
+}
+
+fn extract_gate_snapshot(snap: &JsonValue) -> GateSnapshotData {
+    let dgpu = snap.get("dgpu");
+    let policy = dgpu.and_then(|d| d.get("policy"));
+    let prompt = snap
+        .get("dgpu_gate_prompt")
+        .or_else(|| dgpu.and_then(|d| d.get("gate_prompt")));
+
+    let mut displays = parse_display_list(dgpu.and_then(|d| d.get("displays")));
+    if displays.is_empty() {
+        displays = parse_display_list(policy.and_then(|p| p.get("displays")));
+    }
+    if displays.is_empty() {
+        displays = parse_display_list(prompt.and_then(|p| p.get("displays")));
+    }
+
+    let mut holders = parse_holder_list(dgpu.and_then(|d| d.get("holders")));
+    if holders.is_empty() {
+        holders = parse_holder_list(policy.and_then(|p| p.get("holders")));
+    }
+    if holders.is_empty() {
+        holders = parse_holder_list(prompt.and_then(|p| p.get("holders")));
+    }
+
+    let theme_pref = snap
+        .get("config")
+        .and_then(|c| c.get_str("ui_theme"))
+        .map(str::to_string);
+
+    GateSnapshotData {
+        ac_online: snap.get_bool("ac_online"),
+        displays,
+        holders,
+        theme_pref,
+    }
+}
+
+/// Standalone GPUI confirmation window for cutting the discrete GPU power rail
+/// (`gigamate-center --gate-confirm`).
+///
+/// Always waits for explicit user confirmation before calling `gpu.gate.confirm`
+/// and never auto-triggers power-off when holders disappear.
+pub struct GateConfirmApp {
+    trigger: String,
+    target_mode: String,
+    prev_mode: String,
+    dark: bool,
+    kit_dark: Option<(bool, Option<u32>)>,
+    window_appearance: WindowAppearance,
+    theme_pref: String,
+    displays: Vec<String>,
+    holders: Vec<String>,
+    busy: bool,
+    loading: bool,
+}
+
+impl GateConfirmApp {
+    fn new(
+        trigger: Option<String>,
+        target_mode: Option<String>,
+        prev_mode: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let appearance = window.appearance();
+        let dark = !matches!(
+            appearance,
+            WindowAppearance::Light | WindowAppearance::VibrantLight
+        );
+        let mut kit_dark = None;
+        theme::sync_gpui_component_theme(dark, None, &mut kit_dark, cx);
+
+        cx.observe_window_appearance(window, |this, window, cx| {
+            this.window_appearance = window.appearance();
+            this.sync_theme(cx);
+            cx.notify();
+        })
+        .detach();
+
+        let app = Self {
+            trigger: trigger.unwrap_or_default(),
+            target_mode: target_mode.unwrap_or_else(|| "eco".to_string()),
+            prev_mode: prev_mode.unwrap_or_else(|| "optimus".to_string()),
+            dark,
+            kit_dark,
+            window_appearance: appearance,
+            theme_pref: "system".to_string(),
+            displays: Vec::new(),
+            holders: Vec::new(),
+            busy: false,
+            loading: true,
+        };
+
+        Self::start_polling(cx);
+        app
+    }
+
+    fn sync_theme(&mut self, cx: &mut Context<Self>) {
+        let want_dark = match self.theme_pref.as_str() {
+            "light" => false,
+            "dark" => true,
+            _ => !matches!(
+                self.window_appearance,
+                WindowAppearance::Light | WindowAppearance::VibrantLight
+            ),
+        };
+        self.dark = want_dark;
+        theme::sync_gpui_component_theme(want_dark, None, &mut self.kit_dark, cx);
+    }
+
+    fn should_cancel_on_ac_return(&self) -> bool {
+        matches!(
+            self.trigger.as_str(),
+            "unplug" | "auto_ac_unplug" | "boot_battery"
+        )
+    }
+
+    fn cancel_and_quit(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        self.busy = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .spawn(async move {
+                    let _ = ipc::gpu_gate_cancel();
+                })
+                .await;
+            let _ = this.update(cx, |_, cx| {
+                cx.quit();
+            });
+        })
+        .detach();
+    }
+
+    fn confirm_and_quit(&mut self, cx: &mut Context<Self>) {
+        if self.busy || !self.displays.is_empty() {
+            return;
+        }
+        let close_apps = !self.holders.is_empty();
+        self.busy = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .spawn(async move {
+                    let _ = ipc::gpu_gate_confirm("off", close_apps);
+                })
+                .await;
+            let _ = this.update(cx, |_, cx| {
+                cx.quit();
+            });
+        })
+        .detach();
+    }
+
+    fn start_polling(cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let mut first = true;
+            loop {
+                if !first {
+                    cx.background_executor()
+                        .timer(Duration::from_secs(2))
+                        .await;
+                }
+                first = false;
+
+                let snap = cx
+                    .background_executor()
+                    .spawn(async move { ipc::snapshot().ok() })
+                    .await;
+
+                let mut should_auto_cancel = false;
+                let alive = this
+                    .update(cx, |this, cx| {
+                        this.loading = false;
+                        if let Some(ref s) = snap {
+                            let data = extract_gate_snapshot(s);
+                            this.displays = data.displays;
+                            this.holders = data.holders;
+                            if let Some(pref) = data.theme_pref {
+                                this.theme_pref = pref;
+                                this.sync_theme(cx);
+                            }
+                            if data.ac_online == Some(true)
+                                && this.should_cancel_on_ac_return()
+                                && !this.busy
+                            {
+                                should_auto_cancel = true;
+                                this.busy = true;
+                            }
+                        }
+                        cx.notify();
+                    })
+                    .is_ok();
+
+                if !alive {
+                    break;
+                }
+
+                if should_auto_cancel {
+                    cx.background_executor()
+                        .spawn(async move {
+                            let _ = ipc::gpu_gate_cancel();
+                        })
+                        .await;
+                    let _ = this.update(cx, |_, cx| {
+                        cx.quit();
+                    });
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn render_top_bar(&self, t: &ThemeTokens, cx: &mut Context<Self>) -> impl IntoElement {
+        let ctrl_fg = t.text_secondary;
+        div()
+            .id("gate-confirm-top-bar")
+            .window_control_area(WindowControlArea::Drag)
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .h(px(34.0))
+            .pl(px(14.0))
+            .pr(px(8.0))
+            .bg(rgb(t.surface_container_low))
+            .border_b_1()
+            .border_color(rgb(t.outline_variant))
+            .on_mouse_down(gpui::MouseButton::Left, |_ev, window, _cx| {
+                window.start_window_move();
+            })
+            .child(
+                div()
+                    .text_size(px(12.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(t.text_primary))
+                    .child("GigaMate — Discrete GPU Power Off"),
+            )
+            .child(
+                div()
+                    .id("gate-confirm-win-close")
+                    .window_control_area(WindowControlArea::Close)
+                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .w(px(26.0))
+                    .h(px(22.0))
+                    .rounded(px(6.0))
+                    .text_size(px(12.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(ctrl_fg))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(0xEF4444)).text_color(rgb(0xFFFFFF)))
+                    .on_click(cx.listener(|this, _e: &ClickEvent, _window, cx| {
+                        cx.stop_propagation();
+                        this.cancel_and_quit(cx);
+                    }))
+                    .child("×"),
+            )
+    }
+}
+
+impl Render for GateConfirmApp {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = ThemeTokens::for_mode(self.dark);
+        let has_displays = !self.displays.is_empty();
+        let has_holders = !self.holders.is_empty();
+
+        let (pill_label, pill_tone) = if has_displays {
+            ("Display Connected".to_string(), Tone::Error)
+        } else if has_holders {
+            (format!("{} Active", self.holders.len()), Tone::Warning)
+        } else if self.loading {
+            ("Checking…".to_string(), Tone::Neutral)
+        } else {
+            ("Ready".to_string(), Tone::Success)
+        };
+
+        let mode_note = if !self.target_mode.is_empty() && self.target_mode != self.prev_mode {
+            format!(
+                "Cutting the dGPU power rail ({} → {}) saves battery while unplugged. External displays wired directly to the dGPU will disconnect.",
+                self.prev_mode, self.target_mode
+            )
+        } else {
+            "Cutting the dGPU power rail saves battery while unplugged. External displays wired directly to the dGPU will disconnect."
+                .to_string()
+        };
+
+        let confirm_label = if has_holders {
+            "Close Apps & Power Off dGPU"
+        } else {
+            "Power Off dGPU"
+        };
+
+        let mut body = div()
+            .id("gate-confirm-body")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h(px(0.0))
+            .overflow_y_scroll()
+            .gap_2()
+            .child(
+                div()
+                    .text_size(px(12.5))
+                    .text_color(rgb(t.text_secondary))
+                    .child(mode_note),
+            );
+
+        if has_displays {
+            body = body.child(ui::banner(
+                "External display wired to dGPU",
+                format!(
+                    "Disconnect {} before powering off the discrete GPU.",
+                    self.displays.join(", ")
+                ),
+                Tone::Error,
+                &t,
+            ));
+        }
+
+        if has_holders {
+            body = body.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .p(px(9.0))
+                    .rounded(px(10.0))
+                    .bg(rgb(t.surface_container_high))
+                    .border_1()
+                    .border_color(rgb(t.outline_variant))
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(t.text_muted))
+                            .child("APPLICATIONS HOLDING /DEV/NVIDIA*"),
+                    )
+                    .children(self.holders.iter().map(|h| {
+                        ui::mono()
+                            .text_size(px(12.0))
+                            .text_color(rgb(t.text_primary))
+                            .child(format!("• {h}"))
+                    })),
+            );
+        }
+
+        let card = ui::card(&t)
+            .flex_1()
+            .min_h(px(0.0))
+            .child(ui::section_title_row(
+                "Discrete GPU Power Off",
+                ui::status_pill(pill_label, pill_tone, &t),
+                &t,
+            ))
+            .child(body)
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .justify_end()
+                    .gap_2()
+                    .pt_2()
+                    .border_t_1()
+                    .border_color(rgb(t.outline_variant))
+                    .child(ui::action_button(
+                        "gate-standalone-cancel",
+                        "Keep dGPU On for Now",
+                        ButtonVariant::Secondary,
+                        self.busy,
+                        &t,
+                        cx.listener(|this, _, _, cx| {
+                            this.cancel_and_quit(cx);
+                        }),
+                    ))
+                    .child(ui::action_button(
+                        "gate-standalone-confirm",
+                        confirm_label,
+                        ButtonVariant::Primary,
+                        has_displays || self.busy,
+                        &t,
+                        cx.listener(|this, _, _, cx| {
+                            this.confirm_and_quit(cx);
+                        }),
+                    )),
+            );
+
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .font_family(theme::UI_FONT)
+            .bg(rgb(t.surface))
+            .text_color(rgb(t.text_primary))
+            .child(self.render_top_bar(&t, cx))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .p(px(12.0))
+                    .child(card),
+            )
+    }
+}
+
+/// Launch the standalone `--gate-confirm` confirmation window.
+pub fn run_gate_confirm_window(
+    trigger: Option<String>,
+    target_mode: Option<String>,
+    prev_mode: Option<String>,
+) {
+    gpui_platform::application()
+        .with_assets(assets::CenterAssets)
+        .run(move |cx: &mut App| {
+            gpui_component::init(cx);
+            let bounds = Bounds::centered(None, size(px(480.0), px(320.0)), cx);
+            let _ = cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    window_decorations: Some(WindowDecorations::Client),
+                    titlebar: None,
+                    app_id: Some("gigamate-center".into()),
+                    window_min_size: Some(size(px(460.0), px(300.0))),
+                    ..Default::default()
+                },
+                move |window, cx| {
+                    window.set_window_title("GigaMate — Discrete GPU Power Off");
+                    let view = cx.new(|cx| {
+                        GateConfirmApp::new(
+                            trigger.clone(),
+                            target_mode.clone(),
+                            prev_mode.clone(),
+                            window,
+                            cx,
+                        )
+                    });
+                    cx.new(|cx| gpui_component::Root::new(view, window, cx))
+                },
+            );
+        });
 }

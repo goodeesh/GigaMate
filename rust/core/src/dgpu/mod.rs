@@ -408,12 +408,6 @@ fn step_down_high_power_profile(cfg: &JsonValue, acpi: &AcpiController) {
     }
 }
 
-fn dialog_python_env(cmd: &mut Command) {
-    if Path::new("/usr/lib/gigamate/py/gigamate").is_dir() {
-        cmd.env("PYTHONPATH", "/usr/lib/gigamate/py");
-    }
-}
-
 fn spawn_confirm(trigger: &str, target_mode: &str, prev_mode: &str) -> bool {
     let log_path = world::runtime_dir().join("gigamate-dgpu-confirm.log");
     let stderr_cfg = std::fs::OpenOptions::new()
@@ -422,10 +416,14 @@ fn spawn_confirm(trigger: &str, target_mode: &str, prev_mode: &str) -> bool {
         .open(&log_path)
         .map(Stdio::from)
         .unwrap_or_else(|_| Stdio::null());
-    let mut cmd = Command::new("python3");
+    let program = if Path::new("/usr/bin/gigamate-center").exists() {
+        "/usr/bin/gigamate-center"
+    } else {
+        "gigamate-center"
+    };
+    let mut cmd = Command::new(program);
     cmd.args([
-        "-m",
-        "gigamate.ui.dgpu_gate_dialog",
+        "--gate-confirm",
         "--trigger",
         trigger,
         "--target-mode",
@@ -436,7 +434,6 @@ fn spawn_confirm(trigger: &str, target_mode: &str, prev_mode: &str) -> bool {
     .stdin(Stdio::null())
     .stdout(Stdio::null())
     .stderr(stderr_cfg);
-    dialog_python_env(&mut cmd);
     match cmd.spawn() {
         Ok(mut child) => {
             let _ = std::thread::Builder::new()
@@ -620,6 +617,10 @@ impl DgpuCoordinator {
         self.in_flight.is_some() || world::transition_running()
     }
 
+    pub fn on_resume(&mut self) {
+        self.tuner.on_resume();
+    }
+
     pub fn has_dgpu(&self) -> bool {
         self.has_dgpu
     }
@@ -670,6 +671,7 @@ impl DgpuCoordinator {
                     }
                     (GateKind::On { mode, requested_by }, Ok(_)) => {
                         eprintln!("gigamate-core: dgpu rail restored ({requested_by})");
+                        self.tuner.on_rail_restored();
                         let mut final_mode = mode;
                         if final_mode == "eco" {
                             let _ = config_store::patch_config(&JsonValue::obj(vec![(
@@ -869,6 +871,9 @@ impl DgpuCoordinator {
             // Force only when the rail comes back: a gated dGPU lost its NVML
             // state, an RTD3-suspended one did not.
             let force_apply = self.was_gated && !inputs.gated;
+            if force_apply {
+                self.tuner.on_rail_restored();
+            }
             let mut io = SystemIo;
             self.tuner.tick(&mut io, &desired, asleep, force_apply);
             self.flush_tuning_state();
@@ -966,7 +971,7 @@ impl DgpuCoordinator {
         let desired = self.tuner.load_desired(cfg);
         let asleep = rstatus.as_deref() == Some("suspended");
         let mut io = SystemIo;
-        self.tuner.tick(&mut io, &desired, asleep, true);
+        self.tuner.apply_now(&mut io, &desired, asleep);
         self.flush_tuning_state();
         if let Some(err) = self.tuner.status().last_error {
             return Err(err);

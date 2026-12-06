@@ -131,6 +131,7 @@ pub struct Tuner {
     idle_since: Option<f64>,
     last_poll: f64,
     last_apply_fail: f64,
+    reset_required: bool,
 
     probe_cache: Option<HelperJson>,
     status: TunerStatus,
@@ -158,6 +159,7 @@ impl Tuner {
             idle_since: None,
             last_poll: 0.0,
             last_apply_fail: 0.0,
+            reset_required: false,
             probe_cache: None,
             status: TunerStatus::default(),
             ts: 0.0,
@@ -167,6 +169,37 @@ impl Tuner {
     /// Public status snapshot.
     pub fn status(&self) -> TunerStatus {
         self.status.clone()
+    }
+
+    /// Whether NVML reported that the GPU requires a reset, pausing periodic
+    /// helper calls until resume, rail restore, or an explicit manual apply.
+    pub fn reset_required(&self) -> bool {
+        self.reset_required
+    }
+
+    /// Clear the latched `reset_required` flag after system suspend/resume.
+    pub fn on_resume(&mut self) {
+        self.clear_reset_required();
+    }
+
+    /// Clear the latched `reset_required` flag after the dGPU rail is restored.
+    pub fn on_rail_restored(&mut self) {
+        self.clear_reset_required();
+    }
+
+    /// Explicit manual apply: clears any latched `reset_required` flag and
+    /// forces an immediate tick.
+    pub fn apply_now(&mut self, io: &mut dyn Io, desired: &Desired, asleep: bool) {
+        self.clear_reset_required();
+        self.tick(io, desired, asleep, true);
+    }
+
+    fn clear_reset_required(&mut self) {
+        if self.reset_required {
+            self.reset_required = false;
+            self.probe_cache = None;
+            self.last_apply_fail = 0.0;
+        }
     }
 
     /// Mirror of `load_desired_from_config`: clamp each profile value, zero it
@@ -216,19 +249,38 @@ impl Tuner {
         self.ts = now;
         self.adopt(desired);
 
+        if force_apply {
+            self.clear_reset_required();
+        }
+
         // Probe only if awake; otherwise reuse the cached result so a sleeping
         // dGPU is never resumed just to render status.
         // Probe only when the cache is cold or the caller forces it (wake /
         // apply). The Python module caches the probe forever: NVML exposes no
         // telemetry worth polling here, and each probe is a pkexec round-trip.
-        let probed = if !asleep {
+        let probed = if !asleep && !self.reset_required {
             if self.probe_cache.is_none() || force_apply {
                 match io.probe() {
                     Ok(result) => {
+                        if !result.truthy_key("ok") {
+                            if let Some(err) = result.get_str("error") {
+                                if is_reset_required_error(err) {
+                                    self.reset_required = true;
+                                    self.status.last_error = Some(err.to_string());
+                                    io.log(&format!(
+                                        "dGPU probe requires reset; pausing NVML tuning until resume/restore: {err}"
+                                    ));
+                                }
+                            }
+                        }
                         self.probe_cache = Some(result.clone());
                         Some(result)
                     }
                     Err(err) => {
+                        if is_reset_required_error(&err) {
+                            self.reset_required = true;
+                            self.status.last_error = Some(err.clone());
+                        }
                         io.log(&format!("dGPU probe failed: {err}"));
                         self.probe_cache.clone()
                     }
@@ -261,6 +313,18 @@ impl Tuner {
             if let Some(value) = probed.as_ref().and_then(|p| p.get("mem_offset_api")) {
                 self.status.mem_offset_api = Some(value.truthy());
             }
+        }
+
+        if self.reset_required {
+            if asleep {
+                if self.applied_any() {
+                    self.set_applied(0, 0, 0);
+                }
+                self.idle_cleared = false;
+                self.idle_since = None;
+            }
+            self.sync_status();
+            return;
         }
 
         if asleep {
@@ -438,7 +502,7 @@ impl Tuner {
     }
 
     fn do_apply(&mut self, io: &mut dyn Io, now: f64) {
-        if now - self.last_apply_fail < RETRY_BACKOFF_SEC {
+        if self.reset_required || now - self.last_apply_fail < RETRY_BACKOFF_SEC {
             return;
         }
         let offset = self.desired_offset;
@@ -462,20 +526,40 @@ impl Tuner {
                 self.set_applied(offset, applied_max, applied_mem);
                 self.idle_cleared = false;
                 self.last_poll = now;
-                self.status.last_error = mem_err.or(max_err);
+                let partial_err = mem_err.or(max_err);
+                if let Some(ref err) = partial_err {
+                    if is_reset_required_error(err) {
+                        self.reset_required = true;
+                        io.log(&format!(
+                            "dGPU requires reset; pausing NVML tuning until resume/restore: {err}"
+                        ));
+                    }
+                }
+                self.status.last_error = partial_err;
             }
             Ok(result) => {
                 self.last_apply_fail = now;
-                self.status.last_error = Some(
-                    result
-                        .get_str("error")
-                        .filter(|s| !s.is_empty())
-                        .map(|s| s.to_string())
-                        .unwrap_or_else(|| "apply failed".to_string()),
-                );
+                let err = result
+                    .get_str("error")
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.to_string())
+                    .unwrap_or_else(|| "apply failed".to_string());
+                if is_reset_required_error(&err) {
+                    self.reset_required = true;
+                    io.log(&format!(
+                        "dGPU requires reset; pausing NVML tuning until resume/restore: {err}"
+                    ));
+                }
+                self.status.last_error = Some(err);
             }
             Err(err) => {
                 self.last_apply_fail = now;
+                if is_reset_required_error(&err) {
+                    self.reset_required = true;
+                    io.log(&format!(
+                        "dGPU requires reset; pausing NVML tuning until resume/restore: {err}"
+                    ));
+                }
                 self.status.last_error = Some(err);
             }
         }
@@ -538,6 +622,11 @@ impl Tuner {
             }
         }
     }
+}
+
+fn is_reset_required_error(msg: &str) -> bool {
+    let lower = msg.to_ascii_lowercase();
+    lower.contains("requires reset") || lower.contains("reset required")
 }
 
 fn clamp(value: i64, min: i64, max: i64) -> i64 {

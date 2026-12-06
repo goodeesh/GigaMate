@@ -1415,6 +1415,7 @@ fn drain_events(rt: &mut Runtime, event_rx: &Receiver<Event>) -> bool {
                     rt.last_idle_attempt = f64::NEG_INFINITY;
                     rt.last_hotkey_attempt = f64::NEG_INFINITY;
                     rt.last_dgpu_tick = f64::NEG_INFINITY;
+                    rt.dgpu.on_resume();
                     rt.cached_capabilities = None;
                     rt.cached_lamparray_diag = None;
                     // Firmware can re-power the dGPU rail across suspend while
