@@ -1089,15 +1089,34 @@ impl CenterApp {
         );
     }
 
-    /// Update `lights_off_start` or `lights_off_end` from the time dropdown.
+    /// Update `lights_off_start` or `lights_off_end` from the time dropdown,
+    /// patching both keys together to match Python's `_on_lights_off_time_changed`.
     pub fn automation_set_lights_time(&mut self, key: &str, val: String, cx: &mut Context<Self>) {
         set_cfg_key(
             &mut self.automation.config,
             key,
-            JsonValue::Str(val.clone()),
+            JsonValue::Str(val),
         );
+        let start = self
+            .automation
+            .config
+            .get_str("lights_off_start")
+            .unwrap_or("23:00")
+            .to_string();
+        let end = self
+            .automation
+            .config
+            .get_str("lights_off_end")
+            .unwrap_or("07:00")
+            .to_string();
         cx.notify();
-        Self::automation_patch_bg(cx, vec![(key.to_string(), JsonValue::Str(val))]);
+        Self::automation_patch_bg(
+            cx,
+            vec![
+                ("lights_off_start".to_string(), JsonValue::Str(start)),
+                ("lights_off_end".to_string(), JsonValue::Str(end)),
+            ],
+        );
     }
 
     pub fn automation_select_ac_profile(&mut self, name: &str, cx: &mut Context<Self>) {
