@@ -1,0 +1,19 @@
+[package]
+name = "center-gpui"
+version.workspace = true
+edition = "2021"
+
+[[bin]]
+name = "gigamate-center-gpui"
+path = "src/main.rs"
+
+[dependencies]
+gigamate-common = { path = "../common" }
+# Upstream gpui 0.2.2 replaced by Zed's gpui-pre 0.3.15: gpui-component
+# (longbridge/gpui-kit) pins exactly this fork, and adabraka-ui needs the
+# incompatible adabraka-gpui fork, so the kit stack standardizes on gpui-pre.
+gpui = { package = "gpui-pre", version = "=0.3.15" }
+gpui-component = "=0.12.0"
+# Platform backend split out of gpui in 0.3: provides `application()`.
+# wayland + x11 mirror the old gpui default features.
+gpui-platform = { package = "gpui-pre-platform", version = "=0.3.15", features = ["wayland", "x11"] }
