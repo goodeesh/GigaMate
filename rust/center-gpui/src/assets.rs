@@ -6,6 +6,8 @@ use gpui::{AssetSource, Result, SharedString};
 
 const GIGAMATE_LOGO: &[u8] = include_bytes!("../../../data/gigamate.svg");
 
+const ICON_BRAND_G: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M18.5 7.5A8 8 0 1 0 20 12h-7.5"/></svg>"##;
+
 const ICON_OVERVIEW: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/></svg>"##;
 
 const ICON_CPU_GPU: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="2"/><rect x="9.5" y="9.5" width="5" height="5" rx="0.5"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></svg>"##;
@@ -48,6 +50,7 @@ const ICON_THERMOMETER: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" wid
 
 const ASSETS: &[(&str, &[u8])] = &[
     ("gigamate.svg", GIGAMATE_LOGO),
+    ("icons/brand_g.svg", ICON_BRAND_G),
     ("icons/overview.svg", ICON_OVERVIEW),
     ("icons/cpu_gpu.svg", ICON_CPU_GPU),
     ("icons/battery.svg", ICON_BATTERY),

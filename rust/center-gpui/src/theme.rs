@@ -3,6 +3,12 @@
 
 use gpui::App;
 
+/// Primary UI sans-serif font family.
+pub const UI_FONT: &str = "Inter";
+
+/// Monospace font family for numeric readouts, tables, watts, temps, RPM, and hex codes.
+pub const MONO_FONT: &str = "JetBrains Mono";
+
 /// Semantic foreground / container / border triplet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ToneColors {

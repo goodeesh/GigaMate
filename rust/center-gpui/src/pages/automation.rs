@@ -997,6 +997,9 @@ impl CenterApp {
         let mut col = div()
             .flex()
             .flex_col()
+            .flex_1()
+            .w_full()
+            .min_w(px(0.0))
             .gap_4()
             .p_6()
             .id("automation-scroll")
@@ -1020,7 +1023,7 @@ impl CenterApp {
         let gate_on = s.dgpu_mode == "auto";
         let is_switch = s.ac_mode == "switch";
         let conflicts = s.conflicts_text();
-        let mut ac = ui::card(&t)
+        let mut ac = ui::highlight_card(&t, self.is_section_highlighted("dgpu_gate"))
             .child(section_header("ON AC / BATTERY — Power Source, Sync & dGPU Rules"))
             .child(
                 div()
@@ -1424,7 +1427,7 @@ impl CenterApp {
 
         // ── Card 2: ON PROFILE SWITCH ──
         let rgb_on = s.config.get_bool("profile_rgb_enabled").unwrap_or(false);
-        let mut pc = ui::card(&t)
+        let mut pc = ui::highlight_card(&t, self.is_section_highlighted("profile_rgb"))
             .child(section_header("ON PROFILE SWITCH — Keyboard Lighting"))
             .child(toggle_row_ctx(
                 "profile-rgb",
@@ -1672,7 +1675,7 @@ impl CenterApp {
         let internal_only = s.config.get_bool("idle_internal_only").unwrap_or(false);
         let lights_on = s.config.get_bool("lights_off_enabled").unwrap_or(false);
 
-        let mut ic = ui::card(&t)
+        let mut ic = ui::highlight_card(&t, self.is_section_highlighted("idle_sleep"))
             .child(section_header("ON INACTIVITY — Keyboard Idle Sleep"))
             .child(
                 div()
@@ -1869,8 +1872,12 @@ impl CenterApp {
         let startup = s.config.get_bool("startup_apply").unwrap_or(false);
         let dgpu_auto = s.config.get_bool("dgpu_undervolt_auto").unwrap_or(true);
         let cal_auto = s.config.get_bool("charge_calibration_auto").unwrap_or(false);
-        let mut bc = ui::card(&t)
-            .child(section_header("ON BOOT & SCHEDULE — Startup & Periodic BMS Calibration"))
+        let mut bc = ui::highlight_card(
+            &t,
+            self.is_section_highlighted("boot_apply")
+                || self.is_section_highlighted("calibration"),
+        )
+        .child(section_header("ON BOOT & SCHEDULE — Startup & Periodic BMS Calibration"))
             .child(toggle_row_ctx(
                 "startup-apply",
                 "Restore keyboard backlight on login".to_string(),

@@ -112,10 +112,11 @@ pub fn arc_gauge_with_readout(
         .flex_col()
         .items_center()
         .justify_center()
-        .pt(px(6.0))
+        .pt(px(4.0))
         .child(
             div()
-                .text_sm()
+                .font_family(crate::theme::MONO_FONT)
+                .text_base()
                 .font_weight(gpui::FontWeight::BOLD)
                 .text_color(rgb(text_color))
                 .child(val_str),
@@ -132,9 +133,10 @@ pub fn arc_gauge_with_readout(
 
     div()
         .relative()
-        .w(px(104.0))
-        .h(px(104.0))
-        .child(arc_gauge_canvas(frac, color, track, 104.0))
+        .flex_shrink_0()
+        .w(px(88.0))
+        .h(px(88.0))
+        .child(arc_gauge_canvas(frac, color, track, 88.0))
         .child(overlay)
 }
 
@@ -148,11 +150,11 @@ fn arc_gauge_canvas(frac: f32, color: u32, track: u32, size_px: f32) -> impl Int
             if side < 8.0 {
                 return;
             }
-            let margin = (side * 0.11).max(4.0);
+            let margin = (side * 0.10).max(4.0);
             let r = (side / 2.0 - margin).max(1.0);
             let cx = f32::from(bounds.origin.x) + w / 2.0;
             let cy = f32::from(bounds.origin.y) + h / 2.0;
-            let width = px((side * 0.085).max(3.0));
+            let width = px((side * 0.092).max(4.0));
             paint_arc(window, cx, cy, r, width, 210.0, 240.0, track);
             paint_arc(
                 window,

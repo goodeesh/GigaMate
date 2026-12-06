@@ -102,12 +102,39 @@ fn parse_hex_rgb(hex: &str) -> u32 {
     u32::from_str_radix(trimmed, 16).unwrap_or(0x14B8A6)
 }
 
+fn parse_hex_rgb_opt(hex: &str) -> Option<u32> {
+    let trimmed = hex.trim().trim_start_matches('#');
+    if trimmed.len() == 6 {
+        u32::from_str_radix(trimmed, 16).ok()
+    } else {
+        None
+    }
+}
+
 fn profile_accent(pid: i64, fallback: u32) -> u32 {
     PROFILE_ACCENTS
         .iter()
         .find(|&&(id, _)| id == pid)
         .map(|&(_, c)| c)
         .unwrap_or(fallback)
+}
+
+fn profile_dot_color(cfg: &JsonValue, pid: i64, fallback: u32) -> u32 {
+    if let Some(JsonValue::Object(pairs)) = cfg.get("profile_rgb_map") {
+        let key = pid.to_string();
+        for (k, v) in pairs {
+            if k == &key {
+                let raw = v.get_str("hex").or(match v {
+                    JsonValue::Str(s) => Some(s.as_str()),
+                    _ => None,
+                });
+                if let Some(col) = raw.and_then(parse_hex_rgb_opt) {
+                    return col;
+                }
+            }
+        }
+    }
+    profile_accent(pid, fallback)
 }
 
 pub struct FanTile {
@@ -471,7 +498,7 @@ impl DashboardState {
             Some(BatteryCard {
                 pct,
                 health,
-                cap: format!("Cap {cap}%"),
+                cap: format!("Cap: {cap}%"),
                 rate,
                 eta,
             })
@@ -626,7 +653,7 @@ impl DashboardState {
             ("CPU Sustained", "cpu_sustained_w"),
             ("CPU Boost", "cpu_burst_w"),
             ("GPU TGP", "gpu_fixed_w"),
-            ("GPU Dyn Boost", "gpu_boost_w"),
+            ("GPU Dynamic Boost", "gpu_boost_w"),
         ]
         .iter()
         .filter(|(_, k)| profs.iter().any(|r| r.get(k).and_then(num).is_some()))
@@ -865,6 +892,9 @@ impl CenterApp {
         let mut col = div()
             .flex()
             .flex_col()
+            .flex_1()
+            .w_full()
+            .min_w(px(0.0))
             .gap_4()
             .p_6()
             .id("dashboard-scroll")
@@ -885,6 +915,8 @@ impl CenterApp {
         }
 
         // ── Power Profile Card ──
+        let customize_hover_bg = t.surface_container_highest;
+        let customize_hover_border = t.outline;
         let mut pc = ui::card(&t).child(
             div()
                 .flex()
@@ -905,16 +937,41 @@ impl CenterApp {
                                 .text_color(rgb(t.text_primary))
                                 .child("Power Profile"),
                         )
-                        .child(ui::status_pill(s.active_name.clone(), Tone::Info, &t)),
+                        .child(
+                            div()
+                                .px(px(8.0))
+                                .py(px(2.0))
+                                .rounded(px(6.0))
+                                .border_1()
+                                .border_color(rgb(t.primary))
+                                .text_size(px(11.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(t.primary))
+                                .child(s.active_name.clone()),
+                        ),
                 )
-                .child(ui::link_pill(
-                    "dash-customize",
-                    "Customize",
-                    &t,
-                    cx.listener(|this, _e: &ClickEvent, _window, cx| {
-                        this.navigate_to("settings:visible_profiles", cx);
-                    }),
-                )),
+                .child(
+                    div()
+                        .id("dash-customize")
+                        .px(px(10.0))
+                        .py(px(4.0))
+                        .rounded(px(8.0))
+                        .bg(rgb(t.surface_container_high))
+                        .border_1()
+                        .border_color(rgb(t.outline_variant))
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(t.text_secondary))
+                        .cursor_pointer()
+                        .hover(move |st| {
+                            st.bg(rgb(customize_hover_bg))
+                                .border_color(rgb(customize_hover_border))
+                        })
+                        .on_click(cx.listener(|this, _e: &ClickEvent, _window, cx| {
+                            this.navigate_to("settings:visible_profiles", cx);
+                        }))
+                        .child("Customize"),
+                ),
         );
 
         if let Some((title, body)) = s.warn.clone() {
@@ -937,7 +994,7 @@ impl CenterApp {
             let name = s.name_of(pid);
             let active = Some(pid) == s.active;
             let locked = !s.high_ok && (pid == 2 || pid == 3);
-            let dot_col = profile_accent(pid, t.primary);
+            let dot_col = profile_dot_color(&s.config, pid, t.primary);
             let bg = if active {
                 t.primary_container
             } else {
@@ -1056,8 +1113,6 @@ impl CenterApp {
                 hdr = hdr.child(
                     div()
                         .flex_1()
-                        .flex()
-                        .justify_end()
                         .text_size(px(11.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(t.text_muted))
@@ -1068,16 +1123,7 @@ impl CenterApp {
 
             for row in &s.matrix {
                 let active = Some(row.pid) == s.active;
-                let row_bg = if active {
-                    t.primary_container
-                } else {
-                    t.surface_container_low
-                };
-                let fg = if active {
-                    t.on_primary_container
-                } else {
-                    t.text_secondary
-                };
+                let fg = if active { t.primary } else { t.text_secondary };
                 let weight = if active {
                     FontWeight::SEMIBOLD
                 } else {
@@ -1089,7 +1135,7 @@ impl CenterApp {
                     .items_center()
                     .px(px(12.0))
                     .py(px(7.0))
-                    .bg(rgb(row_bg))
+                    .bg(rgb(t.surface_container_low))
                     .border_t_1()
                     .border_color(rgb(t.divider))
                     .child(
@@ -1102,10 +1148,8 @@ impl CenterApp {
                     );
                 for cell in &row.cells {
                     r = r.child(
-                        div()
+                        ui::mono()
                             .flex_1()
-                            .flex()
-                            .justify_end()
                             .text_size(px(12.0))
                             .font_weight(weight)
                             .text_color(rgb(fg))
@@ -1119,12 +1163,21 @@ impl CenterApp {
         col = col.child(pc);
 
         // ── Telemetry Band (4-column responsive row) ──
+        let gauge_track = if self.dark {
+            0x27272F
+        } else {
+            t.surface_container_high
+        };
         let (cpu_pill_lbl, cpu_tone, cpu_gauge_col) = match s.cpu_temp {
             Some(temp) if temp >= 85 => ("Warm", Tone::Error, t.error.fg),
             Some(temp) if temp >= 65 => ("Active", Tone::Warning, t.warning.fg),
             Some(_) => ("Optimal", Tone::Success, t.success.fg),
             None => ("—", Tone::Neutral, t.text_muted),
         };
+        let cpu_headline = s
+            .cpu_temp
+            .map(|v| format!("Package {v}°C"))
+            .unwrap_or_else(|| "Package --".into());
         let cpu_sub = match s.cpu_temp {
             Some(temp) if temp >= 85 => "High thermal load",
             Some(temp) if temp >= 65 => "Active thermal load",
@@ -1138,77 +1191,148 @@ impl CenterApp {
             div()
                 .flex()
                 .flex_col()
-                .items_center()
-                .gap_2()
-                .child(widgets::arc_gauge_with_readout(
-                    s.cpu_temp.map(|v| (v as f32 - 30.0) / 65.0).unwrap_or(0.0),
-                    cpu_gauge_col,
-                    t.surface_container_high,
-                    s.cpu_temp
-                        .map(|v| format!("{v}°C"))
-                        .unwrap_or_else(|| "--".into()),
-                    Some("CPU"),
-                    t.text_primary,
-                    t.text_muted,
-                ))
+                .gap_3()
                 .child(
                     div()
-                        .text_size(px(11.5))
-                        .text_color(rgb(t.text_secondary))
-                        .child(cpu_sub),
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_4()
+                        .child(widgets::arc_gauge_with_readout(
+                            s.cpu_temp.map(|v| (v as f32 - 30.0) / 65.0).unwrap_or(0.0),
+                            cpu_gauge_col,
+                            gauge_track,
+                            s.cpu_temp
+                                .map(|v| format!("{v}°C"))
+                                .unwrap_or_else(|| "--".into()),
+                            Some("CPU"),
+                            t.text_primary,
+                            t.text_muted,
+                        ))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .child(
+                                    ui::mono()
+                                        .text_size(px(14.0))
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(rgb(t.text_primary))
+                                        .child(cpu_headline),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.5))
+                                        .text_color(rgb(t.text_muted))
+                                        .child(cpu_sub),
+                                ),
+                        ),
                 )
                 .child(widgets::sparkline(&s.cpu_history, 35.0, 95.0, cpu_gauge_col)),
         );
 
-        let dgpu_t_col = match s.dgpu_t {
-            Some(v) if v >= 82.0 => t.error.fg,
-            Some(v) if v >= 65.0 => t.warning.fg,
-            Some(_) => t.primary,
-            None => t.text_muted,
+        let (dgpu_t_pill, dgpu_t_tone, dgpu_t_col) = match s.dgpu_t {
+            Some(v) if v >= 82.0 => ("WARM", Tone::Error, t.error.fg),
+            Some(v) if v >= 65.0 => ("ACTIVE", Tone::Warning, t.warning.fg),
+            Some(_) => ("LIVE", Tone::Success, t.primary),
+            None => ("ASLEEP", Tone::Neutral, t.text_muted),
         };
+        let dgpu_t_headline = s
+            .dgpu_t
+            .map(|v| format!("Core {v:.0}°C"))
+            .unwrap_or_else(|| s.gpu_status.clone());
+        let dgpu_t_sub = if s.dgpu_t.is_some() {
+            "Live sensor"
+        } else {
+            "No reads while asleep"
+        };
+        let mut dgpu_temp_body = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_4()
+                    .child(widgets::arc_gauge_with_readout(
+                        s.dgpu_t.map(|v| (v - 25.0) / 70.0).unwrap_or(0.0),
+                        dgpu_t_col,
+                        gauge_track,
+                        s.dgpu_t
+                            .map(|v| format!("{v:.0}°C"))
+                            .unwrap_or_else(|| "--".into()),
+                        Some("dGPU"),
+                        t.text_primary,
+                        t.text_muted,
+                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .child(
+                                ui::mono()
+                                    .text_size(px(14.0))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(rgb(t.text_primary))
+                                    .child(dgpu_t_headline),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(rgb(t.text_muted))
+                                    .child(dgpu_t_sub),
+                            ),
+                    ),
+            )
+            .child(widgets::sparkline(
+                &s.dgpu_temp_history,
+                30.0,
+                95.0,
+                dgpu_t_col,
+            ));
+        if s.dgpu_t.is_none() {
+            let det_hover_bg = t.surface_container_highest;
+            let det_hover_border = t.outline;
+            dgpu_temp_body = dgpu_temp_body.child(
+                div()
+                    .id("dash-dgpu-details")
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_center()
+                    .py(px(5.0))
+                    .rounded(px(8.0))
+                    .bg(rgb(t.surface_container_high))
+                    .border_1()
+                    .border_color(rgb(t.outline_variant))
+                    .text_size(px(12.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(t.text_secondary))
+                    .cursor_pointer()
+                    .hover(move |st| {
+                        st.bg(rgb(det_hover_bg))
+                            .border_color(rgb(det_hover_border))
+                    })
+                    .on_click(cx.listener(|this, _e: &ClickEvent, _window, cx| {
+                        this.navigate_to("gpu", cx);
+                    }))
+                    .child("Details →"),
+            );
+        }
         let dgpu_temp_tile = telemetry_tile(
             &t,
             "dGPU THERMAL",
-            ui::link_pill(
-                "dash-dgpu-details",
-                "Details",
-                &t,
-                cx.listener(|this, _e: &ClickEvent, _window, cx| {
-                    this.navigate_to("gpu", cx);
-                }),
-            ),
-            div()
-                .flex()
-                .flex_col()
-                .items_center()
-                .gap_2()
-                .child(widgets::arc_gauge_with_readout(
-                    s.dgpu_t.map(|v| (v - 25.0) / 70.0).unwrap_or(0.0),
-                    dgpu_t_col,
-                    t.surface_container_high,
-                    s.dgpu_t
-                        .map(|v| format!("{v:.0}°C"))
-                        .unwrap_or_else(|| "--".into()),
-                    Some(if s.dgpu_t.is_some() { "dGPU" } else { "Gated" }),
-                    t.text_primary,
-                    t.text_muted,
-                ))
-                .child(
-                    div()
-                        .text_size(px(11.5))
-                        .text_color(rgb(t.text_secondary))
-                        .child(if s.dgpu_t.is_some() {
-                            "Live sensor"
-                        } else {
-                            "Asleep / gated"
-                        }),
-                )
-                .child(widgets::sparkline(
-                    &s.dgpu_temp_history,
-                    30.0,
-                    95.0,
-                    dgpu_t_col,
-                )),
+            ui::status_pill(dgpu_t_pill, dgpu_t_tone, &t),
+            dgpu_temp_body,
         );
 
         let cpu_cap_note = s
@@ -1216,6 +1340,11 @@ impl CenterApp {
             .as_ref()
             .filter(|e| !e.custom_line.is_empty())
             .map(|e| e.custom_line.clone())
+            .or_else(|| {
+                s.envelope
+                    .as_ref()
+                    .map(|e| format!("cap {} W", e.cpu_w))
+            })
             .unwrap_or_else(|| {
                 if !s.meter_note.is_empty() {
                     s.meter_note.clone()
@@ -1223,11 +1352,15 @@ impl CenterApp {
                     "RAPL package".to_string()
                 }
             });
+        let cpu_power_headline = s
+            .cpu_w
+            .map(|w| format!("Package {w:.0} W"))
+            .unwrap_or_else(|| "Package --".into());
         let cpu_power_tile = telemetry_tile(
             &t,
             "CPU PACKAGE",
             ui::status_pill(
-                if s.cpu_w.is_some() { "Live" } else { "—" },
+                if s.cpu_w.is_some() { "LIVE" } else { "—" },
                 if s.cpu_w.is_some() {
                     Tone::Success
                 } else {
@@ -1238,24 +1371,45 @@ impl CenterApp {
             div()
                 .flex()
                 .flex_col()
-                .items_center()
-                .gap_2()
-                .child(widgets::arc_gauge_with_readout(
-                    s.cpu_w.unwrap_or(0.0) / 65.0,
-                    t.info.fg,
-                    t.surface_container_high,
-                    s.cpu_w
-                        .map(|w| format!("{w:.0} W"))
-                        .unwrap_or_else(|| "--".into()),
-                    Some("RAPL"),
-                    t.text_primary,
-                    t.text_muted,
-                ))
+                .gap_3()
                 .child(
                     div()
-                        .text_size(px(11.5))
-                        .text_color(rgb(t.text_secondary))
-                        .child(cpu_cap_note),
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_4()
+                        .child(widgets::arc_gauge_with_readout(
+                            s.cpu_w.unwrap_or(0.0) / 65.0,
+                            t.info.fg,
+                            gauge_track,
+                            s.cpu_w
+                                .map(|w| format!("{w:.0}W"))
+                                .unwrap_or_else(|| "--".into()),
+                            Some("PKG"),
+                            t.text_primary,
+                            t.text_muted,
+                        ))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .child(
+                                    ui::mono()
+                                        .text_size(px(14.0))
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(rgb(t.text_primary))
+                                        .child(cpu_power_headline),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.5))
+                                        .text_color(rgb(t.text_muted))
+                                        .child(cpu_cap_note),
+                                ),
+                        ),
                 )
                 .child(widgets::sparkline(
                     &s.cpu_power_history,
@@ -1265,11 +1419,15 @@ impl CenterApp {
                 )),
         );
 
+        let dgpu_power_headline = s
+            .dgpu_w
+            .map(|w| format!("Board {w:.0} W"))
+            .unwrap_or_else(|| s.gpu_status.clone());
         let dgpu_power_tile = telemetry_tile(
             &t,
             "dGPU POWER",
             ui::status_pill(
-                if s.dgpu_w.is_some() { "Live" } else { "Paused" },
+                if s.dgpu_w.is_some() { "LIVE" } else { "ASLEEP" },
                 if s.dgpu_w.is_some() {
                     Tone::Success
                 } else {
@@ -1280,28 +1438,49 @@ impl CenterApp {
             div()
                 .flex()
                 .flex_col()
-                .items_center()
-                .gap_2()
-                .child(widgets::arc_gauge_with_readout(
-                    s.dgpu_w.unwrap_or(0.0) / 120.0,
-                    t.warning.fg,
-                    t.surface_container_high,
-                    s.dgpu_w
-                        .map(|w| format!("{w:.0} W"))
-                        .unwrap_or_else(|| "--".into()),
-                    Some(if s.dgpu_w.is_some() { "TGP" } else { "Gated" }),
-                    t.text_primary,
-                    t.text_muted,
-                ))
+                .gap_3()
                 .child(
                     div()
-                        .text_size(px(11.5))
-                        .text_color(rgb(t.text_secondary))
-                        .child(if s.dgpu_w.is_some() {
-                            "Active draw"
-                        } else {
-                            "No reads while asleep"
-                        }),
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_4()
+                        .child(widgets::arc_gauge_with_readout(
+                            s.dgpu_w.unwrap_or(0.0) / 120.0,
+                            t.warning.fg,
+                            gauge_track,
+                            s.dgpu_w
+                                .map(|w| format!("{w:.0}W"))
+                                .unwrap_or_else(|| "--".into()),
+                            Some("GPU"),
+                            t.text_primary,
+                            t.text_muted,
+                        ))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .child(
+                                    ui::mono()
+                                        .text_size(px(14.0))
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(rgb(t.text_primary))
+                                        .child(dgpu_power_headline),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.5))
+                                        .text_color(rgb(t.text_muted))
+                                        .child(if s.dgpu_w.is_some() {
+                                            "Active draw"
+                                        } else {
+                                            "No reads while asleep"
+                                        }),
+                                ),
+                        ),
                 )
                 .child(widgets::sparkline(
                     &s.dgpu_power_history,
@@ -1334,9 +1513,15 @@ impl CenterApp {
 
         // ── Budget Band (1 + 1 + 2 span: CPU Fan, GPU Fan, Power Envelope) ──
         let mut budget_row = div().flex().flex_row().gap_3();
-        for (label, fan, show, hist) in [
-            ("CPU FAN", &s.cpu_fan, true, &s.cpu_fan_history),
-            ("GPU FAN", &s.gpu_fan, s.show_gpu_fan, &s.gpu_fan_history),
+        for (label, unit, fan, show, hist) in [
+            ("CPU FAN", "CPU", &s.cpu_fan, true, &s.cpu_fan_history),
+            (
+                "GPU FAN",
+                "GPU",
+                &s.gpu_fan,
+                s.show_gpu_fan,
+                &s.gpu_fan_history,
+            ),
         ] {
             if !show {
                 continue;
@@ -1347,6 +1532,10 @@ impl CenterApp {
                 Some(r) if r >= 4000.0 => ("HIGH", Tone::Warning),
                 Some(_) => ("ACTIVE", Tone::Success),
             };
+            let fan_headline = fan
+                .rpm
+                .map(|r| format!("{r:.0} RPM"))
+                .unwrap_or_else(|| "-- RPM".into());
             budget_row = budget_row.child(telemetry_tile(
                 &t,
                 label,
@@ -1354,24 +1543,45 @@ impl CenterApp {
                 div()
                     .flex()
                     .flex_col()
-                    .items_center()
-                    .gap_2()
-                    .child(widgets::arc_gauge_with_readout(
-                        fan.rpm.unwrap_or(0.0) / 6000.0,
-                        t.info.fg,
-                        t.surface_container_high,
-                        fan.rpm
-                            .map(|r| format!("{r:.0}"))
-                            .unwrap_or_else(|| "--".into()),
-                        Some("RPM"),
-                        t.text_primary,
-                        t.text_muted,
-                    ))
+                    .gap_3()
                     .child(
                         div()
-                            .text_size(px(11.5))
-                            .text_color(rgb(t.text_secondary))
-                            .child(fan.sub.clone()),
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_4()
+                            .child(widgets::arc_gauge_with_readout(
+                                fan.rpm.unwrap_or(0.0) / 6000.0,
+                                t.info.fg,
+                                gauge_track,
+                                fan.rpm
+                                    .map(|r| format!("{r:.0}"))
+                                    .unwrap_or_else(|| "--".into()),
+                                Some(unit),
+                                t.text_primary,
+                                t.text_muted,
+                            ))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .child(
+                                        ui::mono()
+                                            .text_size(px(14.0))
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(rgb(t.text_primary))
+                                            .child(fan_headline),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.5))
+                                            .text_color(rgb(t.text_muted))
+                                            .child(fan.sub.clone()),
+                                    ),
+                            ),
                     )
                     .child(widgets::sparkline(hist, 0.0, 6000.0, t.info.fg)),
             ));
@@ -1458,6 +1668,8 @@ impl CenterApp {
 
         // ── Quick Hardware Strip (3-column row) ──
         let mut quick_row = div().flex().flex_row().gap_3();
+        let subtle_hover_bg = t.surface_container_highest;
+        let subtle_hover_border = t.outline;
 
         // 1. DISCRETE GPU
         let gpu_tone = if s.gpu_status.starts_with("Asleep") {
@@ -1469,6 +1681,7 @@ impl CenterApp {
         } else {
             Tone::Warning
         };
+        let gpu_fg = t.tone(gpu_tone).fg;
         quick_row = quick_row.child(
             ui::card(&t)
                 .flex_1()
@@ -1497,20 +1710,33 @@ impl CenterApp {
                 )
                 .child(
                     div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .gap_2()
-                        .child(ui::status_pill(s.gpu_status.clone(), gpu_tone, &t))
-                        .child(ui::link_pill(
-                            "dash-gpu-nav",
-                            "Details",
-                            &t,
-                            cx.listener(|this, _e: &ClickEvent, _window, cx| {
-                                this.navigate_to("gpu", cx);
-                            }),
-                        )),
+                        .text_size(px(15.0))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(rgb(gpu_fg))
+                        .child(s.gpu_status.clone()),
+                )
+                .child(
+                    div()
+                        .id("dash-gpu-nav")
+                        .self_start()
+                        .px(px(10.0))
+                        .py(px(4.0))
+                        .rounded(px(8.0))
+                        .bg(rgb(t.surface_container_high))
+                        .border_1()
+                        .border_color(rgb(t.outline_variant))
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(t.text_secondary))
+                        .cursor_pointer()
+                        .hover(move |st| {
+                            st.bg(rgb(subtle_hover_bg))
+                                .border_color(rgb(subtle_hover_border))
+                        })
+                        .on_click(cx.listener(|this, _e: &ClickEvent, _window, cx| {
+                            this.navigate_to("gpu", cx);
+                        }))
+                        .child("Details →"),
                 ),
         );
 
@@ -1533,14 +1759,22 @@ impl CenterApp {
                                     .text_color(rgb(t.text_muted))
                                     .child("BATTERY"),
                             )
-                            .child(ui::link_pill(
-                                "dash-bat-care",
-                                "Care",
-                                &t,
-                                cx.listener(|this, _e: &ClickEvent, _window, cx| {
-                                    this.navigate_to("battery", cx);
-                                }),
-                            )),
+                            .child(
+                                div()
+                                    .id("dash-bat-care")
+                                    .px(px(8.0))
+                                    .py(px(3.0))
+                                    .rounded(px(8.0))
+                                    .text_size(px(12.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(t.text_secondary))
+                                    .cursor_pointer()
+                                    .hover(move |st| st.bg(rgb(subtle_hover_bg)))
+                                    .on_click(cx.listener(|this, _e: &ClickEvent, _window, cx| {
+                                        this.navigate_to("battery", cx);
+                                    }))
+                                    .child("Details →"),
+                            ),
                     )
                     .child(
                         div()
@@ -1549,7 +1783,7 @@ impl CenterApp {
                             .items_baseline()
                             .justify_between()
                             .child(
-                                div()
+                                ui::mono()
                                     .text_size(px(18.0))
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(rgb(t.text_primary))
@@ -1558,20 +1792,35 @@ impl CenterApp {
                             .child(
                                 div()
                                     .text_size(px(11.5))
-                                    .text_color(rgb(t.text_secondary))
-                                    .child(format!("{} · {}", b.health, b.cap)),
+                                    .text_color(rgb(t.text_muted))
+                                    .child(b.health.clone()),
                             ),
                     )
                     .child(progress_bar(&t, b.pct as f32 / 100.0, t.success.fg))
                     .child(
                         div()
                             .flex()
-                            .flex_row()
-                            .justify_between()
-                            .text_size(px(11.5))
-                            .text_color(rgb(t.text_secondary))
-                            .child(b.rate.clone())
-                            .child(b.eta.clone()),
+                            .flex_col()
+                            .gap(px(2.0))
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(t.text_primary))
+                                    .child(b.rate.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(rgb(t.text_secondary))
+                                    .child(b.eta.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(rgb(t.text_muted))
+                                    .child(b.cap.clone()),
+                            ),
                     ),
             );
         }
@@ -1596,14 +1845,22 @@ impl CenterApp {
                                     .text_color(rgb(t.text_muted))
                                     .child("KEYBOARD RGB"),
                             )
-                            .child(ui::link_pill(
-                                "dash-kb-studio",
-                                "Studio",
-                                &t,
-                                cx.listener(|this, _e: &ClickEvent, _window, cx| {
-                                    this.navigate_to("rgb", cx);
-                                }),
-                            )),
+                            .child(
+                                div()
+                                    .id("dash-kb-studio")
+                                    .px(px(8.0))
+                                    .py(px(3.0))
+                                    .rounded(px(8.0))
+                                    .text_size(px(12.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(t.text_secondary))
+                                    .cursor_pointer()
+                                    .hover(move |st| st.bg(rgb(subtle_hover_bg)))
+                                    .on_click(cx.listener(|this, _e: &ClickEvent, _window, cx| {
+                                        this.navigate_to("rgb", cx);
+                                    }))
+                                    .child("Studio →"),
+                            ),
                     )
                     .child(
                         div()
@@ -1626,9 +1883,9 @@ impl CenterApp {
                                     .flex_col()
                                     .gap(px(2.0))
                                     .child(
-                                        div()
+                                        ui::mono()
                                             .text_size(px(13.5))
-                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .font_weight(FontWeight::BOLD)
                                             .text_color(rgb(t.text_primary))
                                             .child(format!("{hex} · {pct}%")),
                                     )

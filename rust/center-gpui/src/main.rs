@@ -19,11 +19,12 @@ mod ui;
 mod widgets;
 
 use std::sync::mpsc::Receiver;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::{
     div, prelude::*, px, rgb, size, svg, App, Bounds, ClickEvent, Context, Entity, FontWeight,
-    SharedString, TitlebarOptions, Window, WindowAppearance, WindowBounds, WindowOptions,
+    SharedString, TitlebarOptions, Window, WindowAppearance, WindowBounds, WindowControlArea,
+    WindowDecorations, WindowOptions,
 };
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::slider::{SliderEvent, SliderState, SliderValue};
@@ -42,6 +43,7 @@ const NAV_ITEMS: [(&str, &str, &str); 6] = [
 pub struct CenterApp {
     pub selected: usize,
     pub pending_section: Option<String>,
+    pub highlight_section: Option<(String, Instant)>,
     pub core_status: SharedString,
     pub settings: pages::settings::SettingsState,
     pub battery: pages::battery::BatteryState,
@@ -339,6 +341,7 @@ impl CenterApp {
         let app = Self {
             selected: 0,
             pending_section: None,
+            highlight_section: None,
             core_status: "core: connecting...".into(),
             settings: pages::settings::SettingsState::blank(),
             battery: pages::battery::BatteryState::empty(),
@@ -432,13 +435,43 @@ impl CenterApp {
         cx.notify();
     }
 
+    /// Returns true if `section` is currently glowing from a deep-link jump.
+    pub fn is_section_highlighted(&self, section: &str) -> bool {
+        self.highlight_section
+            .as_ref()
+            .is_some_and(|(s, _)| s == section)
+    }
+
     /// Deep-link navigation supporting `"page"` or `"page:section"` targets.
     pub fn navigate_to(&mut self, target: &str, cx: &mut Context<Self>) {
         let (page, section) = match target.split_once(':') {
             Some((p, s)) => (p.trim(), Some(s.trim().to_string())),
             None => (target.trim(), None),
         };
-        self.pending_section = section.filter(|s| !s.is_empty());
+        let sec = section.filter(|s| !s.is_empty());
+        self.pending_section = sec.clone();
+        if let Some(sec_name) = sec {
+            let started = Instant::now();
+            self.highlight_section = Some((sec_name, started));
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(1400))
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    if this
+                        .highlight_section
+                        .as_ref()
+                        .is_some_and(|(_, ts)| *ts == started)
+                    {
+                        this.highlight_section = None;
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        } else {
+            self.highlight_section = None;
+        }
         let idx = match page.to_ascii_lowercase().as_str() {
             "overview" | "dashboard" => 0,
             "gpu" | "cpu_gpu" | "cpu-gpu" | "cpu & gpu" => 1,
@@ -559,38 +592,102 @@ impl CenterApp {
     fn render_top_bar(&self, t: &ThemeTokens) -> impl IntoElement {
         let model = self.product_name().map(str::to_string);
         let version_pill = format!("Center v{}", env!("CARGO_PKG_VERSION"));
-        let mut bar = div()
+        let ctrl_hover = t.surface_container_highest;
+        let ctrl_fg = t.text_secondary;
+
+        let mut left = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .child(
+                div()
+                    .text_size(px(13.5))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(rgb(t.text_primary))
+                    .child("GigaMate"),
+            );
+        if let Some(name) = model {
+            left = left.child(ui::status_pill(name, Tone::Neutral, t));
+        }
+
+        let win_btn = |id: &'static str, glyph: &'static str, area: WindowControlArea| {
+            div()
+                .id(id)
+                .window_control_area(area)
+                .flex()
+                .items_center()
+                .justify_center()
+                .w(px(30.0))
+                .h(px(26.0))
+                .rounded(px(6.0))
+                .text_size(px(12.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(ctrl_fg))
+                .cursor_pointer()
+                .child(glyph)
+        };
+
+        let controls = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(4.0))
+            .ml(px(6.0))
+            .child(
+                win_btn("win-min", "—", WindowControlArea::Min)
+                    .hover(move |s| s.bg(rgb(ctrl_hover)))
+                    .on_click(|_e: &ClickEvent, window, cx| {
+                        cx.stop_propagation();
+                        window.minimize_window();
+                    }),
+            )
+            .child(
+                win_btn("win-max", "□", WindowControlArea::Max)
+                    .hover(move |s| s.bg(rgb(ctrl_hover)))
+                    .on_click(|_e: &ClickEvent, window, cx| {
+                        cx.stop_propagation();
+                        window.zoom_window();
+                    }),
+            )
+            .child(
+                win_btn("win-close", "×", WindowControlArea::Close)
+                    .hover(|s| s.bg(rgb(0xEF4444)).text_color(rgb(0xFFFFFF)))
+                    .on_click(|_e: &ClickEvent, window, cx| {
+                        cx.stop_propagation();
+                        window.remove_window();
+                        cx.quit();
+                    }),
+            );
+
+        let right = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .child(ui::status_pill(version_pill, Tone::Gated, t))
+            .child(controls);
+
+        div()
+            .id("top-instrument-bar")
+            .window_control_area(WindowControlArea::Drag)
             .flex()
             .flex_row()
             .items_center()
             .justify_between()
             .h(px(38.0))
-            .px(px(16.0))
+            .pl(px(16.0))
+            .pr(px(8.0))
             .bg(rgb(t.surface_container_low))
             .border_b_1()
             .border_color(rgb(t.outline_variant))
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .text_size(px(13.5))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(t.text_primary))
-                            .child("GigaMate"),
-                    ),
-            );
-
-        let mut right = div().flex().flex_row().items_center().gap_2();
-        if let Some(name) = model {
-            right = right.child(ui::status_pill(name, Tone::Neutral, t));
-        }
-        right = right.child(ui::status_pill(version_pill, Tone::Gated, t));
-        bar = bar.child(right);
-        bar
+            .on_click(|ev: &ClickEvent, window, _cx| {
+                if ev.click_count() == 2 {
+                    window.zoom_window();
+                }
+            })
+            .child(left)
+            .child(right)
     }
 
     fn render_sidebar(&self, t: &ThemeTokens, cx: &mut Context<Self>) -> impl IntoElement {
@@ -614,13 +711,17 @@ impl CenterApp {
             .child(
                 div()
                     .id("sidebar-logo")
+                    .relative()
                     .flex()
                     .items_center()
                     .justify_center()
-                    .w(px(54.0))
-                    .h(px(54.0))
-                    .mb(px(6.0))
-                    .rounded(px(12.0))
+                    .w(px(42.0))
+                    .h(px(42.0))
+                    .mb(px(8.0))
+                    .rounded(px(10.0))
+                    .bg(rgb(0x16161C))
+                    .border_1()
+                    .border_color(rgb(t.outline_variant))
                     .cursor_pointer()
                     .hover(move |s| s.bg(rgb(hover_bg)))
                     .on_click(cx.listener(|this, _e: &ClickEvent, _window, cx| {
@@ -628,10 +729,20 @@ impl CenterApp {
                     }))
                     .child(
                         svg()
-                            .path("gigamate.svg")
-                            .w(px(42.0))
-                            .h(px(42.0))
-                            .text_color(rgb(t.primary)),
+                            .path("icons/brand_g.svg")
+                            .w(px(24.0))
+                            .h(px(24.0))
+                            .text_color(rgb(0xFAFAFA)),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .bottom(px(6.0))
+                            .right(px(6.0))
+                            .w(px(6.0))
+                            .h(px(6.0))
+                            .rounded_full()
+                            .bg(rgb(t.primary)),
                     ),
             )
             // 6 vertical icon+label nav buttons (58px height).
@@ -691,7 +802,7 @@ impl CenterApp {
                     )
             }))
             .child(div().flex_1())
-            // Bottom Daemon ON/OFF rounded footer pill.
+            // Bottom Daemon ON/OFF compact rounded footer pill.
             .child(
                 div()
                     .flex()
@@ -699,9 +810,8 @@ impl CenterApp {
                     .items_center()
                     .justify_center()
                     .gap(px(5.0))
-                    .w_full()
-                    .px(px(6.0))
-                    .py(px(5.0))
+                    .px(px(12.0))
+                    .py(px(4.0))
                     .rounded(px(999.0))
                     .bg(rgb(if daemon_ok {
                         t.success.container
@@ -716,63 +826,43 @@ impl CenterApp {
                     }))
                     .child(
                         div()
-                            .w(px(7.0))
-                            .h(px(7.0))
+                            .w(px(6.0))
+                            .h(px(6.0))
                             .rounded_full()
                             .bg(rgb(if daemon_ok { t.success.fg } else { t.error.fg })),
                     )
                     .child(
                         div()
                             .text_size(px(10.5))
-                            .font_weight(FontWeight::MEDIUM)
+                            .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(if daemon_ok {
                                 t.success.fg
                             } else {
                                 t.error.fg
                             }))
-                            .child(if daemon_ok { "Daemon ON" } else { "Daemon OFF" }),
+                            .child(if daemon_ok { "ON" } else { "OFF" }),
                     ),
             )
     }
 
     fn render_page(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        match self.selected {
-            0 => div()
-                .flex()
-                .flex_1()
-                .child(self.render_dashboard(window, cx))
-                .into_any_element(),
-            1 => div()
-                .flex()
-                .flex_1()
-                .child(self.render_gpu(window, cx))
-                .into_any_element(),
-            2 => div()
-                .flex()
-                .flex_1()
-                .child(self.render_battery(window, cx))
-                .into_any_element(),
-            3 => div()
-                .flex()
-                .flex_1()
-                .child(self.render_rgb(window, cx))
-                .into_any_element(),
-            4 => div()
-                .flex()
-                .flex_1()
-                .child(self.render_automation(window, cx))
-                .into_any_element(),
-            5 => div()
-                .flex()
-                .flex_1()
-                .child(self.render_settings(window, cx))
-                .into_any_element(),
-            _ => div()
-                .flex()
-                .flex_1()
-                .child(self.render_dashboard(window, cx))
-                .into_any_element(),
-        }
+        let content = match self.selected {
+            0 => self.render_dashboard(window, cx).into_any_element(),
+            1 => self.render_gpu(window, cx).into_any_element(),
+            2 => self.render_battery(window, cx).into_any_element(),
+            3 => self.render_rgb(window, cx).into_any_element(),
+            4 => self.render_automation(window, cx).into_any_element(),
+            5 => self.render_settings(window, cx).into_any_element(),
+            _ => self.render_dashboard(window, cx).into_any_element(),
+        };
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .w_full()
+            .min_w(px(0.0))
+            .min_h(px(0.0))
+            .child(content)
     }
 }
 
@@ -784,6 +874,7 @@ impl Render for CenterApp {
             .flex()
             .flex_col()
             .size_full()
+            .font_family(theme::UI_FONT)
             .bg(rgb(t.surface))
             .text_color(rgb(t.text_primary))
             .child(self.render_top_bar(&t))
@@ -792,6 +883,7 @@ impl Render for CenterApp {
                     .flex()
                     .flex_row()
                     .flex_1()
+                    .w_full()
                     .min_h(px(0.0))
                     .child(self.render_sidebar(&t, cx))
                     .child(self.render_page(window, cx)),
@@ -842,8 +934,10 @@ fn main() {
                 .open_window(
                     WindowOptions {
                         window_bounds: Some(WindowBounds::Windowed(bounds)),
+                        window_decorations: Some(WindowDecorations::Client),
                         titlebar: Some(TitlebarOptions {
                             title: Some("GigaMate Center".into()),
+                            appears_transparent: true,
                             ..Default::default()
                         }),
                         app_id: Some("gigamate-center".into()),

@@ -844,6 +844,9 @@ impl CenterApp {
         let mut col = div()
             .flex()
             .flex_col()
+            .flex_1()
+            .w_full()
+            .min_w(px(0.0))
             .gap_4()
             .p_6()
             .id("settings-scroll")
@@ -918,7 +921,7 @@ impl CenterApp {
 
         // ── 2. Visible Power Profiles Card ──
         col = col.child(
-            ui::card(&t)
+            ui::highlight_card(&t, self.is_section_highlighted("visible_profiles"))
                 .child(section_header("VISIBLE POWER PROFILES"))
                 .child(
                     div()
@@ -1209,7 +1212,7 @@ impl CenterApp {
                 _ => Tone::Neutral,
             };
 
-            let mut body = ui::card(&t)
+            let mut body = ui::highlight_card(&t, self.is_section_highlighted("daemon_driver"))
                 .child(
                     div()
                         .flex()

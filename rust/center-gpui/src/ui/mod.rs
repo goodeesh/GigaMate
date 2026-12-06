@@ -17,6 +17,11 @@ pub fn icon(path: &'static str, size_px: f32, color: u32) -> Svg {
         .text_color(rgb(color))
 }
 
+/// Monospace container for numeric readouts, tables, watts, temps, RPM, and hex codes.
+pub fn mono() -> Div {
+    div().font_family(crate::theme::MONO_FONT)
+}
+
 /// Aero Instrument card surface: `surface_container`, 1px `outline_variant`,
 /// 14px radius, 16px padding.
 pub fn card(t: &ThemeTokens) -> Div {
@@ -29,6 +34,23 @@ pub fn card(t: &ThemeTokens) -> Div {
         .bg(rgb(t.surface_container))
         .border_1()
         .border_color(rgb(t.outline_variant))
+}
+
+/// Aero Instrument card with optional deep-link accent highlight glow.
+pub fn highlight_card(t: &ThemeTokens, highlighted: bool) -> Div {
+    if highlighted {
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .p(px(15.0))
+            .rounded(px(14.0))
+            .bg(rgb(t.primary_container))
+            .border_2()
+            .border_color(rgb(t.primary))
+    } else {
+        card(t)
+    }
 }
 
 /// Page title + subtitle header block.
