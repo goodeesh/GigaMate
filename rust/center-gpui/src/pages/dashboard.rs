@@ -850,6 +850,7 @@ impl CenterApp {
         self.dashboard.profile_busy = true;
         self.dashboard.active = Some(pid);
         self.dashboard.active_name = self.dashboard.name_of(pid);
+        self.sync_theme(cx);
         cx.notify();
 
         jobs::run_background(
@@ -868,6 +869,7 @@ impl CenterApp {
                     let _ = this.update(cx, |this, cx| {
                         this.dashboard
                             .apply_snapshot(snap.as_ref(), None, limits.as_ref());
+                        this.sync_theme(cx);
                         cx.notify();
                     });
                 })

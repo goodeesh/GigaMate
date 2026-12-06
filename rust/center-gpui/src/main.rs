@@ -77,7 +77,7 @@ pub struct CenterApp {
     pub auto_idle_timeout_select: Entity<SelectState<Vec<String>>>,
     pub auto_cal_interval_select: Entity<SelectState<Vec<String>>>,
     pub dark: bool,
-    kit_dark: Option<(bool, Option<i64>)>,
+    kit_dark: Option<(bool, Option<u32>)>,
     window_appearance: WindowAppearance,
     pub sliders_dirty: bool,
     syncing_sliders: bool,
@@ -713,6 +713,16 @@ impl CenterApp {
         self.syncing_sliders = false;
     }
 
+    fn active_profile_accent(&self) -> Option<u32> {
+        let active_pid = self.dashboard.active.filter(|&pid| pid >= 0)?;
+        let cfg = if self.automation.config.get("profile_rgb_map").is_some() {
+            &self.automation.config
+        } else {
+            &self.dashboard.config
+        };
+        theme::resolve_profile_accent(cfg, active_pid)
+    }
+
     /// Resolve effective dark/light mode from user preference + desktop
     /// appearance and synchronize `gpui_component::Theme` if it changed.
     pub fn sync_theme(&mut self, cx: &mut Context<Self>) {
@@ -725,14 +735,13 @@ impl CenterApp {
             ),
         };
         self.dark = want_dark;
-        let active_pid = self.dashboard.active.filter(|&pid| pid >= 0);
-        theme::sync_gpui_component_theme(want_dark, active_pid, &mut self.kit_dark, cx);
+        let accent = self.active_profile_accent();
+        theme::sync_gpui_component_theme(want_dark, accent, &mut self.kit_dark, cx);
     }
 
     /// Active Aero Instrument design tokens, tinted by the active ACPI profile.
     pub fn tokens(&self) -> ThemeTokens {
-        let active_pid = self.dashboard.active.filter(|&pid| pid >= 0);
-        ThemeTokens::for_mode(self.dark).with_profile_accent(active_pid)
+        ThemeTokens::for_mode(self.dark).with_accent_color(self.active_profile_accent())
     }
 
     /// Compatibility flat palette derived from active `ThemeTokens`.

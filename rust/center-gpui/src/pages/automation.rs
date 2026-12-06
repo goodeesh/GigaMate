@@ -1718,6 +1718,7 @@ impl CenterApp {
                                     return;
                                 }
                                 this.automation.cycle_profile_color(pid);
+                                this.sync_theme(cx);
                                 cx.notify();
                             }))
                             .child(if dis { "—".to_string() } else { hex }),
@@ -1733,6 +1734,7 @@ impl CenterApp {
                 &t,
                 cx.listener(move |this, _e: &ClickEvent, _window, cx| {
                     this.automation.reset_profile_rgb();
+                    this.sync_theme(cx);
                     cx.notify();
                 }),
             )),

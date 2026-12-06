@@ -3,6 +3,8 @@
 
 use gpui::App;
 
+use gigamate_common::json::JsonValue;
+
 /// Primary UI sans-serif font family.
 pub const UI_FONT: &str = "Inter";
 
@@ -206,37 +208,88 @@ impl ThemeTokens {
         }
     }
 
-    /// Derive accent/container/hover tones for the active ACPI profile.
-    pub fn with_profile_accent(mut self, profile_id: Option<i64>) -> Self {
-        let Some(pid) = profile_id else {
+    /// Tint surfaces/outlines and derive accent/container/hover tones from an
+    /// explicit accent color.
+    pub fn with_accent_color(mut self, accent: Option<u32>) -> Self {
+        let Some(raw) = accent else {
             return self;
         };
-        let Some(&(_, accent)) = PROFILE_ACCENTS.iter().find(|&&(id, _)| id == pid) else {
-            return self;
-        };
+        let luma = relative_luma(raw);
         if self.dark {
-            self.primary = accent;
-            self.accent_cta = accent;
-            self.accent_cta_hover = blend(accent, 0xFFFFFF, 0.16);
-            self.accent_cta_pressed = blend(accent, 0x000000, 0.18);
-            self.primary_container = blend(self.surface_container, accent, 0.18);
-            self.primary_hover = blend(self.surface_container, accent, 0.28);
-            self.on_primary_container = blend(accent, 0xFFFFFF, 0.35);
-            self.on_primary = 0x0A0A0C;
-            self.on_accent_cta = 0x0A0A0C;
+            self.surface = blend(self.surface, raw, 0.03);
+            self.surface_container_low = blend(self.surface_container_low, raw, 0.05);
+            self.surface_container = blend(self.surface_container, raw, 0.06);
+            self.surface_container_high = blend(self.surface_container_high, raw, 0.08);
+            self.surface_container_highest = blend(self.surface_container_highest, raw, 0.10);
+            self.surface_disabled = blend(self.surface_disabled, raw, 0.03);
+            self.outline = blend(self.outline, raw, 0.14);
+            self.outline_variant = blend(self.outline_variant, raw, 0.12);
+            self.divider = blend(self.divider, raw, 0.12);
+
+            let eff = if luma < 0.15 {
+                blend(raw, 0xFFFFFF, 0.35)
+            } else {
+                raw
+            };
+            self.primary = eff;
+            self.accent_cta = eff;
+            self.accent_cta_hover = blend(eff, 0xFFFFFF, 0.16);
+            self.accent_cta_pressed = blend(eff, 0x000000, 0.18);
+            self.primary_container = blend(self.surface_container, eff, 0.20);
+            self.primary_hover = blend(self.surface_container, eff, 0.30);
+            self.on_primary_container = blend(eff, 0xFFFFFF, 0.38);
+            let on_cta = if relative_luma(eff) > 0.52 {
+                0x0A0A0C
+            } else {
+                0xFFFFFF
+            };
+            self.on_primary = on_cta;
+            self.on_accent_cta = on_cta;
         } else {
-            let deep = blend(accent, 0x000000, 0.14);
+            self.surface = blend(self.surface, raw, 0.04);
+            self.surface_container_low = blend(self.surface_container_low, raw, 0.06);
+            self.surface_container = blend(self.surface_container, raw, 0.02);
+            self.surface_container_high = blend(self.surface_container_high, raw, 0.08);
+            self.surface_container_highest = blend(self.surface_container_highest, raw, 0.11);
+            self.surface_disabled = blend(self.surface_disabled, raw, 0.03);
+            self.outline = blend(self.outline, raw, 0.16);
+            self.outline_variant = blend(self.outline_variant, raw, 0.12);
+            self.divider = blend(self.divider, raw, 0.12);
+
+            let deep = if luma > 0.85 {
+                blend(raw, 0x000000, 0.52)
+            } else if luma > 0.65 {
+                blend(raw, 0x000000, 0.35)
+            } else {
+                blend(raw, 0x000000, 0.14)
+            };
             self.primary = deep;
             self.accent_cta = deep;
-            self.accent_cta_hover = blend(accent, 0x000000, 0.24);
-            self.accent_cta_pressed = blend(accent, 0x000000, 0.32);
-            self.primary_container = blend(0xFFFFFF, accent, 0.16);
-            self.primary_hover = blend(0xFFFFFF, accent, 0.26);
-            self.on_primary_container = blend(accent, 0x000000, 0.36);
-            self.on_primary = 0xFFFFFF;
-            self.on_accent_cta = 0xFFFFFF;
+            self.accent_cta_hover = blend(deep, 0x000000, 0.12);
+            self.accent_cta_pressed = blend(deep, 0x000000, 0.22);
+            self.primary_container = blend(0xFFFFFF, raw, 0.16);
+            self.primary_hover = blend(0xFFFFFF, raw, 0.26);
+            self.on_primary_container = blend(deep, 0x000000, 0.24);
+            let on_cta = if relative_luma(deep) > 0.52 {
+                0x0A0A0C
+            } else {
+                0xFFFFFF
+            };
+            self.on_primary = on_cta;
+            self.on_accent_cta = on_cta;
         }
         self
+    }
+
+    /// Derive accent/container/hover tones for the active ACPI profile.
+    pub fn with_profile_accent(self, profile_id: Option<i64>) -> Self {
+        let accent = profile_id.and_then(|pid| {
+            PROFILE_ACCENTS
+                .iter()
+                .find(|&&(id, _)| id == pid)
+                .map(|&(_, c)| c)
+        });
+        self.with_accent_color(accent)
     }
 
     pub const fn tone(&self, tone: Tone) -> ToneColors {
@@ -266,16 +319,57 @@ fn blend(base: u32, target: u32, t: f32) -> u32 {
     (mix(16) << 16) | (mix(8) << 8) | mix(0)
 }
 
+/// Parse a `"#rrggbb"` (or `"rrggbb"`) hex color into a packed RGB value.
+fn parse_hex_rgb(s: &str) -> Option<u32> {
+    let s = s.trim().trim_start_matches('#');
+    if s.len() != 6 {
+        return None;
+    }
+    u32::from_str_radix(s, 16).ok()
+}
+
+/// Resolve the active profile's configured hex color from `profile_rgb_map`
+/// (supporting `"#rrggbb"` strings or `{"hex": "#rrggbb"}` objects),
+/// falling back to `PROFILE_ACCENTS`.
+pub fn resolve_profile_accent(cfg: &JsonValue, profile_id: i64) -> Option<u32> {
+    if let Some(JsonValue::Object(pairs)) = cfg.get("profile_rgb_map") {
+        let key = profile_id.to_string();
+        for (k, v) in pairs {
+            if k == &key {
+                let hex = v.get_str("hex").or(match v {
+                    JsonValue::Str(s) => Some(s.as_str()),
+                    _ => None,
+                });
+                if let Some(col) = hex.and_then(parse_hex_rgb) {
+                    return Some(col);
+                }
+            }
+        }
+    }
+    PROFILE_ACCENTS
+        .iter()
+        .find(|&&(id, _)| id == profile_id)
+        .map(|&(_, c)| c)
+}
+
+/// Perceptual brightness of a packed RGB color in `[0.0, 1.0]`.
+fn relative_luma(c: u32) -> f32 {
+    let r = ((c >> 16) & 0xFF) as f32;
+    let g = ((c >> 8) & 0xFF) as f32;
+    let b = (c & 0xFF) as f32;
+    (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255.0
+}
+
 /// Synchronize `gpui_component::Theme` whenever dark/light mode or active
 /// profile accent changes. Call from event handlers / appearance observers,
 /// never inside `Render::render`.
 pub fn sync_gpui_component_theme(
     dark: bool,
-    profile_id: Option<i64>,
-    last_key: &mut Option<(bool, Option<i64>)>,
+    accent: Option<u32>,
+    last_key: &mut Option<(bool, Option<u32>)>,
     cx: &mut App,
 ) {
-    let key = (dark, profile_id);
+    let key = (dark, accent);
     if *last_key == Some(key) {
         return;
     }
@@ -290,7 +384,7 @@ pub fn sync_gpui_component_theme(
             cx,
         );
     }
-    let t = ThemeTokens::for_mode(dark).with_profile_accent(profile_id);
+    let t = ThemeTokens::for_mode(dark).with_accent_color(accent);
     let hsla = |hex: u32| -> gpui::Hsla { gpui::rgb(hex).into() };
     let theme = gpui_component::Theme::global_mut(cx);
     macro_rules! apply_palette {
