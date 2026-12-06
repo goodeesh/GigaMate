@@ -72,8 +72,6 @@ const IDLE_STEPS: [(i32, &str); 7] = [
     (900, "15 minutes"),
 ];
 
-const CAL_INTERVALS: [i64; 3] = [14, 30, 60];
-
 /// Swatch cycle order for profile colours, cf. `_QUICK_SWATCHES`.
 const CYCLE_SWATCHES: [&str; 8] = [
     "#FFFFFF", "#14B8A6", "#38BDF8", "#3B82F6", "#8B5CF6", "#FF6B2B", "#F59E0B", "#EF4444",

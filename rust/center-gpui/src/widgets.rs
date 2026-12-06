@@ -88,26 +88,9 @@ pub fn hsla_of(hex: u32, a: f32) -> gpui::Hsla {
     }
 }
 
-/// Status pill with semantic tone background, cf. M3StatusPill.
-pub fn pill(label: String, fg: u32, bg: u32) -> Div {
-    div()
-        .px_3()
-        .py_1()
-        .rounded_full()
-        .bg(rgb(bg))
-        .text_color(rgb(fg))
-        .child(label)
-}
-
 // ---------------------------------------------------------------------------
 // 1. Arc Gauge (240° radial arc + centered readout overlay)
 // ---------------------------------------------------------------------------
-
-/// Arc gauge with Qt's exact geometry (240° track from 210°, 11% margin,
-/// 8.5% round-capped stroke). `frac` is already normalized 0..1.
-pub fn arc_gauge(frac: f32, color: u32, track: u32) -> impl IntoElement {
-    arc_gauge_canvas(frac, color, track, 104.0)
-}
 
 /// 240° radial arc gauge with centered numeric readout and optional sub-label
 /// overlaid cleanly via GPUI relative/absolute div layering.
@@ -689,20 +672,6 @@ pub fn vf_curve(
 // ---------------------------------------------------------------------------
 // 6. Battery Tank (rounded tank + charge fill + cap line/label + hatched zone)
 // ---------------------------------------------------------------------------
-
-/// Backward-compatible battery tank entry point used by `pages/battery.rs`.
-#[allow(clippy::too_many_arguments)]
-pub fn tank(
-    pct: i32,
-    cap: i32,
-    topup: bool,
-    fill: u32,
-    track: u32,
-    outline: u32,
-    text: u32,
-) -> impl IntoElement {
-    battery_tank(pct, cap, topup, true, fill, fill, track, outline, text, outline)
-}
 
 /// Rounded battery tank with charge fill, terminal nub, movable `Cap %`
 /// indicator line + label, and diagonal-hatched longevity zone above the cap.

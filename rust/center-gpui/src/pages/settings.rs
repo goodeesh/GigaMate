@@ -13,8 +13,7 @@
 
 use std::time::Duration;
 
-use gpui::{div, prelude::*, px, rgb, ClickEvent, ClipboardItem, Context, Div, ElementId, FontWeight, Window};
-use gpui_component::button::{Button, ButtonVariants};
+use gpui::{div, prelude::*, px, rgb, ClickEvent, ClipboardItem, Context, FontWeight, Window};
 use gpui_component::checkbox::Checkbox;
 use gigamate_common::json::JsonValue;
 
@@ -778,37 +777,6 @@ fn format_doctor_report(res: &JsonValue) -> String {
     let fail_c = res.get_i64("fail_count").unwrap_or(0);
     lines.push(format!("Summary: {ok_c} ok, {warn_c} warn, {fail_c} fail"));
     lines.join("\n")
-}
-
-fn card_header(title: &str, p: crate::Palette) -> impl IntoElement {
-    div().child(
-        div()
-            .text_sm()
-            .text_color(rgb(p.text))
-            .child(title.to_string()),
-    )
-}
-
-impl CenterApp {
-    fn card(&self, body: impl IntoElement) -> Div {
-        let p = self.pal();
-        div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .p_4()
-            .rounded_lg()
-            .bg(rgb(p.card))
-            .border_1()
-            .border_color(rgb(p.border))
-            .child(body)
-    }
-}
-
-fn action_button(id: impl Into<ElementId>, label: &str, running: bool) -> Button {
-    Button::new(id)
-        .label(if running { "Working…" } else { label })
-        .primary()
 }
 
 fn kv_row(label: String, value: String, p: crate::Palette) -> impl IntoElement {
