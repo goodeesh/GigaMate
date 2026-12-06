@@ -768,10 +768,18 @@ impl Usbc {
         let trim_max_level = ladder.len().saturating_sub(1) as i64;
         let mode: String;
 
-        if !should_engage {            if self.applied {
-                // Never act while the rail is gated; keep the applied budget
-                // tracked so the stock profile is restored once it wakes.
-                if !gated {
+        if !should_engage {
+            let gpu_just_asleep = enabled
+                && pd_ready
+                && env.supported
+                && present
+                && !gated
+                && runtime == "suspended";
+            if self.applied {
+                // Never act while the rail is gated or the GPU is simply
+                // sleeping in D3cold on USB-C PD: writing WMBD 0xED wakes
+                // nvidia-powerd -> dGPU and creates a 24s wake loop.
+                if !gated && !gpu_just_asleep {
                     self.restore_stock(io, &cfg, acpi, &kind, enabled);
                     self.reset_applied_tracking();
                 }
