@@ -487,6 +487,7 @@ fn fast_poll_for(s: &Snapshot) -> bool {
 pub struct Usbc {
     usbc_attached_at: Option<f64>,
     reassert_done: bool,
+    aux_fail_at: Option<f64>,
     applied: bool,
     applied_gpu_w: Option<i64>,
     applied_cpu_w: Option<i64>,
@@ -509,6 +510,7 @@ impl Default for Usbc {
         Usbc {
             usbc_attached_at: None,
             reassert_done: false,
+            aux_fail_at: None,
             applied: false,
             applied_gpu_w: None,
             applied_cpu_w: None,
@@ -825,9 +827,14 @@ impl Usbc {
                     !self.reassert_done && attached_for >= ATTACH_REASSERT_SEC;
                 let applied_tuple =
                     (self.applied_gpu_w, self.applied_cpu_w, self.applied_aux_state);
-                let need_apply = !self.applied
+                let aux_in_backoff = self
+                    .aux_fail_at
+                    .map(|t| now - t < 60.0)
+                    .unwrap_or(false);
+                let need_apply = (!self.applied && !aux_in_backoff)
                     || applied_tuple
                         != (Some(eff_gpu_w), Some(eff_cpu_w), Some(eff_aux))
+                        && !aux_in_backoff
                     || profile_changed
                     || dyn_drift
                     || ctgp_drift
@@ -861,6 +868,7 @@ impl Usbc {
                         match io.set_aux(eff_aux) {
                             Ok(()) => {
                                 self.applied = true;
+                                self.aux_fail_at = None;
                                 self.applied_gpu_w = Some(eff_gpu_w);
                                 self.applied_cpu_w = Some(eff_cpu_w);
                                 self.applied_aux_state = Some(eff_aux);
@@ -876,6 +884,7 @@ impl Usbc {
                             }
                             Err(err) => {
                                 self.applied = false;
+                                self.aux_fail_at = Some(now);
                                 self.last_error = err.clone();
                                 io.log(&format!("usbc: failed applying aux state: {err}"));
                             }
