@@ -924,8 +924,11 @@ impl GpuState {
 
         let (menb, mwant) = self.tuning_cfg("dgpu_mem_offset_mhz", "dgpu_mem_offset_enabled");
         let applied_mem = self.hw_i64("applied_mem").unwrap_or(0);
-        let api = self.hw.get_bool("mem_offset_api").unwrap_or(false)
-            || (self.hw.get_bool("supported").unwrap_or(false) && (gated || !self.awake));
+        let api = if gated || !self.awake {
+            true
+        } else {
+            self.hw.get_bool("mem_offset_api").unwrap_or(true)
+        };
         self.mem_supported = api;
         if !preserve_staged {
             self.mem = if menb {
