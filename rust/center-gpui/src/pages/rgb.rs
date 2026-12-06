@@ -670,6 +670,7 @@ impl CenterApp {
                 .flex()
                 .flex_col()
                 .gap_2()
+                .child(ui::divider(&t))
                 .child(
                     div()
                         .flex()

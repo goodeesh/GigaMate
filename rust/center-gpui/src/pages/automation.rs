@@ -1515,34 +1515,34 @@ impl CenterApp {
             );
         }
 
-        if is_switch && (s.dgpu_mode == "auto" || s.dgpu_mode == "eco") {
-            ac = ac.child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap_2()
-                    .px(px(10.0))
-                    .py(px(6.0))
-                    .rounded(px(8.0))
-                    .bg(rgb(t.surface_container_high))
-                    .border_1()
-                    .border_color(rgb(t.outline_variant))
-                    .child(ui::icon("icons/info.svg", 13.0, t.text_muted))
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_size(px(11.5))
-                            .text_color(rgb(t.text_secondary))
-                            .child(
-                                "Battery profile guard: Performance & Gaming are locked on battery while dGPU Auto-Gate is active.",
-                            ),
-                    ),
-            );
-        }
-
         if is_switch {
-            ac = ac
+            let mut switch_sub = ui::sub_group(true, &t);
+            if s.dgpu_mode == "auto" || s.dgpu_mode == "eco" {
+                switch_sub = switch_sub.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .px(px(10.0))
+                        .py(px(6.0))
+                        .rounded(px(8.0))
+                        .bg(rgb(t.surface_container_high))
+                        .border_1()
+                        .border_color(rgb(t.outline_variant))
+                        .child(ui::icon("icons/info.svg", 13.0, t.text_muted))
+                        .child(
+                            div()
+                                .flex_1()
+                                .text_size(px(11.5))
+                                .text_color(rgb(t.text_secondary))
+                                .child(
+                                    "Battery profile guard: Performance & Gaming are locked on battery while dGPU Auto-Gate is active.",
+                                ),
+                        ),
+                );
+            }
+            switch_sub = switch_sub
                 .child(
                     div()
                         .flex()
@@ -1584,6 +1584,7 @@ impl CenterApp {
                                 .child(Select::new(&self.auto_bat_profile_select)),
                         ),
                 );
+            ac = ac.child(switch_sub);
         }
 
         {
@@ -1673,7 +1674,11 @@ impl CenterApp {
                 &t,
             ));
 
-        for (pid, name) in s.profiles.clone() {
+        let mut rgb_sub = ui::sub_group(rgb_on, &t);
+        for (idx, (pid, name)) in s.profiles.clone().into_iter().enumerate() {
+            if idx > 0 {
+                rgb_sub = rgb_sub.child(ui::divider(&t));
+            }
             let hex = profile_rgb_for(&s.config, pid);
             let color = rgb::parse_hex(&hex).unwrap_or(0x888888);
             let fg = contrast_text(&hex);
@@ -1692,7 +1697,7 @@ impl CenterApp {
             } else {
                 name
             };
-            pc = pc.child(
+            rgb_sub = rgb_sub.child(
                 div()
                     .flex()
                     .flex_row()
@@ -1703,7 +1708,7 @@ impl CenterApp {
                         div()
                             .text_size(px(13.0))
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(if dis { t.text_muted } else { t.text_primary }))
+                            .text_color(rgb(if dis || !rgb_on { t.text_muted } else { t.text_primary }))
                             .child(label),
                     )
                     .child(
@@ -1736,7 +1741,7 @@ impl CenterApp {
                     ),
             );
         }
-        pc = pc.child(
+        rgb_sub = rgb_sub.child(ui::divider(&t)).child(
             div().flex().flex_row().child(ui::action_button(
                 "btn-rgb-reset",
                 "Reset Defaults",
@@ -1750,6 +1755,7 @@ impl CenterApp {
                 }),
             )),
         );
+        pc = pc.child(rgb_sub);
         col = col.child(pc);
 
         // ── Card 3: ON PROCESS ──
@@ -1927,152 +1933,149 @@ impl CenterApp {
                 self.is_section_highlighted("idle_sleep"),
                 &t,
             ))
-            .child(toggle_row_ctx(
-                "idle-internal",
-                "Built-in keyboard & touchpad only".to_string(),
-                "Ignore external USB/Bluetooth keyboards and mice so the backlight stays off while docked.".to_string(),
-                internal_only,
-                idle_on,
-                p,
-                cx,
-                move |this, on, cx| {
-                    if !this.automation.config.get_bool("idle_off_enabled").unwrap_or(false) {
-                        return;
-                    }
-                    set_cfg_key(
-                        &mut this.automation.config,
-                        "idle_internal_only",
-                        JsonValue::Bool(on),
-                    );
-                    Self::automation_patch_bg(
-                        cx,
-                        vec![("idle_internal_only".to_string(), JsonValue::Bool(on))],
-                    );
-                },
-            ))
-            .child(toggle_row_ctx(
-                "idle-keep-ac",
-                "Keep backlight on while plugged into AC".to_string(),
-                "Only sleep the keyboard backlight when running on battery.".to_string(),
-                keep_ac,
-                idle_on,
-                p,
-                cx,
-                move |this, on, cx| {
-                    if !this.automation.config.get_bool("idle_off_enabled").unwrap_or(false) {
-                        return;
-                    }
-                    set_cfg_key(&mut this.automation.config, "idle_keep_on_ac", JsonValue::Bool(on));
-                    Self::automation_patch_bg(
-                        cx,
-                        vec![("idle_keep_on_ac".to_string(), JsonValue::Bool(on))],
-                    );
-                },
-            ))
             .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .ml_4()
-                    .pl_3()
-                    .border_l_2()
-                    .border_color(rgb(t.outline_variant))
+                ui::sub_group(idle_on, &t)
                     .child(toggle_row_ctx(
-                        "lights-off",
-                        "Daily lights-off window".to_string(),
-                        "Override keep-on-AC during night hours — uses your idle timeout to turn the backlight off while unattended, and wakes instantly on input.".to_string(),
-                        lights_on,
-                        lights_toggle_enabled,
+                        "idle-internal",
+                        "Built-in keyboard & touchpad only".to_string(),
+                        "Ignore external USB/Bluetooth keyboards and mice so the backlight stays off while docked.".to_string(),
+                        internal_only,
+                        idle_on,
                         p,
                         cx,
                         move |this, on, cx| {
-                            if !this.automation.config.get_bool("idle_off_enabled").unwrap_or(false)
-                                || !this.automation.config.get_bool("idle_keep_on_ac").unwrap_or(false)
-                            {
+                            if !this.automation.config.get_bool("idle_off_enabled").unwrap_or(false) {
                                 return;
                             }
                             set_cfg_key(
                                 &mut this.automation.config,
-                                "lights_off_enabled",
+                                "idle_internal_only",
                                 JsonValue::Bool(on),
                             );
                             Self::automation_patch_bg(
                                 cx,
-                                vec![("lights_off_enabled".to_string(), JsonValue::Bool(on))],
+                                vec![("idle_internal_only".to_string(), JsonValue::Bool(on))],
+                            );
+                        },
+                    ))
+                    .child(ui::divider(&t))
+                    .child(toggle_row_ctx(
+                        "idle-keep-ac",
+                        "Keep backlight on while plugged into AC".to_string(),
+                        "Only sleep the keyboard backlight when running on battery.".to_string(),
+                        keep_ac,
+                        idle_on,
+                        p,
+                        cx,
+                        move |this, on, cx| {
+                            if !this.automation.config.get_bool("idle_off_enabled").unwrap_or(false) {
+                                return;
+                            }
+                            set_cfg_key(&mut this.automation.config, "idle_keep_on_ac", JsonValue::Bool(on));
+                            Self::automation_patch_bg(
+                                cx,
+                                vec![("idle_keep_on_ac".to_string(), JsonValue::Bool(on))],
                             );
                         },
                     ))
                     .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .justify_between()
-                            .gap_3()
-                            .child(
-                                div()
-                                    .text_size(px(13.0))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(rgb(if quiet_enabled {
-                                        t.text_primary
-                                    } else {
-                                        t.text_muted
-                                    }))
-                                    .child("Quiet hours window"),
-                            )
+                        ui::sub_group(lights_toggle_enabled, &t)
+                            .child(toggle_row_ctx(
+                                "lights-off",
+                                "Daily lights-off window".to_string(),
+                                "Override keep-on-AC during night hours — uses your idle timeout to turn the backlight off while unattended, and wakes instantly on input.".to_string(),
+                                lights_on,
+                                lights_toggle_enabled,
+                                p,
+                                cx,
+                                move |this, on, cx| {
+                                    if !this.automation.config.get_bool("idle_off_enabled").unwrap_or(false)
+                                        || !this.automation.config.get_bool("idle_keep_on_ac").unwrap_or(false)
+                                    {
+                                        return;
+                                    }
+                                    set_cfg_key(
+                                        &mut this.automation.config,
+                                        "lights_off_enabled",
+                                        JsonValue::Bool(on),
+                                    );
+                                    Self::automation_patch_bg(
+                                        cx,
+                                        vec![("lights_off_enabled".to_string(), JsonValue::Bool(on))],
+                                    );
+                                },
+                            ))
                             .child(
                                 div()
                                     .flex()
                                     .flex_row()
                                     .items_center()
-                                    .gap_4()
+                                    .justify_between()
+                                    .gap_3()
                                     .child(
                                         div()
-                                            .flex()
-                                            .flex_row()
-                                            .items_center()
-                                            .gap_2()
-                                            .child(
-                                                div()
-                                                    .text_size(px(12.0))
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .text_color(rgb(if quiet_enabled {
-                                                        t.text_secondary
-                                                    } else {
-                                                        t.text_muted
-                                                    }))
-                                                    .child("From"),
-                                            )
-                                            .child(
-                                                ui::mono().w(px(84.0)).child(
-                                                    Select::new(&self.lights_off_start_select)
-                                                        .disabled(!quiet_enabled),
-                                                ),
-                                            ),
+                                            .text_size(px(13.0))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(rgb(if quiet_enabled {
+                                                t.text_primary
+                                            } else {
+                                                t.text_muted
+                                            }))
+                                            .child("Quiet hours window"),
                                     )
                                     .child(
                                         div()
                                             .flex()
                                             .flex_row()
                                             .items_center()
-                                            .gap_2()
+                                            .gap_4()
                                             .child(
                                                 div()
-                                                    .text_size(px(12.0))
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .text_color(rgb(if quiet_enabled {
-                                                        t.text_secondary
-                                                    } else {
-                                                        t.text_muted
-                                                    }))
-                                                    .child("Until"),
+                                                    .flex()
+                                                    .flex_row()
+                                                    .items_center()
+                                                    .gap_2()
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(12.0))
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .text_color(rgb(if quiet_enabled {
+                                                                t.text_secondary
+                                                            } else {
+                                                                t.text_muted
+                                                            }))
+                                                            .child("From"),
+                                                    )
+                                                    .child(
+                                                        ui::mono().w(px(84.0)).child(
+                                                            Select::new(&self.lights_off_start_select)
+                                                                .disabled(!quiet_enabled),
+                                                        ),
+                                                    ),
                                             )
                                             .child(
-                                                ui::mono().w(px(84.0)).child(
-                                                    Select::new(&self.lights_off_end_select)
-                                                        .disabled(!quiet_enabled),
-                                                ),
+                                                div()
+                                                    .flex()
+                                                    .flex_row()
+                                                    .items_center()
+                                                    .gap_2()
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(12.0))
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .text_color(rgb(if quiet_enabled {
+                                                                t.text_secondary
+                                                            } else {
+                                                                t.text_muted
+                                                            }))
+                                                            .child("Until"),
+                                                    )
+                                                    .child(
+                                                        ui::mono().w(px(84.0)).child(
+                                                            Select::new(&self.lights_off_end_select)
+                                                                .disabled(!quiet_enabled),
+                                                        ),
+                                                    ),
                                             ),
                                     ),
                             ),
@@ -2102,6 +2105,7 @@ impl CenterApp {
                     );
                 },
             ))
+            .child(ui::divider(&t))
             .child(ui::highlight_row(
                 "hl-boot-apply",
                 toggle_row_ctx(
@@ -2130,6 +2134,7 @@ impl CenterApp {
 
         if s.bms_supported {
             bc = bc
+                .child(ui::divider(&t))
                 .child(ui::highlight_row(
                     "hl-calibration",
                     toggle_row_ctx(
@@ -2156,43 +2161,45 @@ impl CenterApp {
                     &t,
                 ))
                 .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .gap_3()
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap(px(2.0))
-                                .child(
-                                    div()
-                                        .text_size(px(13.0))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(rgb(if cal_auto {
-                                            t.text_primary
-                                        } else {
-                                            t.text_muted
-                                        }))
-                                        .child("Calibration interval"),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(12.0))
-                                        .text_color(rgb(t.text_muted))
-                                        .child(s.last_full_line.clone()),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .w(px(108.0))
-                                .child(
-                                    Select::new(&self.auto_cal_interval_select)
-                                        .disabled(!cal_auto),
-                                ),
-                        ),
+                    ui::sub_group(cal_auto, &t).child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(2.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(13.0))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(rgb(if cal_auto {
+                                                t.text_primary
+                                            } else {
+                                                t.text_muted
+                                            }))
+                                            .child("Calibration interval"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(12.0))
+                                            .text_color(rgb(t.text_muted))
+                                            .child(s.last_full_line.clone()),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .w(px(108.0))
+                                    .child(
+                                        Select::new(&self.auto_cal_interval_select)
+                                            .disabled(!cal_auto),
+                                    ),
+                            ),
+                    ),
                 );
         }
         col = col.child(bc);

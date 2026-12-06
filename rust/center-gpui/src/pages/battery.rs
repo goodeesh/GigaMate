@@ -617,6 +617,7 @@ impl CenterApp {
             };
             let entity = cx.entity().downgrade();
             care = care
+                .child(ui::divider(&t))
                 .child(
                     div()
                         .flex()
@@ -686,29 +687,28 @@ impl CenterApp {
             } else {
                 ButtonVariant::Primary
             };
-            care = care.child(
-                div()
-                    .pt_3()
-                    .border_t_1()
-                    .border_color(rgb(t.outline_variant))
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .gap_3()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .flex_1()
-                            .child(
-                                div()
-                                    .text_size(px(13.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(t.text_primary))
-                                    .child("One-Shot 100% Top-Up"),
-                            )
+            care = care
+                .child(ui::divider(&t))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap_3()
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .flex_1()
+                                .child(
+                                    div()
+                                        .text_size(px(13.0))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(t.text_primary))
+                                        .child("One-Shot 100% Top-Up"),
+                                )
                             .child(
                                 div()
                                     .text_size(px(12.0))

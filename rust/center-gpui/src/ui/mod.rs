@@ -87,6 +87,24 @@ pub fn divider(t: &ThemeTokens) -> Div {
     div().w_full().h(px(1.0)).bg(rgb(t.divider))
 }
 
+/// Indented sub-option group with a 2px left rail (profile primary when active,
+/// muted outline when inactive) to visually nest dependent controls under a
+/// parent toggle or mode.
+pub fn sub_group(active: bool, t: &ThemeTokens) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap_3()
+        .ml_4()
+        .pl_3()
+        .border_l_2()
+        .border_color(rgb(if active {
+            t.primary
+        } else {
+            t.outline_variant
+        }))
+}
+
 /// Card / section title heading rendered as a full-bleed elevated header band
 /// inside `ui::card` (16px card padding, 14px radius -> 13px inner top radius).
 pub fn section_title(title: impl Into<SharedString>, t: &ThemeTokens) -> Div {
