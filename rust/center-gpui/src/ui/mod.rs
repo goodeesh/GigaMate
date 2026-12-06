@@ -1,9 +1,11 @@
 //! Reusable Aero Instrument UI primitives built on GPUI.
 #![allow(dead_code)]
 
+use std::time::Duration;
+
 use gpui::{
-    div, prelude::*, px, rgb, svg, App, ClickEvent, Div, ElementId, FontWeight, SharedString,
-    Stateful, Svg, Window,
+    div, prelude::*, px, rgb, svg, Animation, AnimationExt, App, ClickEvent, Div, ElementId,
+    FontWeight, Hsla, SharedString, Stateful, Svg, Window,
 };
 
 use crate::theme::{ThemeTokens, Tone};
@@ -36,21 +38,43 @@ pub fn card(t: &ThemeTokens) -> Div {
         .border_color(rgb(t.outline_variant))
 }
 
-/// Aero Instrument card with optional deep-link accent highlight glow.
-pub fn highlight_card(t: &ThemeTokens, highlighted: bool) -> Div {
-    if highlighted {
-        div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .p(px(15.0))
-            .rounded(px(14.0))
-            .bg(rgb(t.primary_container))
-            .border_2()
-            .border_color(rgb(t.primary))
-    } else {
-        card(t)
+/// Wraps a specific feature row with an intermittent pulsing accent highlight
+/// when deep-linked.
+pub fn highlight_row(
+    id: &'static str,
+    child: impl IntoElement,
+    highlighted: bool,
+    t: &ThemeTokens,
+) -> impl IntoElement {
+    if !highlighted {
+        return div().w_full().child(child).into_any_element();
     }
+    let base: Hsla = rgb(t.primary).into();
+    div()
+        .w_full()
+        .rounded(px(10.0))
+        .px(px(8.0))
+        .py(px(6.0))
+        .border_1()
+        .child(child)
+        .with_animation(
+            id,
+            Animation::new(Duration::from_millis(1400)),
+            move |el, delta| {
+                let pulse = (delta * 2.0 * std::f32::consts::PI * 2.0).sin().abs()
+                    * (1.0 - delta * 0.25);
+                let border_color = Hsla {
+                    a: 0.15 + 0.80 * pulse,
+                    ..base
+                };
+                let bg_color = Hsla {
+                    a: 0.03 + 0.16 * pulse,
+                    ..base
+                };
+                el.border_color(border_color).bg(bg_color)
+            },
+        )
+        .into_any_element()
 }
 
 /// Card / section title heading (more prominent than switch row labels).

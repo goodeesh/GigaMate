@@ -1075,7 +1075,7 @@ impl CenterApp {
         let gate_on = s.dgpu_mode == "auto";
         let is_switch = s.ac_mode == "switch";
         let conflicts = s.conflicts_text();
-        let mut ac = ui::highlight_card(&t, self.is_section_highlighted("dgpu_gate"))
+        let mut ac = ui::card(&t)
             .child(section_header("ON AC / BATTERY — Power Source, Sync & dGPU Rules"))
             .child(
                 div()
@@ -1085,16 +1085,61 @@ impl CenterApp {
             );
 
         if s.gate_supported {
-            ac = ac.child(toggle_row_ctx(
-                "auto-gate",
-                "Auto-gate dGPU off on battery".to_string(),
-                "Cuts discrete GPU power rail when unplugged to maximize battery life.".to_string(),
-                gate_on,
-                true,
-                p,
-                cx,
-                move |this, on, cx| {
-                    if !on {
+            ac = ac.child(ui::highlight_row(
+                "hl-dgpu-gate",
+                toggle_row_ctx(
+                    "auto-gate",
+                    "Auto-gate dGPU off on battery".to_string(),
+                    "Cuts discrete GPU power rail when unplugged to maximize battery life.".to_string(),
+                    gate_on,
+                    true,
+                    p,
+                    cx,
+                    move |this, on, cx| {
+                        if !on {
+                            this.automation.dgpu_mode = "optimus".to_string();
+                            set_cfg_key(
+                                &mut this.automation.config,
+                                "dgpu_power_mode",
+                                JsonValue::Str("optimus".to_string()),
+                            );
+                            Self::automation_patch_bg(
+                                cx,
+                                vec![(
+                                    "dgpu_power_mode".to_string(),
+                                    JsonValue::Str("optimus".to_string()),
+                                )],
+                            );
+                            return;
+                        }
+                        let acked = this
+                            .automation
+                            .config
+                            .get_bool("dgpu_gate_disclaimer_accepted")
+                            .unwrap_or(false);
+                        if acked {
+                            this.confirm_auto_gate_enable(cx);
+                        } else {
+                            this.overlays.dgpu_disclaimer.open = true;
+                            cx.notify();
+                        }
+                    },
+                ),
+                self.is_section_highlighted("dgpu_gate"),
+                &t,
+            ));
+        } else if gate_on {
+            ac = ac.child(ui::highlight_row(
+                "hl-dgpu-gate",
+                toggle_row_ctx(
+                    "auto-gate-off",
+                    "Auto-gate dGPU off on battery".to_string(),
+                    "dGPU gate not supported on this machine — click to return to Optimus.".to_string(),
+                    true,
+                    true,
+                    p,
+                    cx,
+                    move |this, _, cx| {
                         this.automation.dgpu_mode = "optimus".to_string();
                         set_cfg_key(
                             &mut this.automation.config,
@@ -1108,45 +1153,10 @@ impl CenterApp {
                                 JsonValue::Str("optimus".to_string()),
                             )],
                         );
-                        return;
-                    }
-                    let acked = this
-                        .automation
-                        .config
-                        .get_bool("dgpu_gate_disclaimer_accepted")
-                        .unwrap_or(false);
-                    if acked {
-                        this.confirm_auto_gate_enable(cx);
-                    } else {
-                        this.overlays.dgpu_disclaimer.open = true;
-                        cx.notify();
-                    }
-                },
-            ));
-        } else if gate_on {
-            ac = ac.child(toggle_row_ctx(
-                "auto-gate-off",
-                "Auto-gate dGPU off on battery".to_string(),
-                "dGPU gate not supported on this machine — click to return to Optimus.".to_string(),
-                true,
-                true,
-                p,
-                cx,
-                move |this, _, cx| {
-                    this.automation.dgpu_mode = "optimus".to_string();
-                    set_cfg_key(
-                        &mut this.automation.config,
-                        "dgpu_power_mode",
-                        JsonValue::Str("optimus".to_string()),
-                    );
-                    Self::automation_patch_bg(
-                        cx,
-                        vec![(
-                            "dgpu_power_mode".to_string(),
-                            JsonValue::Str("optimus".to_string()),
-                        )],
-                    );
-                },
+                    },
+                ),
+                self.is_section_highlighted("dgpu_gate"),
+                &t,
             ));
         }
 
@@ -1512,27 +1522,32 @@ impl CenterApp {
 
         // ── Card 2: ON PROFILE SWITCH ──
         let rgb_on = s.config.get_bool("profile_rgb_enabled").unwrap_or(false);
-        let mut pc = ui::highlight_card(&t, self.is_section_highlighted("profile_rgb"))
+        let mut pc = ui::card(&t)
             .child(section_header("ON PROFILE SWITCH — Keyboard Lighting"))
-            .child(toggle_row_ctx(
-                "profile-rgb",
-                "Link keyboard colour to Power Profile".to_string(),
-                "Automatically switch keyboard backlight colour when changing power profiles".to_string(),
-                rgb_on,
-                true,
-                p,
-                cx,
-                move |this, on, cx| {
-                    set_cfg_key(
-                        &mut this.automation.config,
-                        "profile_rgb_enabled",
-                        JsonValue::Bool(on),
-                    );
-                    Self::automation_patch_bg(
-                        cx,
-                        vec![("profile_rgb_enabled".to_string(), JsonValue::Bool(on))],
-                    );
-                },
+            .child(ui::highlight_row(
+                "hl-profile-rgb",
+                toggle_row_ctx(
+                    "profile-rgb",
+                    "Link keyboard colour to Power Profile".to_string(),
+                    "Automatically switch keyboard backlight colour when changing power profiles".to_string(),
+                    rgb_on,
+                    true,
+                    p,
+                    cx,
+                    move |this, on, cx| {
+                        set_cfg_key(
+                            &mut this.automation.config,
+                            "profile_rgb_enabled",
+                            JsonValue::Bool(on),
+                        );
+                        Self::automation_patch_bg(
+                            cx,
+                            vec![("profile_rgb_enabled".to_string(), JsonValue::Bool(on))],
+                        );
+                    },
+                ),
+                self.is_section_highlighted("profile_rgb"),
+                &t,
             ));
 
         for (pid, name) in s.profiles.clone() {
@@ -1789,71 +1804,80 @@ impl CenterApp {
         let internal_only = s.config.get_bool("idle_internal_only").unwrap_or(false);
         let lights_on = s.config.get_bool("lights_off_enabled").unwrap_or(false);
 
-        let mut ic = ui::highlight_card(&t, self.is_section_highlighted("idle_sleep"))
+        let mut ic = ui::card(&t)
             .child(section_header("ON INACTIVITY — Keyboard Idle Sleep"))
-            .child(
+            .child(ui::highlight_row(
+                "hl-idle-sleep",
                 div()
-                    .text_size(px(12.5))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(rgb(t.text_primary))
-                    .child("Idle timeout"),
-            )
-            .child(
-                div().flex().flex_row().flex_wrap().gap_2().children(
-                    IDLE_STEPS.iter().enumerate().map(|(i, (secs, label))| {
-                        let secs = *secs;
-                        let active = idle_sec == secs;
-                        let bg = if active { t.primary_container } else { t.surface_container_high };
-                        let border = if active { t.primary } else { t.outline_variant };
-                        let fg = if active { t.on_primary_container } else { t.text_secondary };
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
                         div()
-                            .id(("idle", i))
-                            .px(px(11.0))
-                            .py(px(5.0))
-                            .rounded(px(8.0))
-                            .bg(rgb(bg))
-                            .border_1()
-                            .border_color(rgb(border))
-                            .text_size(px(12.0))
-                            .text_color(rgb(fg))
-                            .cursor_pointer()
-                            .on_click(cx.listener(move |this, _e: &ClickEvent, _window, cx| {
-                                if secs == 0 {
-                                    set_cfg_key(
-                                        &mut this.automation.config,
-                                        "idle_off_enabled",
-                                        JsonValue::Bool(false),
-                                    );
-                                    cx.notify();
-                                    Self::automation_patch_bg(
-                                        cx,
-                                        vec![("idle_off_enabled".to_string(), JsonValue::Bool(false))],
-                                    );
-                                } else {
-                                    set_cfg_key(
-                                        &mut this.automation.config,
-                                        "idle_off_enabled",
-                                        JsonValue::Bool(true),
-                                    );
-                                    set_cfg_key(
-                                        &mut this.automation.config,
-                                        "idle_timeout_sec",
-                                        JsonValue::Int(secs as i64),
-                                    );
-                                    cx.notify();
-                                    Self::automation_patch_bg(
-                                        cx,
-                                        vec![
-                                            ("idle_off_enabled".to_string(), JsonValue::Bool(true)),
-                                            ("idle_timeout_sec".to_string(), JsonValue::Int(secs as i64)),
-                                        ],
-                                    );
-                                }
-                            }))
-                            .child(*label)
-                    }),
-                ),
-            )
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(t.text_primary))
+                            .child("Idle timeout"),
+                    )
+                    .child(
+                        div().flex().flex_row().flex_wrap().gap_2().children(
+                            IDLE_STEPS.iter().enumerate().map(|(i, (secs, label))| {
+                                let secs = *secs;
+                                let active = idle_sec == secs;
+                                let bg = if active { t.primary_container } else { t.surface_container_high };
+                                let border = if active { t.primary } else { t.outline_variant };
+                                let fg = if active { t.on_primary_container } else { t.text_secondary };
+                                div()
+                                    .id(("idle", i))
+                                    .px(px(11.0))
+                                    .py(px(5.0))
+                                    .rounded(px(8.0))
+                                    .bg(rgb(bg))
+                                    .border_1()
+                                    .border_color(rgb(border))
+                                    .text_size(px(12.0))
+                                    .text_color(rgb(fg))
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |this, _e: &ClickEvent, _window, cx| {
+                                        if secs == 0 {
+                                            set_cfg_key(
+                                                &mut this.automation.config,
+                                                "idle_off_enabled",
+                                                JsonValue::Bool(false),
+                                            );
+                                            cx.notify();
+                                            Self::automation_patch_bg(
+                                                cx,
+                                                vec![("idle_off_enabled".to_string(), JsonValue::Bool(false))],
+                                            );
+                                        } else {
+                                            set_cfg_key(
+                                                &mut this.automation.config,
+                                                "idle_off_enabled",
+                                                JsonValue::Bool(true),
+                                            );
+                                            set_cfg_key(
+                                                &mut this.automation.config,
+                                                "idle_timeout_sec",
+                                                JsonValue::Int(secs as i64),
+                                            );
+                                            cx.notify();
+                                            Self::automation_patch_bg(
+                                                cx,
+                                                vec![
+                                                    ("idle_off_enabled".to_string(), JsonValue::Bool(true)),
+                                                    ("idle_timeout_sec".to_string(), JsonValue::Int(secs as i64)),
+                                                ],
+                                            );
+                                        }
+                                    }))
+                                    .child(*label)
+                            }),
+                        ),
+                    ),
+                self.is_section_highlighted("idle_sleep"),
+                &t,
+            ))
             .child(toggle_row_ctx(
                 "idle-keep-ac",
                 "Keep backlight on while plugged into AC".to_string(),
@@ -1968,12 +1992,8 @@ impl CenterApp {
         let startup = s.config.get_bool("startup_apply").unwrap_or(false);
         let dgpu_auto = s.config.get_bool("dgpu_undervolt_auto").unwrap_or(true);
         let cal_auto = s.config.get_bool("charge_calibration_auto").unwrap_or(false);
-        let mut bc = ui::highlight_card(
-            &t,
-            self.is_section_highlighted("boot_apply")
-                || self.is_section_highlighted("calibration"),
-        )
-        .child(section_header("ON BOOT & SCHEDULE — Startup & Periodic BMS Calibration"))
+        let mut bc = ui::card(&t)
+            .child(section_header("ON BOOT & SCHEDULE — Startup & Periodic BMS Calibration"))
             .child(toggle_row_ctx(
                 "startup-apply",
                 "Restore keyboard backlight on login".to_string(),
@@ -1990,25 +2010,30 @@ impl CenterApp {
                     );
                 },
             ))
-            .child(toggle_row_ctx(
-                "dgpu-auto",
-                "Auto-apply GPU tuning on boot and resume".to_string(),
-                "Applies saved dGPU undervolt / clock caps automatically on boot and resume.".to_string(),
-                dgpu_auto,
-                true,
-                p,
-                cx,
-                move |this, on, cx| {
-                    set_cfg_key(
-                        &mut this.automation.config,
-                        "dgpu_undervolt_auto",
-                        JsonValue::Bool(on),
-                    );
-                    Self::automation_patch_bg(
-                        cx,
-                        vec![("dgpu_undervolt_auto".to_string(), JsonValue::Bool(on))],
-                    );
-                },
+            .child(ui::highlight_row(
+                "hl-boot-apply",
+                toggle_row_ctx(
+                    "dgpu-auto",
+                    "Auto-apply GPU tuning on boot and resume".to_string(),
+                    "Applies saved dGPU undervolt / clock caps automatically on boot and resume.".to_string(),
+                    dgpu_auto,
+                    true,
+                    p,
+                    cx,
+                    move |this, on, cx| {
+                        set_cfg_key(
+                            &mut this.automation.config,
+                            "dgpu_undervolt_auto",
+                            JsonValue::Bool(on),
+                        );
+                        Self::automation_patch_bg(
+                            cx,
+                            vec![("dgpu_undervolt_auto".to_string(), JsonValue::Bool(on))],
+                        );
+                    },
+                ),
+                self.is_section_highlighted("boot_apply"),
+                &t,
             ));
 
         if s.bms_supported {
@@ -2019,25 +2044,30 @@ impl CenterApp {
             };
             let entity = cx.entity().clone();
             bc = bc
-                .child(toggle_row_ctx(
-                    "cal-auto",
-                    "Periodic BMS full-charge calibration".to_string(),
-                    "Periodically charges to 100% to keep the battery gauge accurate.".to_string(),
-                    cal_auto,
-                    true,
-                    p,
-                    cx,
-                    move |this, on, cx| {
-                        set_cfg_key(
-                            &mut this.automation.config,
-                            "charge_calibration_auto",
-                            JsonValue::Bool(on),
-                        );
-                        Self::automation_patch_bg(
-                            cx,
-                            vec![("charge_calibration_auto".to_string(), JsonValue::Bool(on))],
-                        );
-                    },
+                .child(ui::highlight_row(
+                    "hl-calibration",
+                    toggle_row_ctx(
+                        "cal-auto",
+                        "Periodic BMS full-charge calibration".to_string(),
+                        "Periodically charges to 100% to keep the battery gauge accurate.".to_string(),
+                        cal_auto,
+                        true,
+                        p,
+                        cx,
+                        move |this, on, cx| {
+                            set_cfg_key(
+                                &mut this.automation.config,
+                                "charge_calibration_auto",
+                                JsonValue::Bool(on),
+                            );
+                            Self::automation_patch_bg(
+                                cx,
+                                vec![("charge_calibration_auto".to_string(), JsonValue::Bool(on))],
+                            );
+                        },
+                    ),
+                    self.is_section_highlighted("calibration"),
+                    &t,
                 ))
                 .child(
                     div().flex().flex_row().items_center().justify_between().child(

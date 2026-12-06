@@ -921,7 +921,7 @@ impl CenterApp {
 
         // ── 2. Visible Power Profiles Card ──
         col = col.child(
-            ui::highlight_card(&t, self.is_section_highlighted("visible_profiles"))
+            ui::card(&t)
                 .child(section_header("VISIBLE POWER PROFILES"))
                 .child(
                     div()
@@ -929,7 +929,8 @@ impl CenterApp {
                         .text_color(rgb(t.text_secondary))
                         .child("Disable profiles you don't use. At least one profile must remain enabled."),
                 )
-                .child(
+                .child(ui::highlight_row(
+                    "hl-visible-profiles",
                     div()
                         .flex()
                         .flex_row()
@@ -979,7 +980,9 @@ impl CenterApp {
                                     },
                                 ))
                         })),
-                ),
+                    self.is_section_highlighted("visible_profiles"),
+                    &t,
+                )),
         );
 
         // ── 3. Overview Telemetry Card ──
@@ -1212,7 +1215,7 @@ impl CenterApp {
                 _ => Tone::Neutral,
             };
 
-            let mut body = ui::highlight_card(&t, self.is_section_highlighted("daemon_driver"))
+            let mut body = ui::card(&t)
                 .child(
                     div()
                         .flex()
@@ -1326,7 +1329,8 @@ impl CenterApp {
                         .child(line),
                 );
             }
-            body = body.child(
+            body = body.child(ui::highlight_row(
+                "hl-daemon-driver",
                 div()
                     .flex()
                     .flex_row()
@@ -1429,7 +1433,9 @@ impl CenterApp {
                             );
                         }),
                     )),
-            );
+                self.is_section_highlighted("daemon_driver"),
+                &t,
+            ));
             col = col.child(body);
         }
 
