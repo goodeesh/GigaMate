@@ -1232,6 +1232,13 @@ impl CenterApp {
             5 => self.render_settings(window, cx).into_any_element(),
             _ => self.render_dashboard(window, cx).into_any_element(),
         };
+        let t = self.tokens();
+        let top_tint: gpui::Hsla = rgb(t.primary).into();
+        let base_bg: gpui::Hsla = rgb(t.surface).into();
+        let ambient_top = gpui::Hsla {
+            a: if t.dark { 0.07 } else { 0.05 },
+            ..top_tint
+        };
         div()
             .flex()
             .flex_col()
@@ -1239,6 +1246,11 @@ impl CenterApp {
             .w_full()
             .min_w(px(0.0))
             .min_h(px(0.0))
+            .bg(gpui::linear_gradient(
+                180.0,
+                gpui::linear_color_stop(ambient_top, 0.0),
+                gpui::linear_color_stop(base_bg, 0.55),
+            ))
             .child(content)
     }
 }
