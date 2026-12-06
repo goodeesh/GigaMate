@@ -917,39 +917,14 @@ impl CenterApp {
         // ── Power Profile Card ──
         let customize_hover_bg = t.surface_container_highest;
         let customize_hover_border = t.outline;
-        let mut pc = ui::card(&t).child(
+        let mut pc = ui::card(&t).child(ui::section_title_row(
+            "Power Profile",
             div()
                 .flex()
                 .flex_row()
                 .items_center()
-                .justify_between()
-                .gap_3()
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            div()
-                                .text_size(px(15.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(t.text_primary))
-                                .child("Power Profile"),
-                        )
-                        .child(
-                            div()
-                                .px(px(8.0))
-                                .py(px(2.0))
-                                .rounded(px(6.0))
-                                .border_1()
-                                .border_color(rgb(t.primary))
-                                .text_size(px(11.5))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(rgb(t.primary))
-                                .child(s.active_name.clone()),
-                        ),
-                )
+                .gap_2()
+                .child(ui::status_pill(s.active_name.clone(), Tone::Info, &t))
                 .child(
                     div()
                         .id("dash-customize")
@@ -972,7 +947,8 @@ impl CenterApp {
                         }))
                         .child("Customize"),
                 ),
-        );
+            &t,
+        ));
 
         if let Some((title, body)) = s.warn.clone() {
             pc = pc.child(ui::banner(title, body, Tone::Warning, &t));
@@ -1607,14 +1583,14 @@ impl CenterApp {
                     p,
                 ))
                 .child(
-                    div()
+                    ui::mono()
                         .text_size(px(12.0))
                         .text_color(rgb(t.text_secondary))
                         .child(e.sub.clone()),
                 );
             if !e.custom_line.is_empty() {
                 env_body = env_body.child(
-                    div()
+                    ui::mono()
                         .text_size(px(12.0))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(rgb(t.on_primary_container))
@@ -1790,7 +1766,7 @@ impl CenterApp {
                                     .child(format!("{}%", b.pct)),
                             )
                             .child(
-                                div()
+                                ui::mono()
                                     .text_size(px(11.5))
                                     .text_color(rgb(t.text_muted))
                                     .child(b.health.clone()),
@@ -1803,20 +1779,20 @@ impl CenterApp {
                             .flex_col()
                             .gap(px(2.0))
                             .child(
-                                div()
+                                ui::mono()
                                     .text_size(px(12.0))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(rgb(t.text_primary))
                                     .child(b.rate.clone()),
                             )
                             .child(
-                                div()
+                                ui::mono()
                                     .text_size(px(11.5))
                                     .text_color(rgb(t.text_secondary))
                                     .child(b.eta.clone()),
                             )
                             .child(
-                                div()
+                                ui::mono()
                                     .text_size(px(11.5))
                                     .text_color(rgb(t.text_muted))
                                     .child(b.cap.clone()),

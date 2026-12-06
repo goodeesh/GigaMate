@@ -273,22 +273,11 @@ impl CenterApp {
 
         let card = ui::card(t)
             .w(px(520.0))
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .child(
-                        div()
-                            .text_size(px(16.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(t.text_primary))
-                            .child(DGPU_DISCLAIMER_TITLE),
-                    )
-                    .child(ui::status_pill("Hardware Notice", Tone::Warning, t)),
-            )
+            .child(ui::section_title_row(
+                DGPU_DISCLAIMER_TITLE,
+                ui::status_pill("Hardware Notice", Tone::Warning, t),
+                t,
+            ))
             .child(body)
             .child(
                 div()
@@ -296,7 +285,9 @@ impl CenterApp {
                     .flex_row()
                     .justify_end()
                     .gap_2()
-                    .pt_2()
+                    .pt_3()
+                    .border_t_1()
+                    .border_color(rgb(t.outline_variant))
                     .child(ui::action_button(
                         "dgpu-disclaimer-cancel",
                         "Cancel",
@@ -329,27 +320,20 @@ impl CenterApp {
         let card = if let Some(ref err) = tr.error {
             ui::card(t)
                 .w(px(440.0))
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .text_size(px(16.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(t.text_primary))
-                                .child("dGPU Transition Error"),
-                        )
-                        .child(ui::status_pill("Failed", Tone::Error, t)),
-                )
+                .child(ui::section_title_row(
+                    "dGPU Transition Error",
+                    ui::status_pill("Failed", Tone::Error, t),
+                    t,
+                ))
                 .child(ui::banner("Transition could not complete", err.clone(), Tone::Error, t))
                 .child(
                     div()
                         .flex()
                         .flex_row()
                         .justify_end()
+                        .pt_3()
+                        .border_t_1()
+                        .border_color(rgb(t.outline_variant))
                         .child(ui::action_button(
                             "tr-dismiss",
                             "Dismiss",
@@ -393,25 +377,11 @@ impl CenterApp {
                 );
             ui::card(t)
                 .w(px(440.0))
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .text_size(px(16.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(t.text_primary))
-                                .child(tr.origin.clone()),
-                        )
-                        .child(ui::status_pill(
-                            format!("{}s", tr.elapsed_secs),
-                            Tone::Neutral,
-                            t,
-                        )),
-                )
+                .child(ui::section_title_row(
+                    tr.origin.clone(),
+                    ui::status_pill(format!("{}s", tr.elapsed_secs), Tone::Neutral, t),
+                    t,
+                ))
                 .child(
                     div()
                         .text_size(px(13.0))
@@ -421,7 +391,7 @@ impl CenterApp {
                 .child(bar)
                 .child(
                     div()
-                        .text_size(px(11.5))
+                        .text_size(px(12.0))
                         .text_color(rgb(t.text_muted))
                         .child("Please wait while gigamate-core completes the hardware transition."),
                 )
@@ -436,33 +406,23 @@ impl CenterApp {
 
         let mut card = ui::card(t)
             .w(px(480.0))
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .text_size(px(16.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(t.text_primary))
-                            .child("Discrete GPU In Use"),
-                    )
-                    .child(ui::status_pill(
-                        if has_displays {
-                            "Display Connected"
-                        } else {
-                            "Active Holders"
-                        },
-                        if has_displays {
-                            Tone::Error
-                        } else {
-                            Tone::Warning
-                        },
-                        t,
-                    )),
-            )
+            .child(ui::section_title_row(
+                "Discrete GPU In Use",
+                ui::status_pill(
+                    if has_displays {
+                        "Display Connected"
+                    } else {
+                        "Active Holders"
+                    },
+                    if has_displays {
+                        Tone::Error
+                    } else {
+                        Tone::Warning
+                    },
+                    t,
+                ),
+                t,
+            ))
             .child(
                 div()
                     .text_size(px(13.0))
@@ -495,13 +455,13 @@ impl CenterApp {
                     .border_color(rgb(t.outline_variant))
                     .child(
                         div()
-                            .text_size(px(11.5))
+                            .text_size(px(11.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(t.text_muted))
-                            .child("Applications holding /dev/nvidia*:"),
+                            .child("APPLICATIONS HOLDING /DEV/NVIDIA*"),
                     )
                     .children(g.holders.iter().map(|h| {
-                        div()
+                        ui::mono()
                             .text_size(px(12.5))
                             .text_color(rgb(t.text_primary))
                             .child(format!("• {h}"))
@@ -516,7 +476,15 @@ impl CenterApp {
         };
         let action_name = if has_holders { "close_and_off" } else { "off" };
 
-        let mut actions = div().flex().flex_row().justify_end().gap_2().child(
+        let mut actions = div()
+            .flex()
+            .flex_row()
+            .justify_end()
+            .gap_2()
+            .pt_3()
+            .border_t_1()
+            .border_color(rgb(t.outline_variant))
+            .child(
             ui::action_button(
                 "gate-cancel",
                 "Keep dGPU On for Now",
@@ -637,8 +605,8 @@ impl CenterApp {
                                         .child(app.name.clone()),
                                 )
                                 .child(
-                                    div()
-                                        .text_size(px(11.5))
+                                    ui::mono()
+                                        .text_size(px(12.0))
                                         .text_color(rgb(t.text_muted))
                                         .child(format!("{} · {}", app.process, app.source)),
                                 ),
@@ -666,31 +634,21 @@ impl CenterApp {
         let card = ui::card(t)
             .w(px(540.0))
             .max_h(px(560.0))
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .text_size(px(16.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(t.text_primary))
-                            .child("Add Applications"),
-                    )
-                    .child(ui::action_button(
-                        "picker-close",
-                        "Done",
-                        ButtonVariant::Secondary,
-                        false,
-                        t,
-                        cx.listener(|this, _, _, cx| {
-                            this.overlays.app_picker.open = false;
-                            cx.notify();
-                        }),
-                    )),
-            )
+            .child(ui::section_title_row(
+                "Add Applications",
+                ui::action_button(
+                    "picker-close",
+                    "Done",
+                    ButtonVariant::Secondary,
+                    false,
+                    t,
+                    cx.listener(|this, _, _, cx| {
+                        this.overlays.app_picker.open = false;
+                        cx.notify();
+                    }),
+                ),
+                t,
+            ))
             .child(Input::new(&self.app_picker_search_input))
             .child(
                 div()
@@ -707,9 +665,9 @@ impl CenterApp {
                     .flex_row()
                     .items_center()
                     .gap_2()
-                    .pt(px(4.0))
+                    .pt_3()
                     .border_t_1()
-                    .border_color(rgb(t.divider))
+                    .border_color(rgb(t.outline_variant))
                     .child(div().flex_1().child(Input::new(&self.app_picker_custom_input)))
                     .child(ui::action_button(
                         "picker-add-custom",

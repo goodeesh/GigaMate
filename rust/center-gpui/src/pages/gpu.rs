@@ -1425,31 +1425,15 @@ impl CenterApp {
 
         // ── 1. CPU POWER & EFFICIENCY Card ──
         if s.cpu_supported || s.ecores_supported {
-            let mut cpu = ui::card(&t).child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap_2()
-                            .child(ui::icon("icons/bolt.svg", 16.0, t.primary))
-                            .child(
-                                div()
-                                    .text_size(px(14.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(t.text_primary))
-                                    .child("CPU POWER & EFFICIENCY"),
-                            ),
-                    )
-                    .when(s.cpu_dirty, |d| {
-                        d.child(ui::status_pill("Unapplied", Tone::Warning, &t))
-                    }),
-            );
+            let mut cpu = ui::card(&t).child(if s.cpu_dirty {
+                ui::section_title_row(
+                    "CPU POWER & EFFICIENCY",
+                    ui::status_pill("Unapplied", Tone::Warning, &t),
+                    &t,
+                )
+            } else {
+                ui::section_title("CPU POWER & EFFICIENCY", &t)
+            });
 
             if s.cpu_supported {
                 // Profile selector dropdown
@@ -1461,7 +1445,7 @@ impl CenterApp {
                     .gap_3()
                     .child(
                         div()
-                            .text_size(px(12.5))
+                            .text_size(px(13.0))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(rgb(t.text_primary))
                             .child("Profile"),
@@ -1502,6 +1486,7 @@ impl CenterApp {
                                     .child(
                                         div()
                                             .text_size(px(13.0))
+                                            .font_weight(FontWeight::MEDIUM)
                                             .text_color(rgb(t.text_primary))
                                             .child("Unified Power Limit"),
                                     )
@@ -1552,14 +1537,16 @@ impl CenterApp {
                                             .flex()
                                             .flex_row()
                                             .justify_between()
-                                            .text_size(px(12.5))
                                             .child(
                                                 div()
+                                                    .text_size(px(13.0))
+                                                    .font_weight(FontWeight::MEDIUM)
                                                     .text_color(rgb(t.text_secondary))
                                                     .child("STAPM (Sustained)"),
                                             )
                                             .child(
-                                                div()
+                                                ui::mono()
+                                                    .text_size(px(13.0))
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .text_color(rgb(t.text_primary))
                                                     .child(format!("{} W", s.cpu_stapm)),
@@ -1580,14 +1567,16 @@ impl CenterApp {
                                             .flex()
                                             .flex_row()
                                             .justify_between()
-                                            .text_size(px(12.5))
                                             .child(
                                                 div()
+                                                    .text_size(px(13.0))
+                                                    .font_weight(FontWeight::MEDIUM)
                                                     .text_color(rgb(t.text_secondary))
                                                     .child("Slow PPT"),
                                             )
                                             .child(
-                                                div()
+                                                ui::mono()
+                                                    .text_size(px(13.0))
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .text_color(rgb(t.text_primary))
                                                     .child(format!("{} W", s.cpu_slow)),
@@ -1608,14 +1597,16 @@ impl CenterApp {
                                             .flex()
                                             .flex_row()
                                             .justify_between()
-                                            .text_size(px(12.5))
                                             .child(
                                                 div()
+                                                    .text_size(px(13.0))
+                                                    .font_weight(FontWeight::MEDIUM)
                                                     .text_color(rgb(t.text_secondary))
                                                     .child("Fast PPT (Burst)"),
                                             )
                                             .child(
-                                                div()
+                                                ui::mono()
+                                                    .text_size(px(13.0))
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .text_color(rgb(t.text_primary))
                                                     .child(format!("{} W", s.cpu_fast)),
@@ -1643,42 +1634,54 @@ impl CenterApp {
                 cpu = cpu
                     .child(
                         div()
-                            .text_size(px(12.0))
-                            .text_color(rgb(if s.cpu_err {
-                                t.tone(Tone::Error).fg
-                            } else {
-                                t.text_secondary
-                            }))
-                            .child(s.cpu_msg.clone()),
-                    )
-                    .child(
-                        div()
                             .flex()
                             .flex_row()
                             .items_center()
-                            .gap_2()
-                            .child(ui::action_button(
-                                "cpu-apply-btn",
-                                if s.cpu_busy { "Applying…" } else { "Apply" },
-                                ButtonVariant::Primary,
-                                !s.cpu_dirty || s.cpu_busy,
-                                &t,
-                                cx.listener(|this, _ev, _window, cx| {
-                                    this.apply_cpu_bg(cx);
-                                }),
-                            ))
-                            .child(ui::action_button(
-                                "cpu-discard-btn",
-                                "Discard",
-                                ButtonVariant::Secondary,
-                                !s.cpu_dirty || s.cpu_busy,
-                                &t,
-                                cx.listener(|this, _ev, window, cx| {
-                                    this.gpu.discard_cpu();
-                                    this.sync_gpu_sliders(window, cx);
-                                    cx.notify();
-                                }),
-                            )),
+                            .justify_between()
+                            .gap_3()
+                            .pt_3()
+                            .border_t_1()
+                            .border_color(rgb(t.outline_variant))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .text_size(px(12.0))
+                                    .text_color(rgb(if s.cpu_err {
+                                        t.tone(Tone::Error).fg
+                                    } else {
+                                        t.text_secondary
+                                    }))
+                                    .child(s.cpu_msg.clone()),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(ui::action_button(
+                                        "cpu-apply-btn",
+                                        if s.cpu_busy { "Applying…" } else { "Apply" },
+                                        ButtonVariant::Primary,
+                                        !s.cpu_dirty || s.cpu_busy,
+                                        &t,
+                                        cx.listener(|this, _ev, _window, cx| {
+                                            this.apply_cpu_bg(cx);
+                                        }),
+                                    ))
+                                    .child(ui::action_button(
+                                        "cpu-discard-btn",
+                                        "Discard",
+                                        ButtonVariant::Secondary,
+                                        !s.cpu_dirty || s.cpu_busy,
+                                        &t,
+                                        cx.listener(|this, _ev, window, cx| {
+                                            this.gpu.discard_cpu();
+                                            this.sync_gpu_sliders(window, cx);
+                                            cx.notify();
+                                        }),
+                                    )),
+                            ),
                     );
             }
 
@@ -1688,7 +1691,7 @@ impl CenterApp {
                         .flex()
                         .flex_col()
                         .gap_1()
-                        .pt(px(4.0))
+                        .pt_3()
                         .border_t_1()
                         .border_color(rgb(t.outline_variant))
                         .child(
@@ -1777,48 +1780,33 @@ impl CenterApp {
                 })
             };
             let mut gate = ui::card(&t)
-                .child(
+                .child(ui::section_title_row(
+                    "DISCRETE GPU",
                     div()
                         .flex()
                         .flex_row()
                         .items_center()
-                        .justify_between()
                         .flex_wrap()
                         .gap_2()
                         .child(
                             div()
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .flex_wrap()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .text_size(px(14.0))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(rgb(t.text_primary))
-                                        .child("DISCRETE GPU"),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(13.5))
-                                        .font_weight(FontWeight::BOLD)
-                                        .text_color(rgb(if s.gated {
-                                            t.gated.fg
-                                        } else {
-                                            t.success.fg
-                                        }))
-                                        .child(if s.gated {
-                                            "Off (gated)"
-                                        } else {
-                                            "On (Optimus)"
-                                        }),
-                                )
-                                .when_some(bdf_pill, |d, pill| {
-                                    d.child(ui::status_pill(pill, Tone::Neutral, &t))
-                                })
-                                .child(ui::status_pill("Auto-discovered ACPI", Tone::Warning, &t)),
+                                .text_size(px(13.0))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(rgb(if s.gated {
+                                    t.gated.fg
+                                } else {
+                                    t.success.fg
+                                }))
+                                .child(if s.gated {
+                                    "Off (gated)"
+                                } else {
+                                    "On (Optimus)"
+                                }),
                         )
+                        .when_some(bdf_pill, |d, pill| {
+                            d.child(ui::status_pill(pill, Tone::Neutral, &t))
+                        })
+                        .child(ui::status_pill("Auto-discovered ACPI", Tone::Warning, &t))
                         .child(ui::status_pill(
                             rail_pill,
                             if s.gated {
@@ -1828,7 +1816,8 @@ impl CenterApp {
                             },
                             &t,
                         )),
-                )
+                    &t,
+                ))
                 .child(ui::segmented_bar_full(
                     "gpu-gate-seg",
                     &GATE_MODE_OPTIONS,
@@ -1901,7 +1890,7 @@ impl CenterApp {
             if !s.gate_status.is_empty() {
                 gate = gate.child(
                     div()
-                        .text_size(px(12.5))
+                        .text_size(px(12.0))
                         .text_color(rgb(t.text_secondary))
                         .child(s.gate_status.clone()),
                 );
@@ -1909,7 +1898,7 @@ impl CenterApp {
             if !s.holders.is_empty() {
                 gate = gate.child(
                     div()
-                        .text_size(px(12.5))
+                        .text_size(px(12.0))
                         .text_color(rgb(t.tone(Tone::Warning).fg))
                         .child(format!("Awake held by: {}", s.holders.join(", "))),
                 );
@@ -1925,7 +1914,7 @@ impl CenterApp {
             if s.transitioning {
                 gate = gate.child(
                     div()
-                        .text_size(px(12.5))
+                        .text_size(px(12.0))
                         .text_color(rgb(t.tone(Tone::Info).fg))
                         .child("Power rail transition running…"),
                 );
@@ -1960,39 +1949,25 @@ impl CenterApp {
             let (gpu_w, cpu_w) = clamp_usbc_split(s.usbc_split, &s.usbc_env);
             let total_w = s.usbc_env.detected_w.unwrap_or(100);
             let usbc_card = ui::card(&t)
-                .child(
+                .child(ui::section_title_row(
+                    "USB-C POWER BUDGET",
                     div()
                         .flex()
                         .flex_row()
                         .items_center()
-                        .justify_between()
-                        .flex_wrap()
                         .gap_2()
-                        .child(
-                            div()
-                                .text_size(px(14.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(t.text_primary))
-                                .child("USB-C POWER BUDGET"),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .gap_2()
-                                .child(ui::status_pill(s.usbc_charger.clone(), Tone::Info, &t))
-                                .child(ui::status_pill(
-                                    s.usbc_mode_label.clone(),
-                                    if s.usbc_on {
-                                        Tone::Success
-                                    } else {
-                                        Tone::Neutral
-                                    },
-                                    &t,
-                                )),
-                        ),
-                )
+                        .child(ui::status_pill(s.usbc_charger.clone(), Tone::Info, &t))
+                        .child(ui::status_pill(
+                            s.usbc_mode_label.clone(),
+                            if s.usbc_on {
+                                Tone::Success
+                            } else {
+                                Tone::Neutral
+                            },
+                            &t,
+                        )),
+                    &t,
+                ))
                 .child(
                     div()
                         .flex()
@@ -2053,14 +2028,16 @@ impl CenterApp {
                                 .flex()
                                 .flex_row()
                                 .justify_between()
-                                .text_size(px(12.5))
                                 .child(
                                     div()
+                                        .text_size(px(13.0))
+                                        .font_weight(FontWeight::MEDIUM)
                                         .text_color(rgb(t.text_secondary))
                                         .child("GPU <-> CPU Split"),
                                 )
                                 .child(
-                                    div()
+                                    ui::mono()
+                                        .text_size(px(13.0))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(rgb(t.text_primary))
                                         .child(format!("GPU {gpu_w} W / CPU {cpu_w} W")),
@@ -2078,14 +2055,16 @@ impl CenterApp {
                                 .flex()
                                 .flex_row()
                                 .justify_between()
-                                .text_size(px(12.5))
                                 .child(
                                     div()
+                                        .text_size(px(13.0))
+                                        .font_weight(FontWeight::MEDIUM)
                                         .text_color(rgb(t.text_secondary))
                                         .child("Safety Buffer (15–25%)"),
                                 )
                                 .child(
-                                    div()
+                                    ui::mono()
+                                        .text_size(px(13.0))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(rgb(t.text_primary))
                                         .child(format!("{}% ({} W)", s.usbc_buf, s.usbc_env.buffer_w)),
@@ -2104,15 +2083,18 @@ impl CenterApp {
 
             let tile_uv = ui::metric_tile(&t)
                 .flex_1()
+                .min_w(px(0.0))
+                .justify_between()
                 .child(
                     div()
                         .flex()
                         .flex_row()
                         .items_center()
                         .justify_between()
+                        .gap_2()
                         .child(
                             div()
-                                .text_size(px(12.5))
+                                .text_size(px(13.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(t.text_primary))
                                 .child("1. Core V/F Offset"),
@@ -2132,7 +2114,7 @@ impl CenterApp {
                         )),
                 )
                 .child(
-                    div()
+                    ui::mono()
                         .text_size(px(18.0))
                         .font_weight(FontWeight::BOLD)
                         .text_color(rgb(t.text_primary))
@@ -2141,22 +2123,25 @@ impl CenterApp {
                 .child(Slider::new(&self.gpu_uv_slider).disabled(!live))
                 .child(
                     div()
-                        .text_size(px(11.5))
+                        .text_size(px(12.0))
                         .text_color(rgb(t.text_secondary))
                         .child(s.uv_status.clone()),
                 );
 
             let tile_max = ui::metric_tile(&t)
                 .flex_1()
+                .min_w(px(0.0))
+                .justify_between()
                 .child(
                     div()
                         .flex()
                         .flex_row()
                         .items_center()
                         .justify_between()
+                        .gap_2()
                         .child(
                             div()
-                                .text_size(px(12.5))
+                                .text_size(px(13.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(t.text_primary))
                                 .child("2. Max Boost Cap"),
@@ -2177,7 +2162,7 @@ impl CenterApp {
                         )),
                 )
                 .child(
-                    div()
+                    ui::mono()
                         .text_size(px(18.0))
                         .font_weight(FontWeight::BOLD)
                         .text_color(rgb(if s.max_enabled {
@@ -2194,22 +2179,25 @@ impl CenterApp {
                 .child(Slider::new(&self.gpu_max_slider).disabled(!live))
                 .child(
                     div()
-                        .text_size(px(11.5))
+                        .text_size(px(12.0))
                         .text_color(rgb(t.text_secondary))
                         .child(s.max_status.clone()),
                 );
 
             let tile_mem = ui::metric_tile(&t)
                 .flex_1()
+                .min_w(px(0.0))
+                .justify_between()
                 .child(
                     div()
                         .flex()
                         .flex_row()
                         .items_center()
                         .justify_between()
+                        .gap_2()
                         .child(
                             div()
-                                .text_size(px(12.5))
+                                .text_size(px(13.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(t.text_primary))
                                 .child("3. VRAM Clock"),
@@ -2229,7 +2217,7 @@ impl CenterApp {
                         )),
                 )
                 .child(
-                    div()
+                    ui::mono()
                         .text_size(px(18.0))
                         .font_weight(FontWeight::BOLD)
                         .text_color(rgb(t.text_primary))
@@ -2240,35 +2228,27 @@ impl CenterApp {
                         .child(Slider::new(&self.gpu_mem_slider).disabled(!live))
                 } else {
                     div()
-                        .text_size(px(11.5))
+                        .text_size(px(12.0))
                         .text_color(rgb(t.text_muted))
                         .child("Memory clock offset API not supported by driver.")
                 })
                 .child(
                     div()
-                        .text_size(px(11.5))
+                        .text_size(px(12.0))
                         .text_color(rgb(t.text_secondary))
                         .child(s.mem_status.clone()),
                 );
 
             let vf_card = ui::card(&t)
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .text_size(px(14.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(t.text_primary))
-                                .child("V/F & CLOCK TUNING"),
-                        )
-                        .when(s.gated, |d| {
-                            d.child(ui::status_pill("Read-only (dGPU Gated)", Tone::Gated, &t))
-                        }),
-                )
+                .child(if s.gated {
+                    ui::section_title_row(
+                        "V/F & CLOCK TUNING",
+                        ui::status_pill("Read-only (dGPU Gated)", Tone::Gated, &t),
+                        &t,
+                    )
+                } else {
+                    ui::section_title("V/F & CLOCK TUNING", &t)
+                })
                 .child(widgets::vf_curve(
                     s.uv,
                     cap_opt,
@@ -2284,75 +2264,66 @@ impl CenterApp {
                         .child(tile_uv)
                         .child(tile_max)
                         .child(tile_mem),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap_3()
+                        .pt_3()
+                        .border_t_1()
+                        .border_color(rgb(t.outline_variant))
+                        .child(
+                            div()
+                                .flex_1()
+                                .text_size(px(12.0))
+                                .text_color(rgb(t.text_secondary))
+                                .child(s.apply_hint.clone()),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap_2()
+                                .child(ui::action_button(
+                                    "tune-apply-btn",
+                                    if s.tuning_busy {
+                                        "Applying…"
+                                    } else {
+                                        "Apply Tuning"
+                                    },
+                                    ButtonVariant::Primary,
+                                    !staged || !live,
+                                    &t,
+                                    cx.listener(|this, _ev, _window, cx| {
+                                        this.apply_tuning_bg(cx);
+                                    }),
+                                ))
+                                .child(ui::action_button(
+                                    "tune-discard-btn",
+                                    "Discard",
+                                    ButtonVariant::Secondary,
+                                    !staged || s.tuning_busy,
+                                    &t,
+                                    cx.listener(|this, _ev, window, cx| {
+                                        this.gpu.refresh(false);
+                                        this.sync_gpu_sliders(window, cx);
+                                        cx.notify();
+                                    }),
+                                )),
+                        ),
                 );
             col = col.child(vf_card);
-
-            // Bottom Apply Bar
-            let apply_bar = ui::card(&t).child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .gap_3()
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_size(px(12.5))
-                            .text_color(rgb(t.text_secondary))
-                            .child(s.apply_hint.clone()),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap_2()
-                            .child(ui::action_button(
-                                "tune-apply-btn",
-                                if s.tuning_busy {
-                                    "Applying…"
-                                } else {
-                                    "Apply Tuning"
-                                },
-                                ButtonVariant::Primary,
-                                !staged || !live,
-                                &t,
-                                cx.listener(|this, _ev, _window, cx| {
-                                    this.apply_tuning_bg(cx);
-                                }),
-                            ))
-                            .child(ui::action_button(
-                                "tune-discard-btn",
-                                "Discard",
-                                ButtonVariant::Secondary,
-                                !staged || s.tuning_busy,
-                                &t,
-                                cx.listener(|this, _ev, window, cx| {
-                                    this.gpu.refresh(false);
-                                    this.sync_gpu_sliders(window, cx);
-                                    cx.notify();
-                                }),
-                            )),
-                    ),
-            );
-            col = col.child(apply_bar);
         } else {
-            col = col.child(ui::card(&t).child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
+            col = col.child(
+                ui::card(&t)
+                    .child(ui::section_title("V/F & CLOCK TUNING", &t))
                     .child(
                         div()
-                            .text_size(px(14.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(t.text_primary))
-                            .child("V/F & CLOCK TUNING"),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.5))
+                            .text_size(px(12.0))
                             .text_color(rgb(t.text_secondary))
                             .child(if !s.present {
                                 "No discrete GPU detected."
@@ -2362,7 +2333,7 @@ impl CenterApp {
                                 "V/F tuning needs an NVIDIA dGPU."
                             }),
                     ),
-            ));
+            );
         }
 
         col

@@ -367,19 +367,29 @@ fn dispatch_rgb_bg(
     );
 }
 
-fn swatch_dot(hex: &str, selected: bool, outline: u32, ring: u32) -> Div {
+fn swatch_dot(
+    hex: &str,
+    selected: bool,
+    outline: u32,
+    hover_border: u32,
+    ring: u32,
+    ring_bg: u32,
+) -> Div {
     let color = parse_hex(hex).unwrap_or(0x888888);
+    let hover_col = if selected { ring } else { hover_border };
     div()
         .w(px(30.0))
         .h(px(30.0))
         .rounded_full()
-        .p(px(2.0))
+        .p(px(2.5))
+        .bg(rgb(ring_bg))
         .border_2()
         .border_color(rgb(if selected { ring } else { outline }))
         .flex()
         .items_center()
         .justify_center()
         .cursor_pointer()
+        .hover(move |st| st.border_color(rgb(hover_col)).p(px(1.5)))
         .child(div().w_full().h_full().rounded_full().bg(rgb(color)))
 }
 
@@ -493,29 +503,19 @@ impl CenterApp {
 
         // ── Live Keyboard Deck Preview Card ──
         let deck_card = ui::card(&t)
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .text_size(px(14.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(t.text_primary))
-                            .child("Live Keyboard Deck Preview"),
-                    )
-                    .child(ui::status_pill(
-                        if enabled {
-                            format!("{} · {}%", hex.to_uppercase(), pct)
-                        } else {
-                            "Backlight Off".to_string()
-                        },
-                        if enabled { Tone::Info } else { Tone::Neutral },
-                        &t,
-                    )),
-            )
+            .child(ui::section_title_row(
+                "Live Keyboard Deck Preview",
+                ui::status_pill(
+                    if enabled {
+                        format!("{} · {}%", hex.to_uppercase(), pct)
+                    } else {
+                        "Backlight Off".to_string()
+                    },
+                    if enabled { Tone::Info } else { Tone::Neutral },
+                    &t,
+                ),
+                &t,
+            ))
             .child(widgets::keyboard_deck(
                 hex_u32,
                 pct.clamp(0, 100) as u8,
@@ -525,29 +525,19 @@ impl CenterApp {
         col = col.child(deck_card);
 
         // ── Colour & Brightness Studio Card ──
-        let mut studio = ui::card(&t).child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .child(
-                    div()
-                        .text_size(px(14.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(t.text_primary))
-                        .child("Colour & Brightness Studio"),
-                )
-                .child(ui::status_pill(
-                    format!(
-                        "{}{}",
-                        hex.to_uppercase(),
-                        if enabled { "" } else { " (Off)" }
-                    ),
-                    if enabled { Tone::Info } else { Tone::Neutral },
-                    &t,
-                )),
-        );
+        let mut studio = ui::card(&t).child(ui::section_title_row(
+            "Colour & Brightness Studio",
+            ui::status_pill(
+                format!(
+                    "{}{}",
+                    hex.to_uppercase(),
+                    if enabled { "" } else { " · Off" }
+                ),
+                if enabled { Tone::Info } else { Tone::Neutral },
+                &t,
+            ),
+            &t,
+        ));
 
         if let Some(note) = s.unlink_notice.clone() {
             studio = studio.child(ui::banner("Power Profile Link", note, Tone::Info, &t));
@@ -601,24 +591,32 @@ impl CenterApp {
                 .flex_row()
                 .flex_wrap()
                 .items_center()
+                .justify_between()
                 .gap_3()
                 .child(
                     div()
                         .flex()
                         .flex_row()
                         .items_center()
-                        .gap_2()
+                        .gap(px(8.0))
                         .children(RGB_PRESETS.iter().enumerate().map(|(i, h)| {
                             let h_str = h.to_string();
                             let sel = h.eq_ignore_ascii_case(&hex) && enabled;
-                            swatch_dot(h, sel, t.outline_variant, t.primary)
-                                .id(("rgb-sw", i))
-                                .on_click(cx.listener(move |this, _ev, window, cx| {
-                                    this.rgb_hex_input.update(cx, |inp, cx| {
-                                        inp.set_value(h_str.to_lowercase(), window, cx);
-                                    });
-                                    this.apply_rgb_hex(h_str.clone(), cx);
-                                }))
+                            swatch_dot(
+                                h,
+                                sel,
+                                t.outline_variant,
+                                t.outline,
+                                t.primary,
+                                t.surface_container,
+                            )
+                            .id(("rgb-sw", i))
+                            .on_click(cx.listener(move |this, _ev, window, cx| {
+                                this.rgb_hex_input.update(cx, |inp, cx| {
+                                    inp.set_value(h_str.to_lowercase(), window, cx);
+                                });
+                                this.apply_rgb_hex(h_str.clone(), cx);
+                            }))
                         })),
                 )
                 .child(
@@ -626,6 +624,7 @@ impl CenterApp {
                         .flex()
                         .flex_row()
                         .items_center()
+                        .flex_shrink_0()
                         .gap_2()
                         .child(
                             div()
@@ -636,7 +635,11 @@ impl CenterApp {
                                 .border_1()
                                 .border_color(rgb(t.outline)),
                         )
-                        .child(div().w(px(110.0)).child(Input::new(&self.rgb_hex_input)))
+                        .child(
+                            ui::mono()
+                                .w(px(110.0))
+                                .child(Input::new(&self.rgb_hex_input)),
+                        )
                         .child(ui::action_button(
                             "rgb-pure-white",
                             "Pure White",
@@ -661,6 +664,9 @@ impl CenterApp {
             };
             let entity_br = entity.clone();
             let brightness_section = div()
+                .pt_3()
+                .border_t_1()
+                .border_color(rgb(t.outline_variant))
                 .flex()
                 .flex_col()
                 .gap_2()
@@ -673,7 +679,7 @@ impl CenterApp {
                         .child(
                             div()
                                 .text_size(px(13.0))
-                                .font_weight(FontWeight::MEDIUM)
+                                .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(t.text_primary))
                                 .child("Brightness"),
                         )

@@ -1225,7 +1225,7 @@ impl CenterApp {
             .child(section_header("ON AC / BATTERY — Power Source, Sync & dGPU Rules"))
             .child(
                 div()
-                    .text_size(px(12.5))
+                    .text_size(px(12.0))
                     .text_color(rgb(t.text_secondary))
                     .child(s.managers_text()),
             );
@@ -1386,7 +1386,7 @@ impl CenterApp {
             )
             .child(
                 div()
-                    .text_size(px(12.5))
+                    .text_size(px(12.0))
                     .text_color(rgb(t.text_secondary))
                     .child(AutomationState::mode_desc(&s.ac_mode).to_string()),
             );
@@ -1523,7 +1523,7 @@ impl CenterApp {
                         .gap_3()
                         .child(
                             div()
-                                .text_size(px(12.5))
+                                .text_size(px(13.0))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(rgb(t.text_primary))
                                 .child("On AC Power"),
@@ -1543,7 +1543,7 @@ impl CenterApp {
                         .gap_3()
                         .child(
                             div()
-                                .text_size(px(12.5))
+                                .text_size(px(13.0))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(rgb(t.text_primary))
                                 .child("On Battery"),
@@ -1672,11 +1672,12 @@ impl CenterApp {
                     .child(
                         div()
                             .text_size(px(13.0))
+                            .font_weight(FontWeight::MEDIUM)
                             .text_color(rgb(if dis { t.text_muted } else { t.text_primary }))
                             .child(label),
                     )
                     .child(
-                        div()
+                        ui::mono()
                             .id(("pswatch", pid as u64))
                             .px(px(12.0))
                             .py(px(4.0))
@@ -1749,40 +1750,42 @@ impl CenterApp {
                     .flex_row()
                     .items_center()
                     .justify_between()
+                    .gap_3()
+                    .child(
+                        div()
+                            .text_size(px(13.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(t.text_primary))
+                            .child("Process power profile"),
+                    )
                     .child(
                         div()
                             .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .text_size(px(12.5))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(rgb(t.text_primary))
-                                    .child("Process power profile"),
-                            )
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
                             .child(
                                 div()
                                     .w(px(200.0))
                                     .child(Select::new(&self.auto_game_profile_select)),
-                            ),
-                    )
-                    .child(ui::action_button(
-                        "btn-add-apps",
-                        "Add apps…",
-                        ButtonVariant::Primary,
-                        false,
-                        &t,
-                        cx.listener(|this, _e: &ClickEvent, _window, cx| {
-                            this.open_app_picker(cx);
-                        }),
-                    )),
+                            )
+                            .child(ui::action_button(
+                                "btn-add-apps",
+                                "Add apps…",
+                                ButtonVariant::Primary,
+                                false,
+                                &t,
+                                cx.listener(|this, _e: &ClickEvent, _window, cx| {
+                                    this.open_app_picker(cx);
+                                }),
+                            )),
+                    ),
             );
 
         if s.game_names.is_empty() {
             gc = gc.child(
                 div()
-                    .text_size(px(12.5))
+                    .text_size(px(12.0))
                     .text_color(rgb(t.text_muted))
                     .child("No processes configured yet. Click \"Add apps…\" to select installed apps or games."),
             );
@@ -1877,7 +1880,7 @@ impl CenterApp {
                     .gap_3()
                     .child(
                         div()
-                            .text_size(px(12.5))
+                            .text_size(px(13.0))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(rgb(t.text_primary))
                             .child("Idle timeout"),
@@ -1958,43 +1961,68 @@ impl CenterApp {
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap_6()
+                .justify_between()
+                .gap_3()
                 .child(
                     div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            div()
-                                .text_size(px(13.0))
-                                .text_color(rgb(if lights_on { t.text_primary } else { t.text_muted }))
-                                .child("From"),
-                        )
-                        .child(
-                            div().w(px(110.0)).child(
-                                Select::new(&self.lights_off_start_select)
-                                    .disabled(!lights_on),
-                            ),
-                        ),
+                        .text_size(px(13.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(if lights_on { t.text_primary } else { t.text_muted }))
+                        .child("Quiet hours window"),
                 )
                 .child(
                     div()
                         .flex()
                         .flex_row()
                         .items_center()
-                        .gap_2()
+                        .gap_4()
                         .child(
                             div()
-                                .text_size(px(13.0))
-                                .text_color(rgb(if lights_on { t.text_primary } else { t.text_muted }))
-                                .child("Until"),
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .text_size(px(12.0))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(rgb(if lights_on {
+                                            t.text_secondary
+                                        } else {
+                                            t.text_muted
+                                        }))
+                                        .child("From"),
+                                )
+                                .child(
+                                    ui::mono().w(px(110.0)).child(
+                                        Select::new(&self.lights_off_start_select)
+                                            .disabled(!lights_on),
+                                    ),
+                                ),
                         )
                         .child(
-                            div().w(px(110.0)).child(
-                                Select::new(&self.lights_off_end_select)
-                                    .disabled(!lights_on),
-                            ),
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .text_size(px(12.0))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(rgb(if lights_on {
+                                            t.text_secondary
+                                        } else {
+                                            t.text_muted
+                                        }))
+                                        .child("Until"),
+                                )
+                                .child(
+                                    ui::mono().w(px(110.0)).child(
+                                        Select::new(&self.lights_off_end_select)
+                                            .disabled(!lights_on),
+                                    ),
+                                ),
                         ),
                 ),
         );
@@ -2081,19 +2109,37 @@ impl CenterApp {
                         .flex_row()
                         .items_center()
                         .justify_between()
+                        .gap_3()
                         .child(
                             div()
-                                .w(px(150.0))
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.0))
                                 .child(
-                                    Select::new(&self.auto_cal_interval_select)
-                                        .disabled(!cal_auto),
+                                    div()
+                                        .text_size(px(13.0))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(rgb(if cal_auto {
+                                            t.text_primary
+                                        } else {
+                                            t.text_muted
+                                        }))
+                                        .child("Calibration interval"),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(12.0))
+                                        .text_color(rgb(t.text_muted))
+                                        .child(s.last_full_line.clone()),
                                 ),
                         )
                         .child(
                             div()
-                                .text_size(px(12.0))
-                                .text_color(rgb(t.text_muted))
-                                .child(s.last_full_line.clone()),
+                                .w(px(160.0))
+                                .child(
+                                    Select::new(&self.auto_cal_interval_select)
+                                        .disabled(!cal_auto),
+                                ),
                         ),
                 );
         }

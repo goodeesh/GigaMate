@@ -868,7 +868,7 @@ impl CenterApp {
                                 .gap_1()
                                 .child(
                                     div()
-                                        .text_size(px(13.5))
+                                        .text_size(px(13.0))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(rgb(t.text_primary))
                                         .child("Color scheme"),
@@ -915,7 +915,7 @@ impl CenterApp {
                 .child(section_header("VISIBLE POWER PROFILES"))
                 .child(
                     div()
-                        .text_size(px(12.5))
+                        .text_size(px(12.0))
                         .text_color(rgb(t.text_secondary))
                         .child("Disable profiles you don't use. At least one profile must remain enabled."),
                 )
@@ -1114,14 +1114,28 @@ impl CenterApp {
                                 .flex_row()
                                 .items_center()
                                 .justify_between()
-                                .pt(px(6.0))
+                                .pt_2()
                                 .border_t_1()
-                                .border_color(rgb(t.divider))
+                                .border_color(rgb(t.outline_variant))
                                 .child(
                                     div()
-                                        .text_size(px(11.5))
-                                        .text_color(rgb(t.text_muted))
-                                        .child(format!("Desktop command: {cmd}")),
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(
+                                            div()
+                                                .text_size(px(12.0))
+                                                .text_color(rgb(t.text_muted))
+                                                .child("Desktop command:"),
+                                        )
+                                        .child(
+                                            ui::mono()
+                                                .text_size(px(12.0))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(rgb(t.text_primary))
+                                                .child(cmd.clone()),
+                                        ),
                                 )
                                 .child(
                                     div()
@@ -1371,9 +1385,9 @@ impl CenterApp {
                     .flex_row()
                     .items_center()
                     .justify_between()
-                    .pt(px(6.0))
+                    .pt_3()
                     .border_t_1()
-                    .border_color(rgb(t.divider))
+                    .border_color(rgb(t.outline_variant))
                     .child(
                         div()
                             .flex()
@@ -1541,9 +1555,9 @@ impl CenterApp {
                         .flex_row()
                         .items_center()
                         .justify_between()
-                        .pt(px(6.0))
+                        .pt_3()
                         .border_t_1()
-                        .border_color(rgb(t.divider))
+                        .border_color(rgb(t.outline_variant))
                         .child(
                             div()
                                 .flex()

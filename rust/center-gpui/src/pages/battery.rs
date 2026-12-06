@@ -184,7 +184,7 @@ impl BatteryState {
         self.capacity = capacity;
 
         self.capacity_line = format!("{capacity}%");
-        self.status_line = format!("{status} ({capacity}%)");
+        self.status_line = format!("{status} · {capacity}%");
         self.ac_line = if ac_online {
             "AC Connected".to_string()
         } else {
@@ -565,33 +565,23 @@ impl CenterApp {
             t.success.fg
         };
         let mut care = ui::card(&t)
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .text_size(px(15.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(t.text_primary))
-                            .child("Charge Level & Limiter Tank"),
-                    )
-                    .child(ui::status_pill(
-                        if s.present {
-                            format!("{}% · Cap {}%", s.capacity, s.slider_val)
-                        } else {
-                            "No Battery".to_string()
-                        },
-                        if s.topup_active {
-                            Tone::Warning
-                        } else {
-                            Tone::Success
-                        },
-                        &t,
-                    )),
-            )
+            .child(ui::section_title_row(
+                "Charge Level & Limiter",
+                ui::status_pill(
+                    if s.present {
+                        format!("{}% · Cap {}%", s.capacity, s.slider_val)
+                    } else {
+                        "No Battery".to_string()
+                    },
+                    if s.topup_active {
+                        Tone::Warning
+                    } else {
+                        Tone::Success
+                    },
+                    &t,
+                ),
+                &t,
+            ))
             .child(
                 div()
                     .text_size(px(12.5))
@@ -696,50 +686,51 @@ impl CenterApp {
             } else {
                 ButtonVariant::Primary
             };
-            care = care
-                .child(div().h(px(1.0)).w_full().bg(rgb(t.divider)))
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .gap_3()
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap_1()
-                                .flex_1()
-                                .child(
-                                    div()
-                                        .text_size(px(13.0))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(rgb(t.text_primary))
-                                        .child("One-Shot 100% Top-Up"),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(12.0))
-                                        .text_color(rgb(t.text_secondary))
-                                        .child(if s.topup_line.is_empty() {
-                                            "Temporarily charge to 100% for travel, then restore your cap automatically.".to_string()
-                                        } else {
-                                            s.topup_line.clone()
-                                        }),
-                                ),
-                        )
-                        .child(ui::action_button(
-                            "topup-btn",
-                            topup_label,
-                            topup_variant,
-                            !s.topup_enabled || s.busy,
-                            &t,
-                            cx.listener(|this, _e: &ClickEvent, _window, cx| {
-                                this.toggle_battery_topup(cx);
-                            }),
-                        )),
-                );
+            care = care.child(
+                div()
+                    .pt_3()
+                    .border_t_1()
+                    .border_color(rgb(t.outline_variant))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .flex_1()
+                            .child(
+                                div()
+                                    .text_size(px(13.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(t.text_primary))
+                                    .child("One-Shot 100% Top-Up"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(rgb(t.text_secondary))
+                                    .child(if s.topup_line.is_empty() {
+                                        "Temporarily charge to 100% for travel, then restore your cap automatically.".to_string()
+                                    } else {
+                                        s.topup_line.clone()
+                                    }),
+                            ),
+                    )
+                    .child(ui::action_button(
+                        "topup-btn",
+                        topup_label,
+                        topup_variant,
+                        !s.topup_enabled || s.busy,
+                        &t,
+                        cx.listener(|this, _e: &ClickEvent, _window, cx| {
+                            this.toggle_battery_topup(cx);
+                        }),
+                    )),
+            );
         }
         col = col.child(care);
 
@@ -753,11 +744,13 @@ impl CenterApp {
         };
         let health_tile = ui::metric_tile(&t)
             .flex_1()
+            .min_h(px(148.0))
             .items_center()
+            .justify_between()
             .child(
                 div()
                     .w_full()
-                    .text_size(px(11.0))
+                    .text_size(px(10.5))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(t.text_muted))
                     .child("HEALTH"),
@@ -772,7 +765,7 @@ impl CenterApp {
                 t.text_muted,
             ))
             .child(
-                div()
+                ui::mono()
                     .text_size(px(12.0))
                     .text_color(rgb(t.text_secondary))
                     .child(s.wh_line.clone()),
@@ -780,23 +773,24 @@ impl CenterApp {
 
         let power_tile = ui::metric_tile(&t)
             .flex_1()
+            .min_h(px(148.0))
             .justify_between()
             .child(
                 div()
-                    .text_size(px(11.0))
+                    .text_size(px(10.5))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(t.text_muted))
                     .child("POWER SOURCE"),
             )
             .child(
-                div()
-                    .text_size(px(16.0))
-                    .font_weight(FontWeight::SEMIBOLD)
+                ui::mono()
+                    .text_size(px(15.5))
+                    .font_weight(FontWeight::BOLD)
                     .text_color(rgb(t.text_primary))
                     .child(s.ac_line.clone()),
             )
             .child(
-                div()
+                ui::mono()
                     .text_size(px(12.0))
                     .text_color(rgb(t.text_secondary))
                     .child(s.cycles_line.clone()),
@@ -804,18 +798,19 @@ impl CenterApp {
 
         let status_tile = ui::metric_tile(&t)
             .flex_1()
+            .min_h(px(148.0))
             .justify_between()
             .child(
                 div()
-                    .text_size(px(11.0))
+                    .text_size(px(10.5))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(t.text_muted))
                     .child("BATTERY STATUS"),
             )
             .child(
-                div()
-                    .text_size(px(16.0))
-                    .font_weight(FontWeight::SEMIBOLD)
+                ui::mono()
+                    .text_size(px(15.5))
+                    .font_weight(FontWeight::BOLD)
                     .text_color(rgb(t.text_primary))
                     .child(s.status_line.clone()),
             )
@@ -828,17 +823,12 @@ impl CenterApp {
 
         col = col.child(
             ui::card(&t)
-                .child(
-                    div()
-                        .text_size(px(15.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(t.text_primary))
-                        .child("Battery Health & Wear"),
-                )
+                .child(ui::section_title("Battery Health & Wear", &t))
                 .child(
                     div()
                         .flex()
                         .flex_row()
+                        .items_stretch()
                         .gap_3()
                         .child(health_tile)
                         .child(power_tile)
