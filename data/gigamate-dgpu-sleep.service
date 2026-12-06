@@ -1,0 +1,12 @@
+[Unit]
+Description=GigaMate — Restore dGPU power rail before system suspend
+Before=sleep.target nvidia-suspend.service nvidia-hibernate.service systemd-suspend.service systemd-hibernate.service systemd-hybrid-sleep.service systemd-suspend-then-hibernate.service
+StopWhenUnneeded=yes
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/gigamate/gigamate-dgpu-gate restore-shutdown
+TimeoutStartSec=30
+
+[Install]
+WantedBy=sleep.target
