@@ -22,6 +22,7 @@ pub struct ToneColors {
 /// Semantic tone selector for pills, banners, and badges.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tone {
+    Accent,
     Success,
     Gated,
     Warning,
@@ -274,6 +275,11 @@ impl ThemeTokens {
 
     pub const fn tone(&self, tone: Tone) -> ToneColors {
         match tone {
+            Tone::Accent => ToneColors {
+                fg: self.on_primary_container,
+                container: self.primary_container,
+                border: self.primary,
+            },
             Tone::Success => self.success,
             Tone::Gated => self.gated,
             Tone::Warning => self.warning,

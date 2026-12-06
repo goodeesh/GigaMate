@@ -213,7 +213,7 @@ pub fn banner(
         Tone::Success => "icons/check.svg",
         Tone::Warning | Tone::Error => "icons/warning.svg",
         Tone::Gated => "icons/lock.svg",
-        Tone::Info | Tone::Neutral => "icons/info.svg",
+        Tone::Info | Tone::Neutral | Tone::Accent => "icons/info.svg",
     };
     let body_str: SharedString = body.into();
     let mut content = div()

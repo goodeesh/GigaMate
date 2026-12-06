@@ -1060,7 +1060,7 @@ impl CenterApp {
             .flex_row()
             .items_center()
             .gap_2()
-            .child(ui::status_pill(version_pill, Tone::Gated, t))
+            .child(ui::status_pill(version_pill, Tone::Neutral, t))
             .child(controls);
 
         div()

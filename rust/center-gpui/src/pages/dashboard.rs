@@ -926,7 +926,7 @@ impl CenterApp {
                 .flex_row()
                 .items_center()
                 .gap_2()
-                .child(ui::status_pill(s.active_name.clone(), Tone::Info, &t))
+                .child(ui::status_pill(s.active_name.clone(), Tone::Accent, &t))
                 .child(
                     div()
                         .id("dash-customize")
@@ -1149,7 +1149,7 @@ impl CenterApp {
         let (cpu_pill_lbl, cpu_tone, cpu_gauge_col) = match s.cpu_temp {
             Some(temp) if temp >= 85 => ("Warm", Tone::Error, t.error.fg),
             Some(temp) if temp >= 65 => ("Active", Tone::Warning, t.warning.fg),
-            Some(_) => ("Optimal", Tone::Success, t.success.fg),
+            Some(_) => ("Optimal", Tone::Neutral, t.primary),
             None => ("—", Tone::Neutral, t.text_muted),
         };
         let cpu_headline = s
@@ -1215,7 +1215,7 @@ impl CenterApp {
         let (dgpu_t_pill, dgpu_t_tone, dgpu_t_col) = match s.dgpu_t {
             Some(v) if v >= 82.0 => ("WARM", Tone::Error, t.error.fg),
             Some(v) if v >= 65.0 => ("ACTIVE", Tone::Warning, t.warning.fg),
-            Some(_) => ("LIVE", Tone::Success, t.primary),
+            Some(_) => ("LIVE", Tone::Neutral, t.primary),
             None => ("ASLEEP", Tone::Neutral, t.text_muted),
         };
         let dgpu_t_headline = s
@@ -1339,11 +1339,7 @@ impl CenterApp {
             "CPU PACKAGE",
             ui::status_pill(
                 if s.cpu_w.is_some() { "LIVE" } else { "—" },
-                if s.cpu_w.is_some() {
-                    Tone::Success
-                } else {
-                    Tone::Neutral
-                },
+                Tone::Neutral,
                 &t,
             ),
             div()
@@ -1406,11 +1402,7 @@ impl CenterApp {
             "dGPU POWER",
             ui::status_pill(
                 if s.dgpu_w.is_some() { "LIVE" } else { "ASLEEP" },
-                if s.dgpu_w.is_some() {
-                    Tone::Success
-                } else {
-                    Tone::Neutral
-                },
+                Tone::Neutral,
                 &t,
             ),
             div()
@@ -1508,7 +1500,7 @@ impl CenterApp {
                 None => ("—", Tone::Neutral),
                 Some(r) if r <= 0.0 => ("IDLE", Tone::Neutral),
                 Some(r) if r >= 4000.0 => ("HIGH", Tone::Warning),
-                Some(_) => ("ACTIVE", Tone::Success),
+                Some(_) => ("ACTIVE", Tone::Neutral),
             };
             let fan_headline = fan
                 .rpm
@@ -1626,7 +1618,7 @@ impl CenterApp {
                                 .child(ui::status_pill(e.ac_mode.clone(), ac_tone, &t))
                                 .child(ui::status_pill(
                                     if e.gated { "CPU-only" } else { "Shared" },
-                                    if e.gated { Tone::Gated } else { Tone::Neutral },
+                                    Tone::Neutral,
                                     &t,
                                 )),
                         ),
