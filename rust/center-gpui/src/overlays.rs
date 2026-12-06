@@ -3,10 +3,12 @@
 //! - `DgpuGateConfirmDialog`: connected-display / `/dev/nvidia*` holder gate confirmation.
 //! - `DesktopAppPickerDialog`: searchable installed-app + custom process picker for Automation Hub.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use gigamate_common::json::JsonValue;
-use gpui::{div, prelude::*, px, rgb, Context, Div, FontWeight};
+use gpui::{
+    div, prelude::*, px, rgb, Animation, AnimationExt, Context, Div, FontWeight,
+};
 use gpui_component::input::Input;
 
 use crate::apps::{self, AppEntry};
@@ -57,10 +59,20 @@ impl TransitionOverlayState {
                 .and_then(|t| t.get_str("origin").or_else(|| t.get_str("target")))
                 .unwrap_or("dGPU Power Transition")
                 .to_string();
-            self.phase = tr
+            let raw_phase = tr
                 .and_then(|t| t.get_str("phase").or_else(|| t.get_str("status")))
-                .unwrap_or("Switching discrete GPU power state…")
-                .to_string();
+                .unwrap_or("Switching discrete GPU power state…");
+            self.phase = match raw_phase.trim().to_ascii_lowercase().as_str() {
+                "cutting" | "off" | "powering_off" => {
+                    "Cutting discrete GPU power rail…".to_string()
+                }
+                "waking" | "on" | "powering_on" => {
+                    "Waking discrete GPU power rail…".to_string()
+                }
+                "unbinding" | "unbind" => "Unbinding NVIDIA driver…".to_string(),
+                "rebinding" | "rebind" => "Rebinding NVIDIA driver…".to_string(),
+                _ => raw_phase.to_string(),
+            };
             self.elapsed_secs = tr
                 .and_then(|t| t.get_i64("elapsed_secs").or_else(|| t.get_i64("elapsed")))
                 .map(|v| v.max(0) as u64)
@@ -351,8 +363,34 @@ impl CenterApp {
                         )),
                 )
         } else {
-            // Indeterminate styled progress bar using elapsed seconds to shift highlight.
-            let step = (tr.elapsed_secs % 3) as usize;
+            let accent = t.primary;
+            let track_bg = t.surface_container_highest;
+            let bar = div()
+                .relative()
+                .h(px(6.0))
+                .w_full()
+                .overflow_hidden()
+                .rounded(px(999.0))
+                .bg(rgb(track_bg))
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .w(px(120.0))
+                        .rounded(px(999.0))
+                        .bg(rgb(accent))
+                        .with_animation(
+                            "dgpu-transition-indeterminate",
+                            Animation::new(Duration::from_millis(1350))
+                                .repeat()
+                                .with_easing(gpui::ease_in_out),
+                            move |el, delta| {
+                                let x = -120.0 + delta * 520.0;
+                                el.left(px(x))
+                            },
+                        ),
+                );
             ui::card(t)
                 .w(px(440.0))
                 .child(
@@ -370,7 +408,7 @@ impl CenterApp {
                         )
                         .child(ui::status_pill(
                             format!("{}s", tr.elapsed_secs),
-                            Tone::Gated,
+                            Tone::Neutral,
                             t,
                         )),
                 )
@@ -380,29 +418,7 @@ impl CenterApp {
                         .text_color(rgb(t.text_secondary))
                         .child(tr.phase.clone()),
                 )
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .gap(px(4.0))
-                        .h(px(6.0))
-                        .w_full()
-                        .rounded(px(999.0))
-                        .bg(rgb(t.surface_container_highest))
-                        .p(px(1.0))
-                        .children((0..3).map(|i| {
-                            let active = i == step;
-                            div()
-                                .flex_1()
-                                .h_full()
-                                .rounded(px(999.0))
-                                .bg(rgb(if active {
-                                    t.primary
-                                } else {
-                                    t.surface_container_high
-                                }))
-                        })),
-                )
+                .child(bar)
                 .child(
                     div()
                         .text_size(px(11.5))
