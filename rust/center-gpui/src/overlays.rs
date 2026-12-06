@@ -217,6 +217,57 @@ pub struct DisclaimerDialogState {
     pub open: bool,
 }
 
+/// State for the interactive desktop shortcut recorder modal.
+#[derive(Default)]
+pub struct ShortcutRecorderState {
+    pub open: bool,
+    pub action: String,
+    pub title: String,
+    pub cmd: String,
+    pub recorded: Option<String>,
+    pub error: Option<String>,
+}
+
+/// Format a GPUI keystroke into a KDE-friendly shortcut string (e.g. `Ctrl+Shift+G`).
+///
+/// Returns `None` for bare modifier keys or plain `Escape` (which cancels the dialog).
+pub fn format_keystroke(ks: &gpui::Keystroke) -> Option<String> {
+    let key_lower = ks.key.to_ascii_lowercase();
+    if matches!(
+        key_lower.as_str(),
+        "control" | "shift" | "alt" | "platform" | "super" | "meta" | ""
+    ) {
+        return None;
+    }
+    let has_mods =
+        ks.modifiers.control || ks.modifiers.alt || ks.modifiers.shift || ks.modifiers.platform;
+    if key_lower == "escape" && !has_mods {
+        return None;
+    }
+
+    let mut parts: Vec<String> = Vec::with_capacity(5);
+    if ks.modifiers.control {
+        parts.push("Ctrl".to_string());
+    }
+    if ks.modifiers.alt {
+        parts.push("Alt".to_string());
+    }
+    if ks.modifiers.shift {
+        parts.push("Shift".to_string());
+    }
+    if ks.modifiers.platform {
+        parts.push("Meta".to_string());
+    }
+
+    let mut chars = ks.key.chars();
+    let formatted_key = match chars.next() {
+        Some(first) => format!("{}{}", first.to_ascii_uppercase(), chars.as_str()),
+        None => return None,
+    };
+    parts.push(formatted_key);
+    Some(parts.join("+"))
+}
+
 pub const DGPU_DISCLAIMER_TITLE: &str = "dGPU Power Gate — Hardware Notice";
 pub const DGPU_DISCLAIMER_TEXT: &str = "\
 dGPU Power Gate cuts the discrete GPU PCIe power rail via auto-discovered ACPI (_OFF/_PS3) and removes its PCI device (~0 W idle draw).
@@ -258,6 +309,7 @@ pub struct OverlayState {
     pub app_picker: DesktopAppPickerState,
     pub dgpu_disclaimer: DisclaimerDialogState,
     pub confirm: ConfirmDialogState,
+    pub shortcut_recorder: ShortcutRecorderState,
 }
 
 fn modal_scrim(content: Div) -> Div {
@@ -366,6 +418,9 @@ impl CenterApp {
         }
         if self.overlays.app_picker.open {
             return Some(self.render_app_picker_dialog(t, cx).into_any_element());
+        }
+        if self.overlays.shortcut_recorder.open {
+            return Some(self.render_shortcut_recorder_dialog(t, cx).into_any_element());
         }
         None
     }
@@ -870,6 +925,111 @@ impl CenterApp {
                         }),
                     )),
             );
+
+        modal_scrim(card)
+    }
+
+    fn render_shortcut_recorder_dialog(&self, t: &ThemeTokens, cx: &mut Context<Self>) -> Div {
+        let sr = &self.overlays.shortcut_recorder;
+        let has_recorded = sr.recorded.is_some();
+
+        let preview = match &sr.recorded {
+            Some(combo) => ui::mono()
+                .text_size(px(18.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(t.text_primary))
+                .child(combo.clone()),
+            None => ui::mono()
+                .text_size(px(14.0))
+                .text_color(rgb(t.text_muted))
+                .child("Waiting for keys…"),
+        };
+
+        let mut card = ui::card(t)
+            .w(px(460.0))
+            .track_focus(&self.shortcut_recorder_focus)
+            .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, _window, cx| {
+                let ks = &ev.keystroke;
+                let has_mods = ks.modifiers.control
+                    || ks.modifiers.alt
+                    || ks.modifiers.shift
+                    || ks.modifiers.platform;
+                if ks.key.eq_ignore_ascii_case("escape") && !has_mods {
+                    this.overlays.shortcut_recorder.open = false;
+                    cx.notify();
+                    return;
+                }
+                if let Some(combo) = format_keystroke(ks) {
+                    this.overlays.shortcut_recorder.recorded = Some(combo);
+                    this.overlays.shortcut_recorder.error = None;
+                    cx.notify();
+                }
+            }))
+            .child(ui::section_title_row(
+                format!("Record Shortcut — {}", sr.title),
+                ui::status_pill("Esc to cancel", Tone::Neutral, t),
+                t,
+            ))
+            .child(
+                div()
+                    .text_size(px(13.0))
+                    .text_color(rgb(t.text_secondary))
+                    .child(
+                        "Press any key combination (e.g. Ctrl+Shift+G or Meta+G). Press Esc to cancel.",
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .py(px(20.0))
+                    .px(px(16.0))
+                    .rounded(px(10.0))
+                    .bg(rgb(t.surface_container_high))
+                    .border_1()
+                    .border_color(rgb(t.outline_variant))
+                    .child(preview),
+            );
+
+        if let Some(err) = &sr.error {
+            card = card.child(
+                div()
+                    .text_size(px(12.0))
+                    .text_color(rgb(t.error.fg))
+                    .child(err.clone()),
+            );
+        }
+
+        card = card.child(
+            div()
+                .flex()
+                .flex_row()
+                .justify_end()
+                .gap_2()
+                .pt_2()
+                .child(ui::action_button(
+                    "shortcut-recorder-cancel",
+                    "Cancel",
+                    ButtonVariant::Secondary,
+                    false,
+                    t,
+                    cx.listener(|this, _, _, cx| {
+                        this.overlays.shortcut_recorder.open = false;
+                        cx.notify();
+                    }),
+                ))
+                .child(ui::action_button(
+                    "shortcut-recorder-save",
+                    "Save & Register",
+                    ButtonVariant::Primary,
+                    !has_recorded,
+                    t,
+                    cx.listener(|this, _, _, cx| {
+                        this.save_and_register_shortcut(cx);
+                    }),
+                )),
+        );
 
         modal_scrim(card)
     }

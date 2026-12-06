@@ -501,6 +501,7 @@ impl SettingsState {
 
     /// Cf. `_start_hotkey_capture` + `_on_hotkey_captured`: 5 s capture
     /// window off the UI thread, then persist `custom_hotkeys` asynchronously.
+    #[allow(dead_code)]
     fn capture_hotkey_job(cx: &mut Context<CenterApp>, action: String) {
         run_background(
             cx,
@@ -561,7 +562,18 @@ impl SettingsState {
         Ok(())
     }
 
-    fn binding_label(&self, action: &str, default_key: &str) -> String {
+    fn binding_label(&self, action: &str, _default_key: &str) -> String {
+        if let Some(JsonValue::Object(pairs)) = self.config.get("desktop_shortcuts") {
+            for (k, v) in pairs {
+                if k == action {
+                    if let JsonValue::Str(combo) = v {
+                        if !combo.trim().is_empty() {
+                            return format!("Shortcut: {combo}");
+                        }
+                    }
+                }
+            }
+        }
         if let Some(JsonValue::Object(pairs)) = self.config.get("custom_hotkeys") {
             for (k, v) in pairs {
                 if k == action {
@@ -571,7 +583,7 @@ impl SettingsState {
                 }
             }
         }
-        format!("Default: {default_key}")
+        "Default (laptop hardware key)".to_string()
     }
 
     /// The 5 diagnostic chips, cf. `_populate_diag_chips`.
@@ -809,6 +821,40 @@ impl CenterApp {
                 if !err.is_empty() {
                     this.settings.action_error = Some(err);
                 }
+            },
+        );
+    }
+
+    /// Save the recorded desktop shortcut into `config["desktop_shortcuts"]`
+    /// and register it with KDE Plasma / GNOME off the UI thread.
+    pub fn save_and_register_shortcut(&mut self, cx: &mut Context<Self>) {
+        let Some(combo) = self.overlays.shortcut_recorder.recorded.clone() else {
+            return;
+        };
+        let action = self.overlays.shortcut_recorder.action.clone();
+        let title = self.overlays.shortcut_recorder.title.clone();
+        let cmd = self.overlays.shortcut_recorder.cmd.clone();
+
+        self.overlays.shortcut_recorder.open = false;
+
+        let mut desktop_sc = match self.settings.config.get("desktop_shortcuts") {
+            Some(JsonValue::Object(pairs)) => pairs.clone(),
+            _ => Vec::new(),
+        };
+        desktop_sc.retain(|(k, _)| k != &action);
+        desktop_sc.push((action.clone(), JsonValue::Str(combo.clone())));
+        let updated = JsonValue::Object(desktop_sc);
+        set_cfg_key(&mut self.settings.config, "desktop_shortcuts", updated.clone());
+        self.settings.shortcut_status = format!("Registering {combo} for {title}…");
+        cx.notify();
+
+        Self::settings_patch_bg(cx, vec![("desktop_shortcuts".to_string(), updated)]);
+
+        run_background(
+            cx,
+            move || register_desktop_shortcut(&action, &title, &cmd, &combo),
+            |this, _cx, msg| {
+                this.settings.shortcut_status = msg;
             },
         );
     }
@@ -1084,10 +1130,10 @@ impl CenterApp {
             let mut body = ui::card(&t).child(section_header("INPUT & DESKTOP SHORTCUTS"));
             for (i, (action, title, default_key)) in SHORTCUT_ACTIONS.iter().enumerate() {
                 let action = action.to_string();
-                let capturing = busy.as_deref() == Some(format!("capture:{action}").as_str());
                 let binding = s.binding_label(&action, default_key);
                 let act_rec = action.clone();
                 let act_rst = action.clone();
+                let title_rec = (*title).to_string();
                 let cmd = match action.as_str() {
                     "open_center" => "gigamate center",
                     "mode_switch" => "gigamate profile next",
@@ -1095,6 +1141,7 @@ impl CenterApp {
                     _ => "",
                 }
                 .to_string();
+                let cmd_rec = cmd.clone();
 
                 body = body.child(
                     div()
@@ -1138,27 +1185,27 @@ impl CenterApp {
                                         .gap_2()
                                         .child(ui::action_button(
                                             ("rec", i),
-                                            if capturing {
-                                                "Press laptop Fn/HW key…"
-                                            } else {
-                                                "Record Shortcut"
-                                            },
+                                            "Record Shortcut",
                                             ButtonVariant::Secondary,
                                             busy.is_some(),
                                             &t,
                                             cx.listener(
-                                                move |this, _e: &ClickEvent, _window, cx| {
+                                                move |this, _e: &ClickEvent, window, cx| {
                                                     if this.settings.busy.is_some() {
                                                         return;
                                                     }
-                                                    this.settings.busy =
-                                                        Some(format!("capture:{act_rec}"));
                                                     this.settings.action_error = None;
+                                                    this.overlays.shortcut_recorder =
+                                                        crate::overlays::ShortcutRecorderState {
+                                                            open: true,
+                                                            action: act_rec.clone(),
+                                                            title: title_rec.clone(),
+                                                            cmd: cmd_rec.clone(),
+                                                            recorded: None,
+                                                            error: None,
+                                                        };
+                                                    window.focus(&this.shortcut_recorder_focus, cx);
                                                     cx.notify();
-                                                    SettingsState::capture_hotkey_job(
-                                                        cx,
-                                                        act_rec.clone(),
-                                                    );
                                                 },
                                             ),
                                         ))
@@ -1171,6 +1218,24 @@ impl CenterApp {
                                             cx.listener(
                                                 move |this, _e: &ClickEvent, _window, cx| {
                                                     this.settings.action_error = None;
+                                                    let mut desktop_sc = match this
+                                                        .settings
+                                                        .config
+                                                        .get("desktop_shortcuts")
+                                                    {
+                                                        Some(JsonValue::Object(pairs)) => {
+                                                            pairs.clone()
+                                                        }
+                                                        _ => Vec::new(),
+                                                    };
+                                                    desktop_sc.retain(|(k, _)| k != &act_rst);
+                                                    let updated_sc = JsonValue::Object(desktop_sc);
+                                                    set_cfg_key(
+                                                        &mut this.settings.config,
+                                                        "desktop_shortcuts",
+                                                        updated_sc.clone(),
+                                                    );
+
                                                     let mut hotkeys = match this
                                                         .settings
                                                         .config
@@ -1182,19 +1247,25 @@ impl CenterApp {
                                                         _ => Vec::new(),
                                                     };
                                                     hotkeys.retain(|(k, _)| k != &act_rst);
-                                                    let updated = JsonValue::Object(hotkeys);
+                                                    let updated_hk = JsonValue::Object(hotkeys);
                                                     set_cfg_key(
                                                         &mut this.settings.config,
                                                         "custom_hotkeys",
-                                                        updated.clone(),
+                                                        updated_hk.clone(),
                                                     );
                                                     cx.notify();
                                                     Self::settings_patch_bg(
                                                         cx,
-                                                        vec![(
-                                                            "custom_hotkeys".to_string(),
-                                                            updated,
-                                                        )],
+                                                        vec![
+                                                            (
+                                                                "desktop_shortcuts".to_string(),
+                                                                updated_sc,
+                                                            ),
+                                                            (
+                                                                "custom_hotkeys".to_string(),
+                                                                updated_hk,
+                                                            ),
+                                                        ],
                                                     );
                                                 },
                                             ),
@@ -1620,6 +1691,156 @@ impl CenterApp {
     }
 }
 
+/// Convert a KDE-style shortcut (e.g. `Ctrl+Shift+G`) to GNOME `gsettings` format
+/// (e.g. `<Control><Shift>g`).
+fn kde_to_gnome_accel(combo: &str) -> String {
+    let mut out = String::new();
+    for part in combo.split('+') {
+        match part {
+            "Ctrl" => out.push_str("<Control>"),
+            "Alt" => out.push_str("<Alt>"),
+            "Shift" => out.push_str("<Shift>"),
+            "Meta" => out.push_str("<Super>"),
+            key => out.push_str(&key.to_ascii_lowercase()),
+        }
+    }
+    out
+}
+
+/// Register a desktop shortcut with KDE Plasma 6/5 or GNOME.
+fn register_desktop_shortcut(action: &str, title: &str, cmd: &str, combo: &str) -> String {
+    use std::path::PathBuf;
+    use std::process::Command;
+
+    let desktop = std::env::var("XDG_CURRENT_DESKTOP")
+        .unwrap_or_default()
+        .to_ascii_uppercase();
+
+    let has_tool = |bin: &str| {
+        Command::new("which")
+            .arg(bin)
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
+    };
+
+    // KDE Plasma 6 / 5
+    let kde_write = if has_tool("kwriteconfig6") {
+        Some(("kwriteconfig6", "kbuildsycoca6"))
+    } else if has_tool("kwriteconfig5") {
+        Some(("kwriteconfig5", "kbuildsycoca5"))
+    } else {
+        None
+    };
+
+    if let Some((kw, kbs)) = kde_write {
+        if desktop.contains("KDE") || !desktop.contains("GNOME") {
+            let home = std::env::var("HOME").unwrap_or_default();
+            if home.is_empty() {
+                return format!("Saved {combo} for {title} (HOME not set)");
+            }
+            let apps_dir = PathBuf::from(&home).join(".local/share/applications");
+            if let Err(e) = std::fs::create_dir_all(&apps_dir) {
+                return format!("Saved {combo}, but failed to create applications dir: {e}");
+            }
+            let desktop_file = format!("gigamate-{action}.desktop");
+            let desktop_path = apps_dir.join(&desktop_file);
+            let contents = format!(
+                "[Desktop Entry]\nType=Application\nName=GigaMate: {title}\nExec={cmd}\nNoDisplay=true\n"
+            );
+            if let Err(e) = std::fs::write(&desktop_path, contents) {
+                return format!("Saved {combo}, but failed to write {desktop_file}: {e}");
+            }
+
+            let val = format!("{combo},none,GigaMate: {title}");
+            let status = Command::new(kw)
+                .args([
+                    "--file",
+                    "kglobalshortcutsrc",
+                    "--group",
+                    "services",
+                    "--group",
+                    &desktop_file,
+                    "--key",
+                    "_launch",
+                    &val,
+                    "--notify",
+                ])
+                .status();
+
+            let _ = Command::new(kbs).status();
+
+            return match status {
+                Ok(s) if s.success() => format!("Registered {combo} for {title}"),
+                Ok(s) => format!("Saved {combo}, but {kw} exited with {s}"),
+                Err(e) => format!("Saved {combo}, but failed to run {kw}: {e}"),
+            };
+        }
+    }
+
+    // GNOME
+    if has_tool("gsettings") {
+        let accel = kde_to_gnome_accel(combo);
+        let base_schema = "org.gnome.settings-daemon.plugins.media-keys";
+        let binding_path = format!(
+            "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/gigamate-{action}/"
+        );
+        let reloc = format!("{base_schema}.custom-keybinding:{binding_path}");
+
+        let current = Command::new("gsettings")
+            .args(["get", base_schema, "custom-keybindings"])
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .unwrap_or_else(|| "[]".to_string());
+
+        let mut paths: Vec<String> = current
+            .trim_start_matches("@as")
+            .trim()
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .split(',')
+            .map(|s| s.trim().trim_matches('\'').trim_matches('"').to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        if !paths.iter().any(|p| p == &binding_path) {
+            paths.push(binding_path.clone());
+        }
+        let list_arg = format!(
+            "[{}]",
+            paths
+                .iter()
+                .map(|p| format!("'{p}'"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+
+        let s1 = Command::new("gsettings")
+            .args(["set", base_schema, "custom-keybindings", &list_arg])
+            .status();
+        let s2 = Command::new("gsettings")
+            .args(["set", &reloc, "name", &format!("GigaMate: {title}")])
+            .status();
+        let s3 = Command::new("gsettings")
+            .args(["set", &reloc, "command", cmd])
+            .status();
+        let s4 = Command::new("gsettings")
+            .args(["set", &reloc, "binding", &accel])
+            .status();
+
+        if [s1, s2, s3, s4]
+            .into_iter()
+            .all(|r| r.map(|s| s.success()).unwrap_or(false))
+        {
+            return format!("Registered {combo} for {title}");
+        }
+        return format!("Saved {combo}, but GNOME gsettings registration failed");
+    }
+
+    format!("Saved {combo} for {title} (configure manually in desktop settings)")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1686,6 +1907,9 @@ mod tests {
     #[test]
     fn binding_label_shapes() {
         let s = bare_state();
-        assert_eq!(s.binding_label("open_center", "Meta+G"), "Default: Meta+G");
+        assert_eq!(
+            s.binding_label("open_center", "Meta+G"),
+            "Default (laptop hardware key)"
+        );
     }
 }
