@@ -839,13 +839,7 @@ impl CenterApp {
         let disabled = s.disabled.clone();
         let err = s.load_error.clone().or_else(|| s.action_error.clone());
 
-        let section_header = |title: &str| {
-            div()
-                .text_size(px(12.5))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(t.text_muted))
-                .child(title.to_string())
-        };
+        let section_header = |title: &str| ui::section_title(title.to_string(), &t);
 
         let mut col = div()
             .flex()

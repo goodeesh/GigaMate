@@ -53,6 +53,15 @@ pub fn highlight_card(t: &ThemeTokens, highlighted: bool) -> Div {
     }
 }
 
+/// Card / section title heading (more prominent than switch row labels).
+pub fn section_title(title: impl Into<SharedString>, t: &ThemeTokens) -> Div {
+    div()
+        .text_size(px(14.5))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(rgb(t.text_primary))
+        .child(title.into())
+}
+
 /// Page title + subtitle header block.
 pub fn page_header(
     title: impl Into<SharedString>,

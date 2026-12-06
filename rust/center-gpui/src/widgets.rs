@@ -7,7 +7,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use gpui::{div, prelude::*, px, rgb, Context, Div, ElementId, MouseButton, Stateful};
+use gpui::{div, prelude::*, px, rgb, Context, Div, ElementId, FontWeight, MouseButton, Stateful};
 use gpui_component::switch::Switch;
 use gpui_component::Disableable;
 
@@ -40,10 +40,17 @@ pub fn toggle_row(
                     .gap_1()
                     .child(
                         div()
+                            .text_size(px(13.0))
+                            .font_weight(FontWeight::MEDIUM)
                             .text_color(rgb(if enabled { p.text } else { p.muted }))
                             .child(label),
                     )
-                    .child(div().text_color(rgb(p.sub)).child(sub)),
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .text_color(rgb(p.sub))
+                            .child(sub),
+                    ),
             )
             .child(
                 Switch::new(id)

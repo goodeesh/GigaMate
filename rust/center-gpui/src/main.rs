@@ -27,6 +27,7 @@ use gpui::{
     WindowDecorations, WindowOptions,
 };
 use gpui_component::input::{InputEvent, InputState};
+use gpui_component::select::{SelectEvent, SelectState};
 use gpui_component::slider::{SliderEvent, SliderState, SliderValue};
 
 pub use theme::{Palette, ThemeTokens, Tone};
@@ -66,6 +67,8 @@ pub struct CenterApp {
     pub overlays: overlays::OverlayState,
     pub app_picker_search_input: Entity<InputState>,
     pub app_picker_custom_input: Entity<InputState>,
+    pub lights_off_start_select: Entity<SelectState<Vec<SharedString>>>,
+    pub lights_off_end_select: Entity<SelectState<Vec<SharedString>>>,
     pub dark: bool,
     kit_dark: Option<(bool, Option<i64>)>,
     window_appearance: WindowAppearance,
@@ -380,6 +383,41 @@ impl CenterApp {
         })
         .detach();
 
+        let time_slots: Vec<SharedString> = (0..48)
+            .map(|i| SharedString::from(format!("{:02}:{:02}", i / 2, (i % 2) * 30)))
+            .collect();
+        let lights_off_start_select = cx.new(|cx| {
+            SelectState::new(time_slots.clone(), None, window, cx)
+        });
+        cx.subscribe(
+            &lights_off_start_select,
+            |this, _sel, event: &SelectEvent<Vec<SharedString>>, cx| {
+                if this.syncing_sliders {
+                    return;
+                }
+                if let SelectEvent::Confirm(Some(val)) = event {
+                    this.automation_set_lights_time("lights_off_start", val.to_string(), cx);
+                }
+            },
+        )
+        .detach();
+
+        let lights_off_end_select = cx.new(|cx| {
+            SelectState::new(time_slots, None, window, cx)
+        });
+        cx.subscribe(
+            &lights_off_end_select,
+            |this, _sel, event: &SelectEvent<Vec<SharedString>>, cx| {
+                if this.syncing_sliders {
+                    return;
+                }
+                if let SelectEvent::Confirm(Some(val)) = event {
+                    this.automation_set_lights_time("lights_off_end", val.to_string(), cx);
+                }
+            },
+        )
+        .detach();
+
         let app = Self {
             selected: 0,
             pending_section: None,
@@ -406,6 +444,8 @@ impl CenterApp {
             overlays: overlays::OverlayState::default(),
             app_picker_search_input,
             app_picker_custom_input,
+            lights_off_start_select,
+            lights_off_end_select,
             dark,
             kit_dark,
             window_appearance: appearance,
@@ -456,6 +496,14 @@ impl CenterApp {
         let rgb_hex = pages::rgb::effective_hex(&self.rgb.config);
         self.rgb_hex_input
             .update(cx, |inp, cx| inp.set_value(rgb_hex, window, cx));
+        let (sh, sm) = self.automation.lights_time("lights_off_start", "23:00");
+        let start_slot = SharedString::from(format!("{sh:02}:{:02}", if sm < 30 { 0 } else { 30 }));
+        self.lights_off_start_select
+            .update(cx, |sel, cx| sel.set_selected_value(&start_slot, window, cx));
+        let (eh, em) = self.automation.lights_time("lights_off_end", "07:00");
+        let end_slot = SharedString::from(format!("{eh:02}:{:02}", if em < 30 { 0 } else { 30 }));
+        self.lights_off_end_select
+            .update(cx, |sel, cx| sel.set_selected_value(&end_slot, window, cx));
         self.sync_gpu_sliders(window, cx);
         self.syncing_sliders = false;
     }
@@ -654,6 +702,7 @@ impl CenterApp {
                                 if last_cfg.as_ref() != Some(cfg) {
                                     this.automation.apply_config(cfg);
                                     this.settings.apply_config(cfg);
+                                    this.sliders_dirty = true;
                                     last_cfg = Some(cfg.clone());
                                 }
                             }

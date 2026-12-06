@@ -3,9 +3,10 @@
 //! Scans XDG/Flatpak `.desktop` entries and Steam `appmanifest_*.acf` files
 //! without spawning external processes.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 /// A discovered application or game that can be added to `automation.game_names`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -13,6 +14,7 @@ pub struct AppEntry {
     pub name: String,
     pub process: String,
     pub source: &'static str,
+    pub header_image: Option<PathBuf>,
 }
 
 fn home_dir() -> Option<PathBuf> {
@@ -110,6 +112,7 @@ fn parse_desktop_file(path: &Path, source: &'static str) -> Option<AppEntry> {
         name,
         process,
         source,
+        header_image: None,
     })
 }
 
@@ -155,57 +158,99 @@ fn vdf_kv(line: &str) -> Option<(&str, &str)> {
     None
 }
 
-fn steam_library_roots(home: &Path) -> Vec<PathBuf> {
-    let mut roots = Vec::new();
-    let default_steam = home.join(".local/share/Steam");
-    let vdf = default_steam.join("steamapps/libraryfolders.vdf");
-    if let Ok(text) = fs::read_to_string(&vdf) {
-        for line in text.lines() {
-            if let Some((k, v)) = vdf_kv(line) {
-                if k.eq_ignore_ascii_case("path") && !v.is_empty() {
-                    let p = PathBuf::from(v.replace("\\\\", "/")).join("steamapps");
-                    if p.is_dir() && !roots.contains(&p) {
-                        roots.push(p);
+/// Locate a cached Steam header image for `appid`, mirroring `steam_library.py`.
+fn steam_header_path(home: &Path, appid: &str) -> Option<PathBuf> {
+    for root in [home.join(".local/share/Steam"), home.join(".steam/steam")] {
+        let libcache = root.join("appcache/librarycache");
+        let direct = [
+            libcache.join(format!("{appid}_header.jpg")),
+            libcache.join(appid).join("library_header.jpg"),
+            libcache.join(appid).join("header.jpg"),
+        ];
+        for cand in direct {
+            if cand.is_file() {
+                return Some(cand);
+            }
+        }
+        let app_dir = libcache.join(appid);
+        if let Ok(entries) = fs::read_dir(&app_dir) {
+            let mut subdirs: Vec<PathBuf> = entries
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.is_dir())
+                .collect();
+            subdirs.sort();
+            for sub in subdirs {
+                for name in ["library_header.jpg", "header.jpg"] {
+                    let cand = sub.join(name);
+                    if cand.is_file() {
+                        return Some(cand);
                     }
                 }
             }
         }
     }
-    let fallback = default_steam.join("steamapps");
-    if fallback.is_dir() && !roots.contains(&fallback) {
-        roots.push(fallback);
+    None
+}
+
+fn steam_library_roots(home: &Path) -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    for default_steam in [home.join(".local/share/Steam"), home.join(".steam/steam")] {
+        let vdf = default_steam.join("steamapps/libraryfolders.vdf");
+        if let Ok(text) = fs::read_to_string(&vdf) {
+            for line in text.lines() {
+                if let Some((k, v)) = vdf_kv(line) {
+                    if k.eq_ignore_ascii_case("path") && !v.is_empty() {
+                        let p = PathBuf::from(v.replace("\\\\", "/")).join("steamapps");
+                        if p.is_dir() && !roots.contains(&p) {
+                            roots.push(p);
+                        }
+                    }
+                }
+            }
+        }
+        let fallback = default_steam.join("steamapps");
+        if fallback.is_dir() && !roots.contains(&fallback) {
+            roots.push(fallback);
+        }
     }
     roots
 }
 
-fn parse_appmanifest(path: &Path) -> Option<AppEntry> {
+fn parse_appmanifest(home: &Path, path: &Path) -> Option<(String, AppEntry)> {
     let text = fs::read_to_string(path).ok()?;
+    let mut appid: Option<String> = None;
     let mut name: Option<String> = None;
-    let mut installdir: Option<String> = None;
     for line in text.lines() {
         if let Some((k, v)) = vdf_kv(line) {
-            if k.eq_ignore_ascii_case("name") && !v.is_empty() {
+            if k.eq_ignore_ascii_case("appid") && !v.is_empty() {
+                appid = Some(v.to_string());
+            } else if k.eq_ignore_ascii_case("name") && !v.is_empty() {
                 name = Some(v.to_string());
-            } else if k.eq_ignore_ascii_case("installdir") && !v.is_empty() {
-                installdir = Some(v.to_string());
             }
         }
     }
+    let appid = appid.filter(|id| id.chars().all(|c| c.is_ascii_digit()))?;
     let name = name?;
     // Skip Steam runtime / Proton helper entries.
     let lower = name.to_ascii_lowercase();
-    if lower.starts_with("proton ")
-        || lower.starts_with("steam linux runtime")
-        || lower == "steamworks common redistributables"
+    if lower.contains("proton")
+        || lower.contains("steam linux runtime")
+        || lower.contains("steamworks common redistributables")
     {
         return None;
     }
-    let process = installdir.unwrap_or_else(|| name.clone());
-    Some(AppEntry {
-        name,
-        process,
-        source: "Steam",
-    })
+    let header_image = steam_header_path(home, &appid);
+    let process = format!("steam:{appid}");
+    Some((
+        appid,
+        AppEntry {
+            name,
+            process,
+            source: "Steam",
+            header_image,
+        },
+    ))
 }
 
 fn scan_steam_apps(home: &Path, out: &mut Vec<AppEntry>) {
@@ -220,12 +265,46 @@ fn scan_steam_apps(home: &Path, out: &mut Vec<AppEntry>) {
                 .and_then(|s| s.to_str())
                 .unwrap_or_default();
             if fname.starts_with("appmanifest_") && fname.ends_with(".acf") {
-                if let Some(app) = parse_appmanifest(&path) {
+                if let Some((_appid, app)) = parse_appmanifest(home, &path) {
                     out.push(app);
                 }
             }
         }
     }
+}
+
+/// Resolve a `"steam:<appid>"` token to `(game_title, optional_header_image_path)`.
+/// Cached in memory so rendering does not rescan Steam manifests on every frame.
+pub fn resolve_steam_entry(token: &str) -> Option<(String, Option<PathBuf>)> {
+    let appid = token.trim().strip_prefix("steam:")?.trim();
+    if appid.is_empty() || !appid.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    static CACHE: OnceLock<HashMap<String, (String, Option<PathBuf>)>> = OnceLock::new();
+    let map = CACHE.get_or_init(|| {
+        let mut m = HashMap::new();
+        if let Some(home) = home_dir() {
+            for root in steam_library_roots(&home) {
+                let Ok(entries) = fs::read_dir(&root) else {
+                    continue;
+                };
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    let fname = path
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or_default();
+                    if fname.starts_with("appmanifest_") && fname.ends_with(".acf") {
+                        if let Some((id, app)) = parse_appmanifest(&home, &path) {
+                            m.entry(id).or_insert((app.name, app.header_image));
+                        }
+                    }
+                }
+            }
+        }
+        m
+    });
+    map.get(appid).cloned()
 }
 
 /// Scan installed desktop, Flatpak, and Steam apps. Deduplicated by

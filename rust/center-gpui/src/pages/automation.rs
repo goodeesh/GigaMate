@@ -14,11 +14,13 @@
 
 use std::time::Duration;
 
-use gpui::{div, prelude::*, px, rgb, ClickEvent, Context, Div, ElementId, FontWeight, Window};
+use gpui::{div, img, prelude::*, px, rgb, ClickEvent, Context, Div, ElementId, FontWeight, Window};
+use gpui_component::select::Select;
 use gpui_component::switch::Switch;
 use gpui_component::Disableable;
 use gigamate_common::json::JsonValue;
 
+use crate::apps;
 use crate::ipc;
 use crate::jobs::run_background;
 use crate::pages::rgb;
@@ -897,10 +899,17 @@ fn toggle_row_ctx(
                     .gap_1()
                     .child(
                         div()
+                            .text_size(px(13.0))
+                            .font_weight(FontWeight::MEDIUM)
                             .text_color(rgb(if enabled { p.text } else { p.muted }))
                             .child(label),
                     )
-                    .child(div().text_color(rgb(p.sub)).child(sub)),
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .text_color(rgb(p.sub))
+                            .child(sub),
+                    ),
             )
             .child(
                 Switch::new(id)
@@ -990,18 +999,52 @@ impl CenterApp {
         Self::automation_patch_bg(cx, vec![("game_names".to_string(), arr)]);
     }
 
+    /// Enable dGPU Auto-Gate after disclaimer acknowledgement.
+    pub fn confirm_auto_gate_enable(&mut self, cx: &mut Context<Self>) {
+        self.automation.dgpu_mode = "auto".to_string();
+        set_cfg_key(
+            &mut self.automation.config,
+            "dgpu_power_mode",
+            JsonValue::Str("auto".to_string()),
+        );
+        set_cfg_key(
+            &mut self.automation.config,
+            "dgpu_gate_disclaimer_accepted",
+            JsonValue::Bool(true),
+        );
+        cx.notify();
+        Self::automation_patch_bg(
+            cx,
+            vec![
+                (
+                    "dgpu_power_mode".to_string(),
+                    JsonValue::Str("auto".to_string()),
+                ),
+                (
+                    "dgpu_gate_disclaimer_accepted".to_string(),
+                    JsonValue::Bool(true),
+                ),
+            ],
+        );
+    }
+
+    /// Update `lights_off_start` or `lights_off_end` from the time dropdown.
+    pub fn automation_set_lights_time(&mut self, key: &str, val: String, cx: &mut Context<Self>) {
+        set_cfg_key(
+            &mut self.automation.config,
+            key,
+            JsonValue::Str(val.clone()),
+        );
+        cx.notify();
+        Self::automation_patch_bg(cx, vec![(key.to_string(), JsonValue::Str(val))]);
+    }
+
     pub fn render_automation(&self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.tokens();
         let p = self.pal();
         let s = &self.automation;
 
-        let section_header = |title: &str| {
-            div()
-                .text_size(px(12.5))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(t.text_muted))
-                .child(title.to_string())
-        };
+        let section_header = |title: &str| ui::section_title(title.to_string(), &t);
 
         let mut col = div()
             .flex()
@@ -1042,14 +1085,9 @@ impl CenterApp {
             );
 
         if s.gate_supported {
-            let armed = s.gate_armed;
             ac = ac.child(toggle_row_ctx(
                 "auto-gate",
-                if armed {
-                    "Auto-gate dGPU off on battery — click again to accept the hardware notice".to_string()
-                } else {
-                    "Auto-gate dGPU off on battery".to_string()
-                },
+                "Auto-gate dGPU off on battery".to_string(),
                 "Cuts discrete GPU power rail when unplugged to maximize battery life.".to_string(),
                 gate_on,
                 true,
@@ -1058,23 +1096,31 @@ impl CenterApp {
                 move |this, on, cx| {
                     if !on {
                         this.automation.dgpu_mode = "optimus".to_string();
-                        this.automation.gate_armed = false;
+                        set_cfg_key(
+                            &mut this.automation.config,
+                            "dgpu_power_mode",
+                            JsonValue::Str("optimus".to_string()),
+                        );
                         Self::automation_patch_bg(
                             cx,
-                            vec![("dgpu_mode".to_string(), JsonValue::Str("optimus".to_string()))],
+                            vec![(
+                                "dgpu_power_mode".to_string(),
+                                JsonValue::Str("optimus".to_string()),
+                            )],
                         );
                         return;
                     }
-                    if !this.automation.gate_armed {
-                        this.automation.gate_armed = true;
-                        return;
+                    let acked = this
+                        .automation
+                        .config
+                        .get_bool("dgpu_gate_disclaimer_accepted")
+                        .unwrap_or(false);
+                    if acked {
+                        this.confirm_auto_gate_enable(cx);
+                    } else {
+                        this.overlays.dgpu_disclaimer.open = true;
+                        cx.notify();
                     }
-                    this.automation.gate_armed = false;
-                    this.automation.dgpu_mode = "auto".to_string();
-                    Self::automation_patch_bg(
-                        cx,
-                        vec![("dgpu_mode".to_string(), JsonValue::Str("auto".to_string()))],
-                    );
                 },
             ));
         } else if gate_on {
@@ -1088,9 +1134,17 @@ impl CenterApp {
                 cx,
                 move |this, _, cx| {
                     this.automation.dgpu_mode = "optimus".to_string();
+                    set_cfg_key(
+                        &mut this.automation.config,
+                        "dgpu_power_mode",
+                        JsonValue::Str("optimus".to_string()),
+                    );
                     Self::automation_patch_bg(
                         cx,
-                        vec![("dgpu_mode".to_string(), JsonValue::Str("optimus".to_string()))],
+                        vec![(
+                            "dgpu_power_mode".to_string(),
+                            JsonValue::Str("optimus".to_string()),
+                        )],
                     );
                 },
             ));
@@ -1141,11 +1195,28 @@ impl CenterApp {
                                 let k = key_str.clone();
                                 this.automation.ac_mode = k.clone();
                                 this.automation.handoff_armed = false;
-                                cx.notify();
-                                Self::automation_patch_bg(
-                                    cx,
-                                    vec![("ac_battery_mode".to_string(), JsonValue::Str(k))],
+                                set_cfg_key(
+                                    &mut this.automation.config,
+                                    "ac_profile_mode",
+                                    JsonValue::Str(k.clone()),
                                 );
+                                let mut patch = vec![(
+                                    "ac_profile_mode".to_string(),
+                                    JsonValue::Str(k.clone()),
+                                )];
+                                if k == "switch" {
+                                    set_cfg_key(
+                                        &mut this.automation.config,
+                                        "sync_system_power",
+                                        JsonValue::Bool(true),
+                                    );
+                                    patch.push((
+                                        "sync_system_power".to_string(),
+                                        JsonValue::Bool(true),
+                                    ));
+                                }
+                                cx.notify();
+                                Self::automation_patch_bg(cx, patch);
                             }))
                             .child(top)
                             .child(
@@ -1213,11 +1284,16 @@ impl CenterApp {
                             &t,
                             cx.listener(move |this, _e: &ClickEvent, _window, cx| {
                                 this.automation.ac_mode = "follow_system".to_string();
+                                set_cfg_key(
+                                    &mut this.automation.config,
+                                    "ac_profile_mode",
+                                    JsonValue::Str("follow_system".to_string()),
+                                );
                                 cx.notify();
                                 Self::automation_patch_bg(
                                     cx,
                                     vec![(
-                                        "ac_battery_mode".to_string(),
+                                        "ac_profile_mode".to_string(),
                                         JsonValue::Str("follow_system".to_string()),
                                     )],
                                 );
@@ -1227,7 +1303,7 @@ impl CenterApp {
             } else {
                 ac = ac.child(ui::banner(
                     "GigaMate is the sole AC/Battery controller",
-                    "Other power managers are paused or absent.",
+                    "Other power managers are paused or absent; GigaMate manages AC and Battery transitions directly.",
                     Tone::Success,
                     &t,
                 ));
@@ -1274,7 +1350,7 @@ impl CenterApp {
         if is_switch && (s.dgpu_mode == "auto" || s.dgpu_mode == "eco") {
             ac = ac.child(ui::banner(
                 "Battery profile guard active",
-                "Performance & Gaming are locked for On Battery while dGPU Auto-Gate is active.",
+                "Performance & Gaming are locked for On Battery while dGPU Auto-Gate is active (they require NVIDIA Dynamic Boost). On AC Power, the dGPU wakes first and then applies your AC target.",
                 Tone::Warning,
                 &t,
             ));
@@ -1637,6 +1713,40 @@ impl CenterApp {
                     .gap(px(6.0))
                     .children(s.game_names.clone().into_iter().enumerate().map(|(gi, name)| {
                         let n = name.clone();
+                        let left = if let Some((title, header)) = apps::resolve_steam_entry(&name) {
+                            let mut row = div().flex().flex_row().items_center().gap_3();
+                            if let Some(path) = header {
+                                row = row.child(
+                                    img(path)
+                                        .w(px(64.0))
+                                        .h(px(30.0))
+                                        .rounded(px(4.0)),
+                                );
+                            }
+                            row.child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .child(
+                                        div()
+                                            .text_size(px(13.0))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(rgb(t.text_primary))
+                                            .child(title),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.5))
+                                            .text_color(rgb(t.text_muted))
+                                            .child(name),
+                                    ),
+                            )
+                        } else {
+                            div()
+                                .text_size(px(13.0))
+                                .text_color(rgb(t.text_primary))
+                                .child(name)
+                        };
                         div()
                             .flex()
                             .flex_row()
@@ -1648,12 +1758,7 @@ impl CenterApp {
                             .bg(rgb(t.surface_container_high))
                             .border_1()
                             .border_color(rgb(t.outline_variant))
-                            .child(
-                                div()
-                                    .text_size(px(13.0))
-                                    .text_color(rgb(t.text_primary))
-                                    .child(name),
-                            )
+                            .child(left)
                             .child(ui::action_button(
                                 ("rmgame", gi),
                                 "Remove",
@@ -1794,7 +1899,7 @@ impl CenterApp {
             .child(toggle_row_ctx(
                 "lights-off",
                 "Daily lights-off window".to_string(),
-                "Dark at night while the laptop is unattended.".to_string(),
+                "Dark at night while the laptop is unattended — the counterpart of the keep-on-AC rule. The backlight goes off after 4 min without input; touching the keyboard or touchpad lights it back up instantly, and a manual colour or brightness change wins until the window ends.".to_string(),
                 lights_on,
                 true,
                 p,
@@ -1812,69 +1917,51 @@ impl CenterApp {
                 },
             ));
 
-        {
-            let (sh, sm) = self.automation.lights_time("lights_off_start", "23:00");
-            let (eh, em) = self.automation.lights_time("lights_off_end", "07:00");
-            let step = |key: &str, hour: bool, delta: i32, lbl: &'static str, tag: &'static str| {
-                let key = key.to_string();
-                div()
-                    .id(tag)
-                    .px(px(8.0))
-                    .py(px(4.0))
-                    .rounded(px(6.0))
-                    .bg(rgb(t.surface_container_high))
-                    .border_1()
-                    .border_color(rgb(t.outline_variant))
-                    .text_size(px(12.0))
-                    .text_color(rgb(if lights_on { t.text_primary } else { t.text_muted }))
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _e: &ClickEvent, _window, cx| {
-                        if !this.automation.config.get_bool("lights_off_enabled").unwrap_or(false) {
-                            return;
-                        }
-                        this.automation.adjust_lights_time(&key, hour, delta);
-                        cx.notify();
-                    }))
-                    .child(lbl)
-            };
-            ic = ic.child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap_6()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap_2()
-                            .child(div().text_size(px(12.5)).text_color(rgb(t.text_secondary)).child("From"))
-                            .child(step("lights_off_start", true, -1, "−", "lsh-"))
-                            .child(div().text_size(px(13.0)).font_weight(FontWeight::MEDIUM).text_color(rgb(t.text_primary)).child(format!("{sh:02}")))
-                            .child(step("lights_off_start", true, 1, "+", "lsh+"))
-                            .child(div().text_color(rgb(t.text_muted)).child(":"))
-                            .child(step("lights_off_start", false, -5, "−", "lsm-"))
-                            .child(div().text_size(px(13.0)).font_weight(FontWeight::MEDIUM).text_color(rgb(t.text_primary)).child(format!("{sm:02}")))
-                            .child(step("lights_off_start", false, 5, "+", "lsm+")),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap_2()
-                            .child(div().text_size(px(12.5)).text_color(rgb(t.text_secondary)).child("Until"))
-                            .child(step("lights_off_end", true, -1, "−", "leh-"))
-                            .child(div().text_size(px(13.0)).font_weight(FontWeight::MEDIUM).text_color(rgb(t.text_primary)).child(format!("{eh:02}")))
-                            .child(step("lights_off_end", true, 1, "+", "leh+"))
-                            .child(div().text_color(rgb(t.text_muted)).child(":"))
-                            .child(step("lights_off_end", false, -5, "−", "lem-"))
-                            .child(div().text_size(px(13.0)).font_weight(FontWeight::MEDIUM).text_color(rgb(t.text_primary)).child(format!("{em:02}")))
-                            .child(step("lights_off_end", false, 5, "+", "lem+")),
-                    ),
-            );
-        }
+        ic = ic.child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_6()
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_size(px(13.0))
+                                .text_color(rgb(if lights_on { t.text_primary } else { t.text_muted }))
+                                .child("From"),
+                        )
+                        .child(
+                            div().w(px(110.0)).child(
+                                Select::new(&self.lights_off_start_select)
+                                    .disabled(!lights_on),
+                            ),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_size(px(13.0))
+                                .text_color(rgb(if lights_on { t.text_primary } else { t.text_muted }))
+                                .child("Until"),
+                        )
+                        .child(
+                            div().w(px(110.0)).child(
+                                Select::new(&self.lights_off_end_select)
+                                    .disabled(!lights_on),
+                            ),
+                        ),
+                ),
+        );
         col = col.child(ic);
 
         // ── Card 5: ON BOOT & SCHEDULE ──

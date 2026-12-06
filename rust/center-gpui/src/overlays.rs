@@ -165,12 +165,30 @@ pub struct DesktopAppPickerState {
     pub custom_process: String,
 }
 
+/// State for the dGPU hardware notice disclaimer dialog.
+#[derive(Default)]
+pub struct DisclaimerDialogState {
+    pub open: bool,
+}
+
+pub const DGPU_DISCLAIMER_TITLE: &str = "dGPU Power Gate — Hardware Notice";
+pub const DGPU_DISCLAIMER_TEXT: &str = "\
+dGPU Power Gate cuts the discrete GPU PCIe power rail via auto-discovered ACPI (_OFF/_PS3) and removes its PCI device (~0 W idle draw).
+
+• Optimus is always the safe default.
+• ECO / Auto rail gating is firmware-dependent (verified on Gigabyte AERO X16 1VH AMD + NVIDIA; untested models may hit ACPI wake timeouts or require a reboot to recover).
+• HDMI/DisplayPort outputs wired directly to the dGPU stop working while gated off, and desktop audio pauses briefly (~0.5 s) while detaching HDMI audio.
+• Active apps holding the dGPU must close or suspend before cutting power.
+
+Continue with hardware rail gating?";
+
 /// Combined overlay state held on `CenterApp`.
 #[derive(Default)]
 pub struct OverlayState {
     pub transition: TransitionOverlayState,
     pub gate_confirm: DgpuGateConfirmState,
     pub app_picker: DesktopAppPickerState,
+    pub dgpu_disclaimer: DisclaimerDialogState,
 }
 
 fn modal_scrim(content: Div) -> Div {
@@ -221,10 +239,77 @@ impl CenterApp {
         if self.overlays.gate_confirm.open {
             return Some(self.render_gate_confirm_dialog(t, cx).into_any_element());
         }
+        if self.overlays.dgpu_disclaimer.open {
+            return Some(self.render_dgpu_disclaimer_dialog(t, cx).into_any_element());
+        }
         if self.overlays.app_picker.open {
             return Some(self.render_app_picker_dialog(t, cx).into_any_element());
         }
         None
+    }
+
+    fn render_dgpu_disclaimer_dialog(&self, t: &ThemeTokens, cx: &mut Context<Self>) -> Div {
+        let mut body = div().flex().flex_col().gap_2();
+        for para in DGPU_DISCLAIMER_TEXT.split("\n\n") {
+            body = body.child(
+                div()
+                    .text_size(px(13.0))
+                    .text_color(rgb(t.text_secondary))
+                    .child(para.to_string()),
+            );
+        }
+
+        let card = ui::card(t)
+            .w(px(520.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_size(px(16.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(t.text_primary))
+                            .child(DGPU_DISCLAIMER_TITLE),
+                    )
+                    .child(ui::status_pill("Hardware Notice", Tone::Warning, t)),
+            )
+            .child(body)
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .justify_end()
+                    .gap_2()
+                    .pt_2()
+                    .child(ui::action_button(
+                        "dgpu-disclaimer-cancel",
+                        "Cancel",
+                        ButtonVariant::Secondary,
+                        false,
+                        t,
+                        cx.listener(|this, _, _, cx| {
+                            this.overlays.dgpu_disclaimer.open = false;
+                            cx.notify();
+                        }),
+                    ))
+                    .child(ui::action_button(
+                        "dgpu-disclaimer-accept",
+                        "I Understand, Enable",
+                        ButtonVariant::Primary,
+                        false,
+                        t,
+                        cx.listener(|this, _, _, cx| {
+                            this.overlays.dgpu_disclaimer.open = false;
+                            this.confirm_auto_gate_enable(cx);
+                        }),
+                    )),
+            );
+
+        modal_scrim(card)
     }
 
     fn render_transition_overlay(&self, t: &ThemeTokens, cx: &mut Context<Self>) -> Div {
