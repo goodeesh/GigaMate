@@ -1792,7 +1792,7 @@ fn register_desktop_shortcut(action: &str, title: &str, cmd: &str, combo: &str) 
             let desktop_file = format!("gigamate-{action}.desktop");
             let desktop_path = apps_dir.join(&desktop_file);
             let contents = format!(
-                "[Desktop Entry]\nType=Application\nName=GigaMate: {title}\nExec={cmd}\nNoDisplay=true\n"
+                "[Desktop Entry]\nType=Application\nName=GigaMate: {title}\nExec={cmd}\nNoDisplay=true\nStartupNotify=false\nX-KDE-GlobalAccel-CommandShortcut=true\n"
             );
             if let Err(e) = std::fs::write(&desktop_path, contents) {
                 return format!("Saved {combo}, but failed to write {desktop_file}: {e}");
