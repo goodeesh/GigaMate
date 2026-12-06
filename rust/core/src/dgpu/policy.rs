@@ -384,9 +384,13 @@ pub fn decide(inputs: &PolicyInputs, state: &mut PolicyState) -> Vec<PolicyActio
         && (inputs.now - want_off_since >= WANT_OFF_DEBOUNCE_SEC)
         && !boot_prompted
     {
-        state.boot_prompted = true;
-        state.last_attempt_at = inputs.now;
-        if inputs.has_display_session && awaiting_confirm_at == 0.0 {
+        // Only prompt on boot/resume when apps are actually holding the dGPU.
+        // When no apps hold it, wait for D3cold ("suspended") so the normal
+        // watcher_gate_off branch above re-gates it silently without forcing
+        // an active cut or popping up a dialog after every sleep/resume.
+        if !inputs.holders.is_empty() && inputs.has_display_session && awaiting_confirm_at == 0.0 {
+            state.boot_prompted = true;
+            state.last_attempt_at = inputs.now;
             out.push(PolicyAction::SpawnConfirm {
                 trigger: "boot_battery".to_string(),
                 target_mode: mode.to_string(),
@@ -400,12 +404,6 @@ pub fn decide(inputs: &PolicyInputs, state: &mut PolicyState) -> Vec<PolicyActio
                 "awaiting_confirmation",
                 Some(WAIT_CONFIRM_MSG),
             ));
-            return done(out, inputs);
-        }
-        if inputs.holders.is_empty() && !inputs.has_display_session {
-            out.push(PolicyAction::GateOff {
-                requested_by: "watcher_boot".to_string(),
-            });
             return done(out, inputs);
         }
     }
