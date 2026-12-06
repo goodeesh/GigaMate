@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     div, prelude::*, px, rgb, size, App, Bounds, ClickEvent, Context, Entity, FontWeight,
-    SharedString, TitlebarOptions, Window, WindowAppearance, WindowBounds, WindowControlArea,
+    SharedString, Window, WindowAppearance, WindowBounds, WindowControlArea,
     WindowDecorations, WindowOptions,
 };
 use gpui_component::input::{InputEvent, InputState};
@@ -958,6 +958,9 @@ impl CenterApp {
             div()
                 .id(id)
                 .window_control_area(area)
+                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                })
                 .flex()
                 .items_center()
                 .justify_center()
@@ -1024,9 +1027,11 @@ impl CenterApp {
             .bg(rgb(t.surface_container_low))
             .border_b_1()
             .border_color(rgb(t.outline_variant))
-            .on_click(|ev: &ClickEvent, window, _cx| {
-                if ev.click_count() == 2 {
+            .on_mouse_down(gpui::MouseButton::Left, |ev, window, _cx| {
+                if ev.click_count == 2 {
                     window.zoom_window();
+                } else {
+                    window.start_window_move();
                 }
             })
             .child(left)
@@ -1262,16 +1267,13 @@ fn main() {
                     WindowOptions {
                         window_bounds: Some(WindowBounds::Windowed(bounds)),
                         window_decorations: Some(WindowDecorations::Client),
-                        titlebar: Some(TitlebarOptions {
-                            title: Some("GigaMate Center".into()),
-                            appears_transparent: true,
-                            ..Default::default()
-                        }),
+                        titlebar: None,
                         app_id: Some("gigamate-center".into()),
                         window_min_size: Some(size(px(920.0), px(640.0))),
                         ..Default::default()
                     },
                     |window, cx| {
+                        window.set_window_title("GigaMate Center");
                         let center_app = cx.new(|cx| CenterApp::new(window, cx));
                         cx.new(|cx| gpui_component::Root::new(center_app, window, cx))
                     },
