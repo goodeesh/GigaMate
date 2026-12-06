@@ -82,16 +82,26 @@ pub fn highlight_row(
         .into_any_element()
 }
 
-/// Card / section title heading (more prominent than switch row labels).
+/// Subtle 1px horizontal divider separating rows inside a card.
+pub fn divider(t: &ThemeTokens) -> Div {
+    div().w_full().h(px(1.0)).bg(rgb(t.divider))
+}
+
+/// Card / section title heading rendered as a full-bleed elevated header band
+/// inside `ui::card` (16px card padding, 14px radius -> 13px inner top radius).
 pub fn section_title(title: impl Into<SharedString>, t: &ThemeTokens) -> Div {
     div()
         .flex()
         .flex_row()
         .items_center()
         .gap(px(8.0))
-        .w_full()
-        .pb(px(10.0))
-        .mb(px(2.0))
+        .mx(px(-16.0))
+        .mt(px(-16.0))
+        .mb(px(4.0))
+        .px(px(16.0))
+        .py(px(11.0))
+        .rounded_t(px(13.0))
+        .bg(rgb(t.surface_container_high))
         .border_b_1()
         .border_color(rgb(t.outline_variant))
         .child(
@@ -103,15 +113,15 @@ pub fn section_title(title: impl Into<SharedString>, t: &ThemeTokens) -> Div {
         )
         .child(
             div()
-                .text_size(px(14.5))
+                .text_size(px(14.0))
                 .font_weight(FontWeight::BOLD)
                 .text_color(rgb(t.text_primary))
                 .child(title.into()),
         )
 }
 
-/// Full-width card header with accent bar, title, right-aligned trailing element,
-/// and a single edge-to-edge bottom divider.
+/// Full-bleed elevated card header band with accent bar, title, right-aligned
+/// trailing element, and bottom divider.
 pub fn section_title_row(
     title: impl Into<SharedString>,
     trailing: impl IntoElement,
@@ -123,9 +133,13 @@ pub fn section_title_row(
         .items_center()
         .justify_between()
         .gap_3()
-        .w_full()
-        .pb(px(10.0))
-        .mb(px(2.0))
+        .mx(px(-16.0))
+        .mt(px(-16.0))
+        .mb(px(4.0))
+        .px(px(16.0))
+        .py(px(11.0))
+        .rounded_t(px(13.0))
+        .bg(rgb(t.surface_container_high))
         .border_b_1()
         .border_color(rgb(t.outline_variant))
         .child(
@@ -143,7 +157,7 @@ pub fn section_title_row(
                 )
                 .child(
                     div()
-                        .text_size(px(14.5))
+                        .text_size(px(14.0))
                         .font_weight(FontWeight::BOLD)
                         .text_color(rgb(t.text_primary))
                         .child(title.into()),

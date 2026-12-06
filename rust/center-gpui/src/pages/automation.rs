@@ -1563,6 +1563,7 @@ impl CenterApp {
                                 .child(Select::new(&self.auto_ac_profile_select)),
                         ),
                 )
+                .child(ui::divider(&t))
                 .child(
                     div()
                         .flex()
@@ -1592,7 +1593,7 @@ impl CenterApp {
             } else {
                 s.config.get_bool("sync_system_power").unwrap_or(false)
             };
-            ac = ac.child(toggle_row_ctx(
+            ac = ac.child(ui::divider(&t)).child(toggle_row_ctx(
                 "sync-power",
                 "Synchronize system power profile with fan profile".to_string(),
                 if locked {
@@ -1619,7 +1620,7 @@ impl CenterApp {
 
         if s.hybrid_supported {
             let on = s.config.get_bool("prefer_ecores_on_battery").unwrap_or(false);
-            ac = ac.child(toggle_row_ctx(
+            ac = ac.child(ui::divider(&t)).child(toggle_row_ctx(
                 "ecores-battery",
                 "Prefer Efficiency Cores on Battery".to_string(),
                 "Restricts background and user apps to efficiency cores while running on battery power.".to_string(),
