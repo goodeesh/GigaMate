@@ -6,7 +6,7 @@
 //! Timeouts mirror the Python client: read-only calls use short timeouts,
 //! mutating/gate calls pass longer ones per call site.
 
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -45,21 +45,15 @@ pub fn rpc(cmd: &str, timeout: Duration, extra: &[(&str, JsonValue)]) -> Result<
 
     // Reply is one `\n`-terminated JSON object; read until the first newline.
     let mut buf = Vec::with_capacity(4096);
-    let mut byte = [0u8; 1];
-    loop {
-        match stream.read(&mut byte) {
-            Ok(0) => break,
-            Ok(_) => {
-                if byte[0] == b'\n' {
-                    break;
-                }
-                buf.push(byte[0]);
-                if buf.len() > 4 * 1024 * 1024 {
-                    return Err("reply too large".to_string());
-                }
-            }
-            Err(e) => return Err(format!("read failed: {e}")),
-        }
+    let mut reader = BufReader::new(stream.take(4 * 1024 * 1024 + 1));
+    reader
+        .read_until(b'\n', &mut buf)
+        .map_err(|e| format!("read failed: {e}"))?;
+    if buf.ends_with(b"\n") {
+        buf.pop();
+    }
+    if buf.len() > 4 * 1024 * 1024 {
+        return Err("reply too large".to_string());
     }
     let raw = String::from_utf8_lossy(&buf).trim().to_string();
     if raw.is_empty() {

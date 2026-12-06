@@ -1242,16 +1242,16 @@ fn stroke_dashed_segment(
     let ux = dx / len;
     let uy = dy / len;
     let step = (dash + gap).max(1.0);
+    let mut b = gpui::PathBuilder::stroke(px(width));
     let mut d = 0.0;
     while d < len {
         let end = (d + dash).min(len);
-        let mut b = gpui::PathBuilder::stroke(px(width));
         b.move_to(gpui::point(px(p0.0 + ux * d), px(p0.1 + uy * d)));
         b.line_to(gpui::point(px(p0.0 + ux * end), px(p0.1 + uy * end)));
-        if let Ok(path) = b.build() {
-            window.paint_path(path, color);
-        }
         d += step;
+    }
+    if let Ok(path) = b.build() {
+        window.paint_path(path, color);
     }
 }
 
@@ -1266,6 +1266,8 @@ fn stroke_dashed_polyline(
     if pts.len() < 2 {
         return;
     }
+    let mut b = gpui::PathBuilder::stroke(px(width));
+    let mut has_segments = false;
     let mut drawing = true;
     let mut rem = dash;
     for pair in pts.windows(2) {
@@ -1284,12 +1286,9 @@ fn stroke_dashed_polyline(
             let nx = x0 + ux * take;
             let ny = y0 + uy * take;
             if drawing {
-                let mut b = gpui::PathBuilder::stroke(px(width));
                 b.move_to(gpui::point(px(x0), px(y0)));
                 b.line_to(gpui::point(px(nx), px(ny)));
-                if let Ok(path) = b.build() {
-                    window.paint_path(path, color);
-                }
+                has_segments = true;
             }
             x0 = nx;
             y0 = ny;
@@ -1299,6 +1298,11 @@ fn stroke_dashed_polyline(
                 drawing = !drawing;
                 rem = if drawing { dash } else { gap };
             }
+        }
+    }
+    if has_segments {
+        if let Ok(path) = b.build() {
+            window.paint_path(path, color);
         }
     }
 }
@@ -1372,6 +1376,8 @@ fn paint_diagonal_hatch(
         return;
     }
     let step = spacing.max(3.0);
+    let mut b = gpui::PathBuilder::stroke(px(1.2));
+    let mut has_segments = false;
     let mut offset = -h;
     while offset < w + h {
         // Line from (x + offset, y + h) up-right to (x + offset + h, y),
@@ -1392,13 +1398,15 @@ fn paint_diagonal_hatch(
             y1 += d;
         }
         if x0 < x1 && y0 > y1 {
-            let mut b = gpui::PathBuilder::stroke(px(1.2));
             b.move_to(gpui::point(px(x0), px(y0)));
             b.line_to(gpui::point(px(x1), px(y1)));
-            if let Ok(path) = b.build() {
-                window.paint_path(path, color);
-            }
+            has_segments = true;
         }
         offset += step;
+    }
+    if has_segments {
+        if let Ok(path) = b.build() {
+            window.paint_path(path, color);
+        }
     }
 }

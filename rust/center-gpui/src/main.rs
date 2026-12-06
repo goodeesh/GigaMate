@@ -854,23 +854,32 @@ impl CenterApp {
     /// or gate confirmation is active, and 1.5 s otherwise.
     fn start_polling(cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
-            let mut tick = 0u64;
             let mut fast = false;
+            let mut caps_loaded = false;
+            let mut limits_loaded = false;
+            let mut last_power_key: Option<(Option<bool>, Option<i64>)> = None;
             let mut last_cfg: Option<gigamate_common::json::JsonValue> = None;
             loop {
                 let sleep_ms = if fast { 250 } else { 1500 };
                 cx.background_executor()
                     .timer(Duration::from_millis(sleep_ms))
                     .await;
-                tick += 1;
-                let fetch_caps = tick.is_multiple_of(5);
-                let (snap, caps, limits) = cx
+                let Ok(is_overview) = this.read_with(cx, |this, _| this.selected == 0) else {
+                    break;
+                };
+                let fetch_caps = !caps_loaded;
+                let prev_limits_loaded = limits_loaded;
+                let prev_power_key = last_power_key;
+                let (snap, caps, limits, cur_power_key) = cx
                     .background_executor()
                     .spawn(async move {
                         let s = ipc::rpc(
                             "snapshot",
                             Duration::from_secs(5),
-                            &[("overview", gigamate_common::json::JsonValue::Bool(true))],
+                            &[(
+                                "overview",
+                                gigamate_common::json::JsonValue::Bool(is_overview),
+                            )],
                         )
                         .ok();
                         let c = if fetch_caps {
@@ -884,14 +893,38 @@ impl CenterApp {
                         } else {
                             None
                         };
-                        let l = ipc::rpc("power_limits.get", Duration::from_secs(5), &[]).ok();
-                        (s, c, l)
+                        let cur_power_key = s
+                            .as_ref()
+                            .map(|snap| (snap.get_bool("ac_online"), snap.get_i64("acpi_profile")));
+                        let power_changed =
+                            cur_power_key.is_some() && cur_power_key != prev_power_key;
+                        let l = if is_overview && (!prev_limits_loaded || power_changed) {
+                            ipc::rpc("power_limits.get", Duration::from_secs(5), &[]).ok()
+                        } else {
+                            None
+                        };
+                        (s, c, l, cur_power_key)
                     })
                     .await;
+                if caps.is_some() {
+                    caps_loaded = true;
+                }
+                if limits.is_some() {
+                    limits_loaded = true;
+                    if cur_power_key.is_some() {
+                        last_power_key = cur_power_key;
+                    }
+                }
+                let changed = snap.is_some() || caps.is_some() || limits.is_some();
                 let alive = this
                     .update(cx, |this, cx| {
-                        this.dashboard
-                            .apply_snapshot(snap.as_ref(), caps.as_ref(), limits.as_ref());
+                        if changed {
+                            this.dashboard.apply_snapshot(
+                                snap.as_ref(),
+                                caps.as_ref(),
+                                limits.as_ref(),
+                            );
+                        }
                         if let Some(ref s) = snap {
                             this.overlays.transition.apply_snapshot(s);
                             this.overlays.gate_confirm.apply_snapshot(s);
@@ -917,9 +950,11 @@ impl CenterApp {
                             || this.overlays.gate_confirm.open
                             || this.gpu.transitioning
                             || this.gpu.gate_busy;
-                        // Keep kit theme in sync if settings changed theme_pref.
-                        this.sync_theme(cx);
-                        cx.notify();
+                        if changed {
+                            // Keep kit theme in sync if settings changed theme_pref.
+                            this.sync_theme(cx);
+                            cx.notify();
+                        }
                     })
                     .is_ok();
                 if !alive {
@@ -1230,24 +1265,29 @@ impl Render for CenterApp {
 }
 
 fn spawn_window_activator(
-    rx: Receiver<()>,
+    mut rx: Receiver<()>,
     window_handle: gpui::WindowHandle<gpui_component::Root>,
     cx: &mut App,
 ) {
     cx.spawn(async move |cx| {
         loop {
-            cx.background_executor()
-                .timer(Duration::from_millis(150))
+            let (received, next_rx) = cx
+                .background_executor()
+                .spawn(async move {
+                    if rx.recv().is_err() {
+                        return (false, rx);
+                    }
+                    while rx.try_recv().is_ok() {}
+                    (true, rx)
+                })
                 .await;
-            let mut should_activate = false;
-            while rx.try_recv().is_ok() {
-                should_activate = true;
+            rx = next_rx;
+            if !received {
+                break;
             }
-            if should_activate {
-                let _ = window_handle.update(cx, |_, window, _| {
-                    window.activate_window();
-                });
-            }
+            let _ = window_handle.update(cx, |_, window, _| {
+                window.activate_window();
+            });
         }
     })
     .detach();

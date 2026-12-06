@@ -401,7 +401,9 @@ impl Shared {
             let _ = tx.send(IdleEvent::Active);
         }
         drop(state);
-        self.wake.notify_all();
+        if was_idle {
+            self.wake.notify_all();
+        }
     }
 }
 

@@ -150,10 +150,9 @@ impl PowerMeter {
             }
         };
 
-        // CPU package power has no wake cost: the daemon measures it at all
-        // times (like fan speeds), independently of the Overview and of any
-        // setting. The GPU half remains gated below.
-        let want_rapl = !suspended;
+        // Gate RAPL on the Overview foreground lease as well as `!suspended`
+        // so `pkexec` + `gigamate-telemetry` only runs while Overview is open.
+        let want_rapl = !suspended && fg;
         let want_nvml = matches!(self.dgpu_gate, "active" | "asleep");
         let wanted = if want_rapl || want_nvml {
             Some(Flags {

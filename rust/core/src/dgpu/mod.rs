@@ -77,11 +77,17 @@ fn has_display_session() -> bool {
 const DEFAULT_BOOT_SETTLE_SEC: f64 = 45.0;
 
 fn boot_settle_remaining() -> f64 {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static SETTLED: AtomicBool = AtomicBool::new(false);
+    if SETTLED.load(Ordering::Relaxed) {
+        return 0.0;
+    }
     let settle = std::env::var("GIGAMATE_GATE_SETTLE_SEC")
         .ok()
         .and_then(|v| v.parse::<f64>().ok())
         .unwrap_or(DEFAULT_BOOT_SETTLE_SEC);
     if settle <= 0.0 {
+        SETTLED.store(true, Ordering::Relaxed);
         return 0.0;
     }
     let uptime = world::read_text(Path::new("/proc/uptime"))
@@ -91,7 +97,11 @@ fn boot_settle_remaining() -> f64 {
                 .and_then(|v| v.parse::<f64>().ok())
         })
         .unwrap_or(0.0);
-    (settle - uptime).max(0.0)
+    let rem = (settle - uptime).max(0.0);
+    if rem == 0.0 {
+        SETTLED.store(true, Ordering::Relaxed);
+    }
+    rem
 }
 
 /// Python `has_discrete_gpu`: gate state present, or a discrete PCI display
@@ -564,6 +574,7 @@ pub struct DgpuCoordinator {
     was_gated: bool,
     wake: Option<WakePipe>,
     in_flight: Option<Receiver<GateCompletion>>,
+    sleep_hint_sec: f64,
 }
 
 impl Default for DgpuCoordinator {
@@ -597,6 +608,7 @@ impl DgpuCoordinator {
             was_gated,
             wake: None,
             in_flight: None,
+            sleep_hint_sec: 5.0,
         }
     }
 
@@ -612,6 +624,14 @@ impl DgpuCoordinator {
         self.has_dgpu
     }
 
+    pub fn sleep_hint_sec(&self) -> f64 {
+        if self.is_transitioning() {
+            2.0
+        } else {
+            self.sleep_hint_sec
+        }
+    }
+
     #[cfg(test)]
     pub fn new_for_test() -> Self {
         DgpuCoordinator {
@@ -622,6 +642,7 @@ impl DgpuCoordinator {
             was_gated: false,
             wake: None,
             in_flight: None,
+            sleep_hint_sec: 5.0,
         }
     }
 
@@ -764,7 +785,9 @@ impl DgpuCoordinator {
         let mut gate_started = false;
         for action in actions {
             match action {
-                PolicyAction::SleepHint { .. } => {}
+                PolicyAction::SleepHint { seconds } => {
+                    self.sleep_hint_sec = seconds;
+                }
                 PolicyAction::Publish {
                     mode,
                     pending_off,
@@ -1103,6 +1126,7 @@ mod tests {
             was_gated: false,
             wake: None,
             in_flight: None,
+            sleep_hint_sec: 5.0,
         };
         let status = coord.status_json();
         assert_eq!(status.get_bool("present"), Some(false));
@@ -1135,6 +1159,7 @@ mod tests {
             was_gated: false,
             wake: None,
             in_flight: None,
+            sleep_hint_sec: 5.0,
         };
         let res = coord.request_gate_cancel().expect("cancel succeeds");
 

@@ -109,6 +109,7 @@ fn parse_profile_id(arg: &str) -> Option<i64> {
 }
 
 fn cmd_center() -> i32 {
+    use std::os::unix::process::CommandExt;
     if let Ok(mut stream) = UnixStream::connect(center_socket_path()) {
         let _ = stream.set_write_timeout(Some(Duration::from_millis(800)));
         if stream.write_all(b"ACTIVATE\n").is_ok() {
@@ -121,13 +122,9 @@ fn cmd_center() -> i32 {
         Command::new("gigamate-center")
     };
     cmd.stdin(Stdio::null());
-    match cmd.status() {
-        Ok(st) => st.code().unwrap_or(0),
-        Err(e) => {
-            eprintln!("gigamate: failed to launch Center: {e}");
-            1
-        }
-    }
+    let err = cmd.exec();
+    eprintln!("gigamate: failed to launch Center: {err}");
+    1
 }
 
 fn cmd_tray() -> i32 {

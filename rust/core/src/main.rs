@@ -49,7 +49,6 @@ pub(crate) const VERSION: &str = match option_env!("GIGAMATE_VERSION") {
 const POLL_AC_SEC: f64 = 5.0;
 const POLL_BATTERY_SEC: f64 = 15.0;
 const POLL_USBC_SEC: f64 = 2.0;
-const POLL_DGPU_SEC: f64 = 2.0;
 /// Cadence for the session-idle probe that gates the lights-off window
 /// (`backlight::lights_off_idle_ms`); a Mutter/ScreenSaver GetIdletime call
 /// is cheap but not free, and poll() wakes every few seconds.
@@ -938,7 +937,10 @@ impl Runtime {
                 self.profiles.iter().map(|p| p.id).collect()
             };
             let game_cfg = config_store::game_mode_config(&self.cfg);
-            let game_running = game_cfg.enabled && games::any_running(&game_cfg.names);
+            let game_running = ac_online == Some(true)
+                && game_cfg.enabled
+                && !game_cfg.names.is_empty()
+                && games::any_running(&game_cfg.names);
             let inputs = automation::AutomationInputs {
                 cfg: self.cfg.clone(),
                 ac_online,
@@ -983,9 +985,9 @@ impl Runtime {
             }
         }
 
-        // dGPU gate policy & NVML tuning tick (2 s cadence or immediate on
-        // inotify AC/config wakeups).
-        if !self.suspended && mono - self.last_dgpu_tick >= POLL_DGPU_SEC {
+        // dGPU gate policy & NVML tuning tick (adaptive cadence from
+        // `dgpu::policy::SleepHint` or immediate on inotify AC/config wakeups).
+        if !self.suspended && mono - self.last_dgpu_tick >= self.dgpu.sleep_hint_sec() {
             self.last_dgpu_tick = mono;
             self.dgpu.tick(&self.cfg, &self.acpi, mono);
         }
@@ -1215,7 +1217,7 @@ fn main() {
             POLL_AC_SEC
         };
         if rt.dgpu.has_dgpu() && !rt.suspended {
-            interval = interval.min(POLL_DGPU_SEC);
+            interval = interval.min(rt.dgpu.sleep_hint_sec());
         }
         let deadline = monotonic() + interval;
         let Some(ref wake_pipe) = wake else {
