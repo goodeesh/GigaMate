@@ -1,27 +1,27 @@
-//! Battery Care page port (`src/gigamate/ui/pages/battery_page.py`).
+//! Battery Care page (`src/gigamate/ui/pages/battery_page.py`).
 //!
-//! Load order mirrors Qt `reload_from_config`: `snapshot()` first
-//! (5 s timeout), `config.get` fallback when the snapshot fails.
-//! Refresh mirrors `_refresh_battery_data` (skip on failed snapshot or
-//! active dGPU transition). Mutations are synchronous exactly like Qt
-//! (`set_battery_limit`, `start_topup` / `cancel_topup` on the GUI thread).
-//!
-//! The tank gauge is a canvas rounded-quad drawing (`widgets::tank`), mirroring
-//! `BatteryTankWidget`; the drag slider becomes preset segments + −5/+5
-//! steppers (same RPCs, documented deviation).
+//! Load order mirrors Qt `reload_from_config`: `snapshot()` first (5 s),
+//! `config.get` fallback when the snapshot fails. All mutating RPCs
+//! (`battery.limit.set`, `battery.topup.start`, `battery.topup.cancel`) run
+//! off the UI thread via `jobs::run_background`.
 
 use std::time::Duration;
 
-use gpui::{div, prelude::*, rgb, ClickEvent, Context, Div, Window};
+use gpui::{div, prelude::*, px, rgb, ClickEvent, Context, FontWeight, Window};
+use gpui_component::slider::Slider;
 use gigamate_common::json::JsonValue;
 
 use crate::ipc;
+use crate::jobs;
+use crate::theme::Tone;
+use crate::ui::{self, ButtonVariant};
+use crate::widgets;
 use crate::CenterApp;
 
-const PRESETS: [(i64, &str); 3] = [
-    (60, "60% Storage"),
-    (80, "80% Daily Care"),
-    (100, "100% Full"),
+const PRESET_OPTIONS: [(&str, &str); 3] = [
+    ("60", "60% Storage"),
+    ("80", "80% Daily Care"),
+    ("100", "100% Full"),
 ];
 
 pub struct BatteryState {
@@ -29,6 +29,7 @@ pub struct BatteryState {
     pub capacity: i32,
     pub applied_limit: i32,
     pub slider_val: i32,
+    pub health_pct: Option<f32>,
     pub limit_feedback: Option<(String, bool)>,
     pub topup_active: bool,
     pub topup_line: String,
@@ -44,6 +45,7 @@ pub struct BatteryState {
     pub limit_supported: bool,
     pub notice: Option<(String, String)>,
     pub load_error: Option<String>,
+    pub busy: bool,
 }
 
 impl BatteryState {
@@ -53,6 +55,7 @@ impl BatteryState {
             capacity: 0,
             applied_limit: 80,
             slider_val: 80,
+            health_pct: None,
             limit_feedback: None,
             topup_active: false,
             topup_line: String::new(),
@@ -68,6 +71,7 @@ impl BatteryState {
             limit_supported: false,
             notice: None,
             load_error: None,
+            busy: false,
         }
     }
 
@@ -134,7 +138,7 @@ impl BatteryState {
     }
 
     /// Recompute all display lines from config + battery, cf. `_apply_snapshot`.
-    fn apply(&mut self, cfg: &JsonValue, bat: &JsonValue) {
+    pub(crate) fn apply(&mut self, cfg: &JsonValue, bat: &JsonValue) {
         let present = bat.get_bool("present").unwrap_or(false);
         self.present = present;
         if !present {
@@ -146,6 +150,7 @@ impl BatteryState {
             };
             self.status_line = "Not Installed".to_string();
             self.last_full_line = "Last Full Charge: N/A".to_string();
+            self.health_pct = None;
             self.notice = Some((
                 "Continuous AC Mains Power Mode".to_string(),
                 "No internal battery was detected on this system. Operating directly on \
@@ -157,8 +162,6 @@ impl BatteryState {
 
         let applied = resolve_applied_limit(cfg, bat);
         self.applied_limit = applied;
-        // Keep the slider on the saved config limit like Qt (`saved_limit`),
-        // unless the user just moved it (feedback present).
         if self.limit_feedback.is_none() {
             self.slider_val = saved_limit(cfg);
         }
@@ -184,12 +187,17 @@ impl BatteryState {
 
         match bat.get("health_percent") {
             Some(JsonValue::Float(h)) if h.is_finite() => {
-                self.health_line = format!("{h:.1}% capacity");
+                self.health_pct = Some((*h as f32).clamp(0.0, 100.0));
+                self.health_line = format!("{h:.1}%");
             }
             Some(JsonValue::Int(h)) => {
-                self.health_line = format!("{h:.1}% capacity");
+                self.health_pct = Some((*h as f32).clamp(0.0, 100.0));
+                self.health_line = format!("{h:.1}%");
             }
-            _ => self.health_line = "Available".to_string(),
+            _ => {
+                self.health_pct = None;
+                self.health_line = "--".to_string();
+            }
         }
 
         self.wh_line = format_wh(
@@ -198,7 +206,6 @@ impl BatteryState {
         );
         self.last_full_line = format_last_full(cfg.get_i64("last_full_charge_ts"));
 
-        // Top-up button state + caption, cf. `_sync_topup_button`.
         let limit_active = applied < 100;
         self.topup_enabled = self.topup_active || limit_active;
         self.topup_line = topup_caption(
@@ -210,7 +217,6 @@ impl BatteryState {
             applied,
         );
 
-        // Feedback line, cf. `_sync_limit_action_state` (no feedback variant).
         if self.limit_feedback.is_none() {
             self.limit_feedback = Some((
                 if applied >= 100 {
@@ -235,90 +241,6 @@ impl BatteryState {
                  remain active."
                     .to_string(),
             ));
-        }
-    }
-
-    /// Cf. `_on_preset_clicked` + `_apply_charge_limit` (slider release).
-    /// Synchronous like Qt; re-snapshots for the top-up button on success.
-    pub fn set_limit(&mut self, val: i32) {
-        let val = val.clamp(40, 100);
-        self.slider_val = val;
-        let enabled = val < 100;
-        match ipc::set_battery_limit(val as i64, enabled) {
-            Ok(res) if res.get_bool("ok") == Some(true) => {
-                self.applied_limit = if enabled { val } else { 100 };
-                let msg = if enabled {
-                    format!("Battery charge threshold successfully set to {val}%")
-                } else {
-                    "Charge limiting disabled (charges to 100%)".to_string()
-                };
-                self.limit_feedback = Some((msg, true));
-                // Re-snapshot for the top-up button, cf. Qt.
-                if let Ok(snap) = ipc::rpc("snapshot", Duration::from_secs(5), &[]) {
-                    if snap.get_bool("ok") == Some(true) {
-                        let cfg = snap
-                            .get("config")
-                            .cloned()
-                            .unwrap_or(JsonValue::Object(vec![]));
-                        let bat = snap
-                            .get("battery")
-                            .cloned()
-                            .unwrap_or(JsonValue::Object(vec![]));
-                        let topup = bat
-                            .get_bool("topup_active")
-                            .unwrap_or_else(|| cfg.get_bool("charge_topup_active").unwrap_or(false));
-                        let cap = bat.get_i64("capacity").unwrap_or(0).clamp(0, 100) as i32;
-                        let status = bat.get_str("status").unwrap_or("Unknown");
-                        let ac = bat.get_bool("ac_online").unwrap_or(false);
-                        self.topup_active = topup;
-                        let limit_active = self.applied_limit < 100;
-                        self.topup_enabled = topup || limit_active;
-                        self.topup_line =
-                            topup_caption(topup, limit_active, cap, status, ac, self.applied_limit);
-                    }
-                }
-            }
-            Ok(res) => {
-                let err = res.get_str("error").unwrap_or("unsupported on this firmware");
-                self.limit_feedback =
-                    Some((format!("Unable to write charge limit ({err})"), false));
-            }
-            Err(e) => {
-                self.limit_feedback = Some((format!("Error: {e}"), false));
-            }
-        }
-    }
-
-    /// Cf. `_on_topup_clicked`: sync get_config → start/cancel → refresh.
-    pub fn toggle_topup(&mut self) {
-        let cfg = match ipc::rpc("config.get", Duration::from_secs(3), &[]) {
-            Ok(v) if v.get_bool("ok") == Some(true) => v
-                .get("config")
-                .cloned()
-                .unwrap_or(JsonValue::Object(vec![])),
-            _ => JsonValue::Object(vec![]),
-        };
-        let active = cfg
-            .get_bool("charge_topup_active")
-            .unwrap_or(self.topup_active);
-        let res = if active {
-            ipc::topup_cancel()
-        } else {
-            ipc::topup_start()
-        };
-        if res
-            .as_ref()
-            .map(|v| v.get_bool("ok") == Some(true))
-            .unwrap_or(false)
-        {
-            self.refresh();
-        } else {
-            let err = res
-                .as_ref()
-                .ok()
-                .and_then(|v| v.get_str("error"))
-                .unwrap_or("top-up request failed");
-            self.limit_feedback = Some((format!("Top-up: {err}"), false));
         }
     }
 }
@@ -374,9 +296,17 @@ fn group_thousands(n: i64) -> String {
 fn format_wh(full: Option<i64>, design: Option<i64>) -> String {
     match (full, design) {
         (Some(f), Some(d)) if f >= 15_000_000 => {
-            format!("{:.1} / {:.1} Wh", f as f64 / 1_000_000.0, d as f64 / 1_000_000.0)
+            format!(
+                "{:.1} / {:.1} Wh",
+                f as f64 / 1_000_000.0,
+                d as f64 / 1_000_000.0
+            )
         }
-        (Some(f), Some(d)) => format!("{} / {} mAh", group_thousands(f / 1000), group_thousands(d / 1000)),
+        (Some(f), Some(d)) => format!(
+            "{} / {} mAh",
+            group_thousands(f / 1000),
+            group_thousands(d / 1000)
+        ),
         _ => "-- / -- Wh".to_string(),
     }
 }
@@ -426,7 +356,10 @@ fn topup_caption(
     applied_limit: i32,
 ) -> String {
     if topup_active {
-        if ac_online && status.trim().eq_ignore_ascii_case("not charging") && (95..100).contains(&capacity) {
+        if ac_online
+            && status.trim().eq_ignore_ascii_case("not charging")
+            && (95..100).contains(&capacity)
+        {
             format!(
                 "Top-Up active ({capacity}%) — EC holds charge above 94% \
                  (unplug briefly to ~94% to force 100%, or cancel)"
@@ -449,222 +382,455 @@ fn topup_caption(
     }
 }
 
-fn tank_card(p: crate::Palette, pct: i32, cap: i32, topup: bool, present: bool) -> impl IntoElement {
-    let fill = if topup { 0xF59E0B } else { 0x10B981 };
-    div().flex().flex_col().gap_1()
-        .child(if present {
-            crate::widgets::tank(pct, cap, topup, fill, p.surface, p.border, p.sub)
-                .into_any_element()
-        } else {
-            div()
-                .flex()
-                .flex_row()
-                .justify_center()
-                .p_3()
-                .rounded_md()
-                .bg(rgb(p.surface))
-                .child(div().text_color(rgb(p.muted)).child("No Battery".to_string()))
-                .into_any_element()
-        })
-        .child(
-            div().text_color(rgb(p.sub)).child(if present {
-                format!("{pct}% · cap {cap}%{}", if topup { " · top-up" } else { "" })
-            } else {
-                "No internal battery detected".to_string()
-            }),
-        )
-}
-
 impl CenterApp {
+    /// Apply `battery.limit.set` asynchronously off the UI thread, then refresh
+    /// the battery snapshot.
+    pub fn apply_battery_limit(&mut self, val: i32, cx: &mut Context<Self>) {
+        let val = val.clamp(40, 100);
+        self.battery.slider_val = val;
+        if self.battery.busy {
+            return;
+        }
+        self.battery.busy = true;
+        cx.notify();
+
+        let enabled = val < 100;
+        jobs::run_background(
+            cx,
+            move || match ipc::set_battery_limit(val as i64, enabled) {
+                Ok(res) if res.get_bool("ok") == Some(true) => "ok".to_string(),
+                Ok(res) => format!(
+                    "err:{}",
+                    res.get_str("error").unwrap_or("unsupported on this firmware")
+                ),
+                Err(e) => format!("err:{e}"),
+            },
+            move |this, cx, out| {
+                this.battery.busy = false;
+                if out == "ok" {
+                    this.battery.applied_limit = if enabled { val } else { 100 };
+                    let msg = if enabled {
+                        format!("Battery charge threshold set to {val}%")
+                    } else {
+                        "Charge limiting disabled (charges to 100%)".to_string()
+                    };
+                    this.battery.limit_feedback = Some((msg, true));
+                    this.refresh_battery_async(cx);
+                } else {
+                    let err = out.strip_prefix("err:").unwrap_or(&out);
+                    this.battery.limit_feedback =
+                        Some((format!("Unable to write charge limit ({err})"), false));
+                }
+            },
+        );
+    }
+
+    /// Toggle one-shot 100% top-up (`battery.topup.start` / `battery.topup.cancel`)
+    /// asynchronously off the UI thread.
+    pub fn toggle_battery_topup(&mut self, cx: &mut Context<Self>) {
+        if self.battery.busy || !self.battery.topup_enabled {
+            return;
+        }
+        self.battery.busy = true;
+        let fallback_active = self.battery.topup_active;
+        cx.notify();
+
+        jobs::run_background(
+            cx,
+            move || {
+                let cfg = match ipc::rpc("config.get", Duration::from_secs(3), &[]) {
+                    Ok(v) if v.get_bool("ok") == Some(true) => v
+                        .get("config")
+                        .cloned()
+                        .unwrap_or(JsonValue::Object(vec![])),
+                    _ => JsonValue::Object(vec![]),
+                };
+                let active = cfg
+                    .get_bool("charge_topup_active")
+                    .unwrap_or(fallback_active);
+                let res = if active {
+                    ipc::topup_cancel()
+                } else {
+                    ipc::topup_start()
+                };
+                match res {
+                    Ok(v) if v.get_bool("ok") == Some(true) => "ok".to_string(),
+                    Ok(v) => format!(
+                        "err:{}",
+                        v.get_str("error").unwrap_or("top-up request failed")
+                    ),
+                    Err(e) => format!("err:{e}"),
+                }
+            },
+            |this, cx, out| {
+                this.battery.busy = false;
+                if out == "ok" {
+                    this.refresh_battery_async(cx);
+                } else {
+                    let err = out.strip_prefix("err:").unwrap_or(&out);
+                    this.battery.limit_feedback = Some((format!("Top-up: {err}"), false));
+                }
+            },
+        );
+    }
+
+    fn refresh_battery_async(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let snap = cx
+                .background_executor()
+                .spawn(async move { ipc::rpc("snapshot", Duration::from_secs(5), &[]).ok() })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(snap) = snap {
+                    if snap.get_bool("ok") == Some(true)
+                        && snap.get_bool("transition_running") != Some(true)
+                    {
+                        let cfg = snap
+                            .get("config")
+                            .cloned()
+                            .unwrap_or(JsonValue::Object(vec![]));
+                        let bat = snap
+                            .get("battery")
+                            .cloned()
+                            .unwrap_or(JsonValue::Object(vec![]));
+                        this.battery.apply(&cfg, &bat);
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
     pub fn render_battery(&self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = self.pal();
+        let t = self.tokens();
         let s = &self.battery;
-        let card = |body: Div| {
-            div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .p_4()
-                .rounded_lg()
-                .bg(rgb(p.card))
-            .border_1()
-            .border_color(rgb(p.border))
-                .child(body)
-        };
-        let header = |t: &str| {
-            div()
-                .text_sm()
-                .text_color(rgb(p.text))
-                .child(t.to_string())
-        };
 
         let mut col = div()
             .flex()
             .flex_col()
-            .gap_3()
+            .gap_4()
             .p_6()
             .id("battery-scroll")
             .overflow_y_scroll()
-            .child(div().text_2xl().text_color(rgb(p.text)).child("Battery Care (GPUI experiment)"))
             .child(
-                div().text_color(rgb(p.sub)).child(
-                    "Charge threshold tank, one-time top-up & cell health",
-                ),
-            )
-            .child(
-                div().text_color(rgb(p.active_text)).child(s.cal_pill.clone()),
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .child(ui::page_header(
+                        "Battery Care",
+                        "Charge threshold tank, one-time top-up & cell health",
+                        &t,
+                    ))
+                    .child(ui::link_pill(
+                        "bat-cal-link",
+                        s.cal_pill.clone(),
+                        &t,
+                        cx.listener(|this, _e: &ClickEvent, _window, cx| {
+                            this.navigate_to("automation:calibration", cx);
+                        }),
+                    )),
             );
 
         if let Some(e) = s.load_error.clone() {
-            col = col.child(
-                div()
-                    .p_3()
-                    .rounded_md()
-                    .bg(rgb(p.err_bg))
-                    .text_color(rgb(p.err_text))
-                    .child(format!("Battery data incomplete: {e}")),
-            );
+            col = col.child(ui::banner(
+                "Battery Data Incomplete",
+                e,
+                Tone::Error,
+                &t,
+            ));
         }
 
         // ── Card 1: Charge Level & Limiter Tank ──
-        let mut care = div().flex().flex_col().gap_2()
-            .child(header("Charge Level & Limiter Tank"))
+        let fill_col = if s.topup_active {
+            t.warning.fg
+        } else {
+            t.success.fg
+        };
+        let mut care = ui::card(&t)
             .child(
-                div().text_color(rgb(p.sub)).child(
-                    "Capping maximum charge at 80% significantly reduces chemical wear on \
-                     lithium-ion cells, prolonging battery lifespan.".to_string(),
-                ),
-            )
-            .child(tank_card(p, s.capacity, s.slider_val, s.topup_active, s.present));
-        if let Some((title, body)) = s.notice.clone() {
-            care = care.child(
                 div()
-                    .p_3()
-                    .rounded_md()
-                    .bg(rgb(p.surface))
-                    .child(div().text_color(rgb(p.text)).child(title))
-                    .child(div().text_color(rgb(p.sub)).child(body)),
-            );
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(px(15.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(t.text_primary))
+                            .child("Charge Level & Limiter Tank"),
+                    )
+                    .child(ui::status_pill(
+                        if s.present {
+                            format!("{}% · Cap {}%", s.capacity, s.slider_val)
+                        } else {
+                            "No Battery".to_string()
+                        },
+                        if s.topup_active {
+                            Tone::Warning
+                        } else {
+                            Tone::Success
+                        },
+                        &t,
+                    )),
+            )
+            .child(
+                div()
+                    .text_size(px(12.5))
+                    .text_color(rgb(t.text_secondary))
+                    .child(
+                        "Capping maximum charge at 80% significantly reduces chemical wear on \
+                         lithium-ion cells, prolonging battery lifespan.",
+                    ),
+            )
+            .child(widgets::battery_tank(
+                s.capacity,
+                s.slider_val,
+                s.topup_active,
+                s.present,
+                fill_col,
+                t.primary,
+                t.surface_container_high,
+                t.outline,
+                t.text_primary,
+                t.text_muted,
+            ));
+
+        if let Some((title, body)) = s.notice.clone() {
+            care = care.child(ui::banner(title, body, Tone::Warning, &t));
         }
+
         if s.present && s.limit_supported {
+            let active_preset = match s.slider_val {
+                60 => "60",
+                80 => "80",
+                100 => "100",
+                _ => "",
+            };
+            let entity = cx.entity().downgrade();
             care = care
                 .child(
-                    div().flex().flex_row().gap_2().children(
-                        PRESETS.iter().map(|(v, label)| {
-                            let v = *v as i32;
-                            let active = s.slider_val == v;
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap_3()
+                        .child(
                             div()
-                                .id(("preset", v as u64))
-                                .px_3()
-                                .py_1()
-                                .rounded_md()
-                                .bg(rgb(if active { p.active_bg } else { p.surface }))
-                                .text_color(rgb(if active { p.active_text } else { p.sub }))
-                                .on_click(cx.listener(move |this, _e: &ClickEvent, _window, cx| {
-                                    this.battery.set_limit(v);
-                                    cx.notify();
-                                }))
-                                .child(label.to_string())
-                        }),
-                    ),
+                                .text_size(px(11.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(t.text_muted))
+                                .child("QUICK PRESETS"),
+                        )
+                        .child(ui::segmented_bar(
+                            "bat-preset",
+                            &PRESET_OPTIONS,
+                            active_preset,
+                            &t,
+                            move |key, window, app| {
+                                if let Ok(v) = key.parse::<i32>() {
+                                    let _ = entity.update(app, |this, cx| {
+                                        this.battery_limit_slider.update(cx, |sl, cx| {
+                                            sl.set_value(v as f32, window, cx);
+                                        });
+                                        this.apply_battery_limit(v, cx);
+                                    });
+                                }
+                            },
+                        )),
                 )
                 .child(
-                    div().flex().flex_row().gap_2()
-                        .child(
-                            gpui_component::button::Button::new("lim-minus")
-                                .label("−5")
-                                .on_click(cx.listener(
-                                    move |this, _e: &ClickEvent, _window, cx| {
-                                        let v = this.battery.slider_val - 5;
-                                        this.battery.set_limit(v);
-                                        cx.notify();
-                                    },
-                                )),
-                        )
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_3()
+                        .child(ui::status_pill(
+                            format!("Limit: {}%", s.slider_val),
+                            Tone::Info,
+                            &t,
+                        ))
                         .child(
                             div()
-                                .px_3()
-                                .py_1()
-                                .rounded_md()
-                                .bg(rgb(p.surface))
-                                .text_color(rgb(p.text))
-                                .child(format!("Limit: {}%", s.slider_val)),
-                        )
-                        .child(
-                            gpui_component::button::Button::new("lim-plus")
-                                .label("+5")
-                                .on_click(cx.listener(
-                                    move |this, _e: &ClickEvent, _window, cx| {
-                                        let v = this.battery.slider_val + 5;
-                                        this.battery.set_limit(v);
-                                        cx.notify();
-                                    },
-                                )),
+                                .flex_1()
+                                .child(Slider::new(&self.battery_limit_slider).disabled(s.busy)),
                         ),
                 );
+
             if let Some((msg, ok)) = s.limit_feedback.clone() {
                 care = care.child(
                     div()
-                        .text_color(rgb(if ok { p.active_text } else { p.err_text }))
+                        .text_size(px(12.0))
+                        .text_color(rgb(if ok { t.success.fg } else { t.error.fg }))
                         .child(msg),
                 );
             }
+
+            // Divider + One-Shot 100% Top-Up
             let topup_label = if s.topup_active {
                 "Cancel 100% Top-Up"
             } else {
                 "Charge to 100% Once"
             };
-            let topup_on = s.topup_enabled;
-            care = care.child(
-                div().flex().flex_row().gap_2()
-                    .child(
-                        div()
-                            .id("topup-btn")
-                            .px_3()
-                            .py_2()
-                            .rounded_md()
-                            .bg(rgb(if topup_on { p.active_bg } else { p.surface }))
-                            .text_color(rgb(if topup_on { p.active_text } else { p.muted }))
-                            .on_click(cx.listener(
-                                move |this, _e: &ClickEvent, _window, cx| {
-                                    if !this.battery.topup_enabled {
-                                        return;
-                                    }
-                                    this.battery.toggle_topup();
-                                    cx.notify();
-                                },
-                            ))
-                            .child(topup_label.to_string()),
-                    )
-                    .child(
-                        div()
-                            .text_color(rgb(p.sub))
-                            .child(s.topup_line.clone()),
-                    ),
-            );
+            let topup_variant = if s.topup_active {
+                ButtonVariant::Danger
+            } else {
+                ButtonVariant::Primary
+            };
+            care = care
+                .child(div().h(px(1.0)).w_full().bg(rgb(t.divider)))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap_3()
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .flex_1()
+                                .child(
+                                    div()
+                                        .text_size(px(13.0))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(t.text_primary))
+                                        .child("One-Shot 100% Top-Up"),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(12.0))
+                                        .text_color(rgb(t.text_secondary))
+                                        .child(if s.topup_line.is_empty() {
+                                            "Temporarily charge to 100% for travel, then restore your cap automatically.".to_string()
+                                        } else {
+                                            s.topup_line.clone()
+                                        }),
+                                ),
+                        )
+                        .child(ui::action_button(
+                            "topup-btn",
+                            topup_label,
+                            topup_variant,
+                            !s.topup_enabled || s.busy,
+                            &t,
+                            cx.listener(|this, _e: &ClickEvent, _window, cx| {
+                                this.toggle_battery_topup(cx);
+                            }),
+                        )),
+                );
         }
-        col = col.child(card(care));
+        col = col.child(care);
 
-        // ── Card 2: Battery Health & Wear ──
-        let tile = |title: &str, value: String, sub: String| {
-            div()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .p_3()
-                .rounded_md()
-                .bg(rgb(p.surface))
-                .child(div().text_color(rgb(p.muted)).child(title.to_string()))
-                .child(div().text_color(rgb(p.text)).child(value))
-                .child(div().text_color(rgb(p.sub)).child(sub))
+        // ── Card 2: Battery Health & Wear (3-column grid) ──
+        let health_frac = s.health_pct.map(|h| h / 100.0).unwrap_or(0.0);
+        let health_col = match s.health_pct {
+            Some(h) if h >= 80.0 => t.success.fg,
+            Some(h) if h >= 60.0 => t.warning.fg,
+            Some(_) => t.error.fg,
+            None => t.text_muted,
         };
-        col = col.child(card(
-            div().flex().flex_col().gap_2()
-                .child(header("Battery Health & Wear"))
-                .child(tile("HEALTH", s.health_line.clone(), s.wh_line.clone()))
-                .child(tile("POWER SOURCE", s.ac_line.clone(), s.cycles_line.clone()))
-                .child(tile("BATTERY STATUS", s.status_line.clone(), s.last_full_line.clone())),
-        ));
+        let health_tile = ui::metric_tile(&t)
+            .flex_1()
+            .items_center()
+            .child(
+                div()
+                    .w_full()
+                    .text_size(px(11.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(t.text_muted))
+                    .child("HEALTH"),
+            )
+            .child(widgets::arc_gauge_with_readout(
+                health_frac,
+                health_col,
+                t.surface_container,
+                s.health_line.clone(),
+                Some("Health"),
+                t.text_primary,
+                t.text_muted,
+            ))
+            .child(
+                div()
+                    .text_size(px(12.0))
+                    .text_color(rgb(t.text_secondary))
+                    .child(s.wh_line.clone()),
+            );
+
+        let power_tile = ui::metric_tile(&t)
+            .flex_1()
+            .justify_between()
+            .child(
+                div()
+                    .text_size(px(11.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(t.text_muted))
+                    .child("POWER SOURCE"),
+            )
+            .child(
+                div()
+                    .text_size(px(16.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(t.text_primary))
+                    .child(s.ac_line.clone()),
+            )
+            .child(
+                div()
+                    .text_size(px(12.0))
+                    .text_color(rgb(t.text_secondary))
+                    .child(s.cycles_line.clone()),
+            );
+
+        let status_tile = ui::metric_tile(&t)
+            .flex_1()
+            .justify_between()
+            .child(
+                div()
+                    .text_size(px(11.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(t.text_muted))
+                    .child("BATTERY STATUS"),
+            )
+            .child(
+                div()
+                    .text_size(px(16.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(t.text_primary))
+                    .child(s.status_line.clone()),
+            )
+            .child(
+                div()
+                    .text_size(px(12.0))
+                    .text_color(rgb(t.text_secondary))
+                    .child(s.last_full_line.clone()),
+            );
+
+        col = col.child(
+            ui::card(&t)
+                .child(
+                    div()
+                        .text_size(px(15.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(t.text_primary))
+                        .child("Battery Health & Wear"),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap_3()
+                        .child(health_tile)
+                        .child(power_tile)
+                        .child(status_tile),
+                ),
+        );
 
         col
     }
@@ -707,22 +873,33 @@ mod tests {
             ("charge_limit", JsonValue::Int(75)),
             ("charge_limit_enabled", JsonValue::Bool(true)),
         ]);
-        assert_eq!(resolve_applied_limit(&cfg, &JsonValue::Object(vec![])), 75);
+        assert_eq!(
+            resolve_applied_limit(&cfg, &JsonValue::Object(vec![])),
+            75
+        );
         let cfg_off = cfg_obj(vec![("charge_limit_enabled", JsonValue::Bool(false))]);
-        assert_eq!(resolve_applied_limit(&cfg_off, &JsonValue::Object(vec![])), 100);
+        assert_eq!(
+            resolve_applied_limit(&cfg_off, &JsonValue::Object(vec![])),
+            100
+        );
     }
 
     #[test]
     fn wh_format_matches_qt_branches() {
-        assert_eq!(format_wh(Some(80_000_000), Some(99_000_000)), "80.0 / 99.0 Wh");
-        assert_eq!(format_wh(Some(4_000_000), Some(5_000_000)), "4,000 / 5,000 mAh");
+        assert_eq!(
+            format_wh(Some(80_000_000), Some(99_000_000)),
+            "80.0 / 99.0 Wh"
+        );
+        assert_eq!(
+            format_wh(Some(4_000_000), Some(5_000_000)),
+            "4,000 / 5,000 mAh"
+        );
         assert_eq!(format_wh(None, None), "-- / -- Wh");
     }
 
     #[test]
     fn topup_captions_match_qt() {
-        assert!(topup_caption(false, false, 50, "Charging", true, 80)
-            .contains("below 100%"));
+        assert!(topup_caption(false, false, 50, "Charging", true, 80).contains("below 100%"));
         assert!(topup_caption(true, true, 50, "Charging", false, 80).contains("plug in AC"));
         assert!(topup_caption(true, true, 96, "Not Charging", true, 80).contains("94%"));
         assert_eq!(topup_caption(false, true, 50, "Charging", true, 80), "");
@@ -735,6 +912,9 @@ mod tests {
             ("charge_calibration_interval_days", JsonValue::Int(14)),
         ]);
         assert_eq!(cal_pill_text(&on), "Auto-Calibration: 14d");
-        assert_eq!(cal_pill_text(&JsonValue::Object(vec![])), "Auto-Calibration: OFF");
+        assert_eq!(
+            cal_pill_text(&JsonValue::Object(vec![])),
+            "Auto-Calibration: OFF"
+        );
     }
 }

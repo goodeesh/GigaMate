@@ -20,9 +20,10 @@ use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
 use gpui::{
-    div, prelude::*, px, rgb, size, svg, App, Bounds, ClickEvent, Context, FontWeight,
+    div, prelude::*, px, rgb, size, svg, App, Bounds, ClickEvent, Context, Entity, FontWeight,
     SharedString, TitlebarOptions, Window, WindowAppearance, WindowBounds, WindowOptions,
 };
+use gpui_component::slider::{SliderEvent, SliderState, SliderValue};
 
 pub use theme::{Palette, ThemeTokens, Tone};
 
@@ -45,6 +46,7 @@ pub struct CenterApp {
     pub automation: pages::automation::AutomationState,
     pub dashboard: pages::dashboard::DashboardState,
     pub gpu: pages::gpu::GpuState,
+    pub battery_limit_slider: Entity<SliderState>,
     pub dark: bool,
     kit_dark: Option<bool>,
     window_appearance: WindowAppearance,
@@ -67,6 +69,33 @@ impl CenterApp {
         })
         .detach();
 
+        let battery_limit_slider = cx.new(|_| {
+            SliderState::new()
+                .min(40.0)
+                .max(100.0)
+                .step(1.0)
+                .default_value(80.0)
+        });
+        cx.subscribe(&battery_limit_slider, |this, _slider, event: &SliderEvent, cx| {
+            let extract = |val: SliderValue| -> i32 {
+                let raw = match val {
+                    SliderValue::Single(v) | SliderValue::Range(_, v) => v,
+                };
+                (raw.round() as i32).clamp(40, 100)
+            };
+            match *event {
+                SliderEvent::Change(val) => {
+                    this.battery.slider_val = extract(val);
+                    cx.notify();
+                }
+                SliderEvent::Release(val) => {
+                    let v = extract(val);
+                    this.apply_battery_limit(v, cx);
+                }
+            }
+        })
+        .detach();
+
         let app = Self {
             selected: 0,
             pending_section: None,
@@ -77,6 +106,7 @@ impl CenterApp {
             automation: pages::automation::AutomationState::blank(),
             dashboard: pages::dashboard::DashboardState::blank(),
             gpu: pages::gpu::GpuState::blank(),
+            battery_limit_slider,
             dark,
             kit_dark,
             window_appearance: appearance,
@@ -196,7 +226,7 @@ impl CenterApp {
                     .await;
                 tick += 1;
                 let fetch_caps = tick.is_multiple_of(5);
-                let (snap, caps) = cx
+                let (snap, caps, limits) = cx
                     .background_executor()
                     .spawn(async move {
                         let s = ipc::rpc(
@@ -216,13 +246,15 @@ impl CenterApp {
                         } else {
                             None
                         };
-                        (s, c)
+                        let l = ipc::rpc("power_limits.get", Duration::from_secs(5), &[]).ok();
+                        (s, c, l)
                     })
                     .await;
                 let alive = this
                     .update(cx, |this, cx| {
                         if this.selected == 0 {
-                            this.dashboard.apply_snapshot(snap.as_ref(), caps.as_ref());
+                            this.dashboard
+                                .apply_snapshot(snap.as_ref(), caps.as_ref(), limits.as_ref());
                         }
                         // Keep kit theme in sync if settings changed theme_pref.
                         this.sync_theme(cx);

@@ -1,23 +1,20 @@
-//! Overview dashboard port (`src/gigamate/ui/pages/dashboard_page.py`).
+//! Overview dashboard (`src/gigamate/ui/pages/dashboard_page.py`).
 //!
 //! Load path mirrors Qt `_refresh_telemetry`: `snapshot(overview=…)` (5 s),
-//! `capabilities.get` with a 10 s cache, `power_limits.get` for the envelope
-//! matrix. Profile switching is synchronous `profile.set` with the high-power
-//! guard, like Qt `_select_profile`.
-//!
-//! Documented simplifications (same RPCs): arc gauges and session sparklines
-//! render as proportional bars + bar strips (kit-styled) instead of canvas
-//! arcs — canvas paint for gauges/V/F curves lands with the GPU page, where
-//! the paint API can be verified in one batch. The 1.5 s Qt timer becomes
-//! refresh-on-show plus a manual Refresh button (no background polling in
-//! the experiment shell yet).
+//! `capabilities.get` with a 10 s cache, and `power_limits.get` for the
+//! envelope + comparison matrix. Live polling and profile switching run off
+//! the UI thread via GPUI's background executor / `jobs::run_background`.
 
 use std::time::{Duration, Instant};
 
-use gpui::{div, prelude::*, px, rgb, ClickEvent, Context, DefiniteLength, Div, Window};
+use gpui::{div, prelude::*, px, rgb, ClickEvent, Context, DefiniteLength, Div, FontWeight, Window};
 use gigamate_common::json::JsonValue;
 
 use crate::ipc;
+use crate::jobs;
+use crate::theme::{ThemeTokens, Tone, PROFILE_ACCENTS};
+use crate::ui;
+use crate::widgets;
 use crate::CenterApp;
 
 const PROFILE_NAMES: [(i64, &str); 4] = [
@@ -52,6 +49,10 @@ fn fetch_caps() -> Option<JsonValue> {
     )
     .ok()
     .filter(|v| v.get_bool("ok") == Some(true))
+}
+
+fn fetch_power_limits() -> Option<JsonValue> {
+    ipc::rpc("power_limits.get", Duration::from_secs(5), &[]).ok()
 }
 
 fn push_hist(hist: &mut Vec<f32>, v: f32) {
@@ -94,6 +95,19 @@ fn format_eta(minutes: Option<f64>) -> String {
         }
         _ => "—".to_string(),
     }
+}
+
+fn parse_hex_rgb(hex: &str) -> u32 {
+    let trimmed = hex.trim().trim_start_matches('#');
+    u32::from_str_radix(trimmed, 16).unwrap_or(0x14B8A6)
+}
+
+fn profile_accent(pid: i64, fallback: u32) -> u32 {
+    PROFILE_ACCENTS
+        .iter()
+        .find(|&&(id, _)| id == pid)
+        .map(|&(_, c)| c)
+        .unwrap_or(fallback)
 }
 
 pub struct FanTile {
@@ -142,6 +156,7 @@ pub struct DashboardState {
     pub cpu_history: Vec<f32>,
     pub cpu_power_history: Vec<f32>,
     pub dgpu_temp_history: Vec<f32>,
+    pub dgpu_power_history: Vec<f32>,
     pub cpu_fan_history: Vec<f32>,
     pub gpu_fan_history: Vec<f32>,
     pub cpu_fan: FanTile,
@@ -159,8 +174,10 @@ pub struct DashboardState {
     pub matrix_headers: Vec<String>,
     pub matrix: Vec<MatrixRow>,
     pub load_error: Option<String>,
+    pub profile_busy: bool,
     caps: JsonValue,
     caps_at: Option<Instant>,
+    limits: JsonValue,
 }
 
 impl DashboardState {
@@ -179,10 +196,17 @@ impl DashboardState {
             cpu_history: Vec::new(),
             cpu_power_history: Vec::new(),
             dgpu_temp_history: Vec::new(),
+            dgpu_power_history: Vec::new(),
             cpu_fan_history: Vec::new(),
             gpu_fan_history: Vec::new(),
-            cpu_fan: FanTile { rpm: None, sub: "CPU cooling".to_string() },
-            gpu_fan: FanTile { rpm: None, sub: "GPU cooling".to_string() },
+            cpu_fan: FanTile {
+                rpm: None,
+                sub: "CPU cooling".to_string(),
+            },
+            gpu_fan: FanTile {
+                rpm: None,
+                sub: "GPU cooling".to_string(),
+            },
             show_gpu_fan: true,
             cpu_w: None,
             dgpu_t: None,
@@ -196,8 +220,10 @@ impl DashboardState {
             matrix_headers: Vec::new(),
             matrix: Vec::new(),
             load_error: None,
+            profile_busy: false,
             caps: JsonValue::Object(vec![]),
             caps_at: None,
+            limits: JsonValue::Object(vec![]),
         }
     }
 
@@ -207,8 +233,7 @@ impl DashboardState {
         s
     }
 
-    /// Cf. `_refresh_telemetry`. `foreground` mirrors `_telemetry_foreground`
-    /// (the daemon uses it to gate dGPU-waking reads).
+    /// Synchronous load helper (called from background startup hydration).
     pub fn refresh(&mut self, foreground: bool) {
         let snap = fetch_snapshot(foreground);
         let caps = if self.caps_stale() {
@@ -220,7 +245,8 @@ impl DashboardState {
         } else {
             None
         };
-        self.apply_snapshot(snap.as_ref(), caps.as_ref());
+        let limits = fetch_power_limits();
+        self.apply_snapshot(snap.as_ref(), caps.as_ref(), limits.as_ref());
     }
 
     pub(crate) fn caps_stale(&self) -> bool {
@@ -229,10 +255,14 @@ impl DashboardState {
             .unwrap_or(true)
     }
 
-    /// Apply a fetched snapshot (+ optional fresh caps) with no IO of its
-    /// own except the power-limits probe Qt performs on every tick.
-    /// Used by the timer poller, which fetches off the UI thread.
-    pub fn apply_snapshot(&mut self, snap: Option<&JsonValue>, caps: Option<&JsonValue>) {
+    /// Apply a fetched snapshot (+ optional fresh caps and power limits) with
+    /// zero blocking IO on the UI thread.
+    pub fn apply_snapshot(
+        &mut self,
+        snap: Option<&JsonValue>,
+        caps: Option<&JsonValue>,
+        limits: Option<&JsonValue>,
+    ) {
         let Some(snap) = snap else {
             self.offline = true;
             self.warn = Some((
@@ -255,7 +285,7 @@ impl DashboardState {
             return;
         }
         if snap.get_bool("transition_running") == Some(true) {
-            return; // Qt skips refreshes during a gate transition
+            return;
         }
         if let Some(d) = snap.get("dgpu") {
             if d.get_bool("transition_running") == Some(true) {
@@ -276,18 +306,20 @@ impl DashboardState {
                 self.caps_at = Some(Instant::now());
             }
         }
+        if let Some(l) = limits {
+            self.limits = l.clone();
+        }
         let caps = self.caps.clone();
 
         self.acpi_available = snap.get_bool("acpi_available").unwrap_or(false);
         self.high_ok = snap.get_bool("high_power_allowed").unwrap_or(true);
 
-        // Profiles: snapshot first, then caps acpi_profiles (mirror).
+        // Profiles: snapshot first, then caps acpi_profiles.
         let mut profs = profiles_from(snap.get_array("profiles"));
         if profs.is_empty() {
             profs = profiles_from(caps.get_array("acpi_profiles"));
         }
         if profs.is_empty() {
-            // Last resort: configured names only if daemon exposed none.
             profs = PROFILE_NAMES
                 .iter()
                 .map(|(p, n)| (*p, n.to_string()))
@@ -319,7 +351,8 @@ impl DashboardState {
             if self.profiles.is_empty() {
                 self.warn = Some((
                     "No Power Profiles Exposed".to_string(),
-                    "BIOS does not expose WMBD(0xED) power profiles — sensors and fans remain active.".to_string(),
+                    "BIOS does not expose WMBD(0xED) power profiles — sensors and fans remain active."
+                        .to_string(),
                 ));
             }
             let has_rpm = caps.get_bool("has_fan_rpm").unwrap_or(true);
@@ -340,7 +373,7 @@ impl DashboardState {
             });
         }
 
-        // Active profile: snapshot first, config fallback (mirror).
+        // Active profile: snapshot first, config fallback.
         let mut active: Option<i64> = match snap.get("acpi_profile") {
             Some(JsonValue::Bool(_)) | None => None,
             Some(v) => num(v).map(|f| f as i64),
@@ -353,8 +386,12 @@ impl DashboardState {
             .map(|pid| self.name_of(pid))
             .unwrap_or_else(|| "—".to_string());
 
-        let fans = snap.get("fans").cloned().unwrap_or(JsonValue::Object(vec![]));
-        self.cpu_temp = num(&fans.get("temp_cpu").cloned().unwrap_or(JsonValue::Null)).map(|f| f as i32);
+        let fans = snap
+            .get("fans")
+            .cloned()
+            .unwrap_or(JsonValue::Object(vec![]));
+        self.cpu_temp = num(&fans.get("temp_cpu").cloned().unwrap_or(JsonValue::Null))
+            .map(|f| f as i32);
         if let Some(t) = self.cpu_temp {
             push_hist(&mut self.cpu_history, t as f32);
         }
@@ -373,8 +410,14 @@ impl DashboardState {
             sub: "GPU cooling".to_string(),
         };
 
-        let dgpu = snap.get("dgpu").cloned().unwrap_or(JsonValue::Object(vec![]));
-        let perf = snap.get("perf").cloned().unwrap_or(JsonValue::Object(vec![]));
+        let dgpu = snap
+            .get("dgpu")
+            .cloned()
+            .unwrap_or(JsonValue::Object(vec![]));
+        let perf = snap
+            .get("perf")
+            .cloned()
+            .unwrap_or(JsonValue::Object(vec![]));
         self.cpu_w = perf.get("cpu_w").and_then(num).map(|f| f as f32);
         self.dgpu_t = perf.get("dgpu_temp_c").and_then(num).map(|f| f as f32);
         self.dgpu_w = perf.get("dgpu_w").and_then(num).map(|f| f as f32);
@@ -383,6 +426,9 @@ impl DashboardState {
         }
         if let Some(t) = self.dgpu_t {
             push_hist(&mut self.dgpu_temp_history, t);
+        }
+        if let Some(w) = self.dgpu_w {
+            push_hist(&mut self.dgpu_power_history, w);
         }
         if let Some(r) = self.cpu_fan.rpm {
             push_hist(&mut self.cpu_fan_history, r);
@@ -396,7 +442,7 @@ impl DashboardState {
             "missing" => "Helper not installed".to_string(),
             "unauthorized" => "Helper declined (polkit)".to_string(),
             "error" => "Helper error".to_string(),
-            _ => "No RAPL counter".to_string(),
+            _ => String::new(),
         };
 
         self.gpu_auto = cfg
@@ -406,7 +452,10 @@ impl DashboardState {
         self.gpu_status = gpu_status_text(&dgpu, &perf);
 
         // Battery quick card.
-        let bat = snap.get("battery").cloned().unwrap_or(JsonValue::Object(vec![]));
+        let bat = snap
+            .get("battery")
+            .cloned()
+            .unwrap_or(JsonValue::Object(vec![]));
         let bat_present = bat.get_bool("present").unwrap_or(false);
         self.battery_card = if bat_present {
             let pct = bat.get_i64("capacity").unwrap_or(0).clamp(0, 100) as i32;
@@ -422,7 +471,7 @@ impl DashboardState {
             Some(BatteryCard {
                 pct,
                 health,
-                cap: format!("Cap: {cap}%"),
+                cap: format!("Cap {cap}%"),
                 rate,
                 eta,
             })
@@ -434,7 +483,10 @@ impl DashboardState {
         let kb_ok = caps.get_bool("keyboard_detected").unwrap_or(false)
             || caps.get_bool("has_rgb").unwrap_or(false);
         self.kb_card = if kb_ok {
-            let rgb = snap.get("rgb").cloned().unwrap_or(JsonValue::Object(vec![]));
+            let rgb = snap
+                .get("rgb")
+                .cloned()
+                .unwrap_or(JsonValue::Object(vec![]));
             let hex = rgb
                 .get_str("hex")
                 .map(|s| s.to_string())
@@ -449,8 +501,9 @@ impl DashboardState {
             None
         };
 
-        // Power envelope + compare matrix.
-        self.refresh_power(&cfg, &dgpu);
+        // Power envelope + compare matrix (pure, from cached `self.limits`).
+        let pd_w = snap_pd_w(snap);
+        self.apply_power_limits(&cfg, &dgpu, pd_w);
     }
 
     fn name_of(&self, pid: i64) -> String {
@@ -461,20 +514,27 @@ impl DashboardState {
             .unwrap_or_else(|| format!("Profile {pid}"))
     }
 
-    /// Cf. `_update_power_limits_ui` (minus widget code).
-    fn refresh_power(&mut self, cfg: &JsonValue, dgpu: &JsonValue) {
+    /// Recompute envelope + comparison matrix from cached `self.limits`.
+    fn apply_power_limits(&mut self, cfg: &JsonValue, dgpu: &JsonValue, pd_w: Option<i64>) {
         self.envelope = None;
         self.matrix_headers.clear();
         self.matrix.clear();
         if !self.acpi_available || self.profiles.is_empty() {
             return;
         }
-        let limits = ipc::rpc("power_limits.get", Duration::from_secs(5), &[]).unwrap_or(JsonValue::Object(vec![]));
+        let limits = &self.limits;
         let profs: Vec<&JsonValue> = limits
             .get_array("profiles")
             .map(|a| a.iter().filter(|r| r.get_i64("id").is_some()).collect())
             .unwrap_or_default();
-        let keys = ["combined_w", "cpu_shared_w", "cpu_sustained_w", "cpu_burst_w", "gpu_fixed_w", "gpu_boost_w"];
+        let keys = [
+            "combined_w",
+            "cpu_shared_w",
+            "cpu_sustained_w",
+            "cpu_burst_w",
+            "gpu_fixed_w",
+            "gpu_boost_w",
+        ];
         let any = profs
             .iter()
             .any(|r| keys.iter().any(|k| r.get(k).and_then(num).is_some()));
@@ -488,9 +548,12 @@ impl DashboardState {
                 num(&r.get("combined_w").cloned().unwrap_or(JsonValue::Null))
                     .or_else(|| {
                         let cpu = num(&r.get("cpu_shared_w").cloned().unwrap_or(JsonValue::Null))
-                            .or_else(|| num(&r.get("cpu_sustained_w").cloned().unwrap_or(JsonValue::Null)))
+                            .or_else(|| {
+                                num(&r.get("cpu_sustained_w").cloned().unwrap_or(JsonValue::Null))
+                            })
                             .unwrap_or(0.0);
-                        let gpu = num(&r.get("gpu_fixed_w").cloned().unwrap_or(JsonValue::Null)).unwrap_or(0.0);
+                        let gpu = num(&r.get("gpu_fixed_w").cloned().unwrap_or(JsonValue::Null))
+                            .unwrap_or(0.0);
                         Some(cpu + gpu)
                     })
                     .unwrap_or(0.0) as i32
@@ -501,14 +564,20 @@ impl DashboardState {
         let on_battery = limits.get_bool("on_battery").unwrap_or(false);
         if let Some(active) = self.active {
             if let Some(row) = profs.iter().find(|r| r.get_i64("id") == Some(active)) {
-                let cpu_solo = num(&row.get("cpu_sustained_w").cloned().unwrap_or(JsonValue::Null)).unwrap_or(0.0) as i32;
-                let cpu_shared = num(&row.get("cpu_shared_w").cloned().unwrap_or(JsonValue::Null))
-                    .or_else(|| num(&row.get("cpu_sustained_w").cloned().unwrap_or(JsonValue::Null)))
-                    .unwrap_or(0.0) as i32;
+                let cpu_solo =
+                    num(&row.get("cpu_sustained_w").cloned().unwrap_or(JsonValue::Null))
+                        .unwrap_or(0.0) as i32;
+                let cpu_shared =
+                    num(&row.get("cpu_shared_w").cloned().unwrap_or(JsonValue::Null))
+                        .or_else(|| {
+                            num(&row.get("cpu_sustained_w").cloned().unwrap_or(JsonValue::Null))
+                        })
+                        .unwrap_or(0.0) as i32;
                 let gpu_w = if gated {
                     0
                 } else {
-                    num(&row.get("gpu_fixed_w").cloned().unwrap_or(JsonValue::Null)).unwrap_or(0.0) as i32
+                    num(&row.get("gpu_fixed_w").cloned().unwrap_or(JsonValue::Null)).unwrap_or(0.0)
+                        as i32
                 };
                 let bar_cpu = if gated { cpu_solo } else { cpu_shared };
                 let combined = if gated {
@@ -520,14 +589,15 @@ impl DashboardState {
                 let sub = if gated {
                     format!("CPU-only {cpu_solo} W · dGPU Off (0 W)")
                 } else {
-                    format!("Shared {cpu_shared} W CPU + {gpu_w} W GPU = {combined} W cap (CPU-only {cpu_solo} W)")
+                    format!(
+                        "Shared {cpu_shared} W CPU + {gpu_w} W GPU = {combined} W cap (CPU-only {cpu_solo} W)"
+                    )
                 };
-                let pd = snap_pd_w(cfg);
                 let mut custom = String::new();
                 if let Some(cap) = custom_cap_w(cfg, Some(active)) {
                     custom.push_str(&format!("CUSTOM CPU cap {cap} W"));
                 }
-                if let Some(w) = pd {
+                if let Some(w) = pd_w {
                     if !custom.is_empty() {
                         custom.push_str(" · ");
                     }
@@ -539,7 +609,11 @@ impl DashboardState {
                     combined_w: combined,
                     max_w,
                     gated,
-                    ac_mode: if on_battery { "BAT".to_string() } else { "AC".to_string() },
+                    ac_mode: if on_battery {
+                        "BAT".to_string()
+                    } else {
+                        "AC".to_string()
+                    },
                     sub,
                     custom_line: custom,
                     battery_notice: on_battery,
@@ -552,7 +626,7 @@ impl DashboardState {
             ("CPU Sustained", "cpu_sustained_w"),
             ("CPU Boost", "cpu_burst_w"),
             ("GPU TGP", "gpu_fixed_w"),
-            ("GPU Dynamic Boost", "gpu_boost_w"),
+            ("GPU Dyn Boost", "gpu_boost_w"),
         ]
         .iter()
         .filter(|(_, k)| profs.iter().any(|r| r.get(k).and_then(num).is_some()))
@@ -572,32 +646,22 @@ impl DashboardState {
                 let txt = if gated && (*k == "gpu_fixed_w" || *k == "gpu_boost_w") {
                     "Off (0 W)".to_string()
                 } else if *k == "gpu_boost_w" {
-                    v.map(|x| format!("Up to {x} W")).unwrap_or_else(|| "—".to_string())
+                    v.map(|x| format!("Up to {x} W"))
+                        .unwrap_or_else(|| "—".to_string())
                 } else {
-                    v.map(|x| format!("{x} W")).unwrap_or_else(|| "—".to_string())
+                    v.map(|x| format!("{x} W"))
+                        .unwrap_or_else(|| "—".to_string())
                 };
                 cells.push(txt);
             }
-            rows.push(MatrixRow { pid, name: self.name_of(pid), cells });
+            rows.push(MatrixRow {
+                pid,
+                name: self.name_of(pid),
+                cells,
+            });
         }
         self.matrix_headers = headers;
         self.matrix = rows;
-    }
-
-    /// Cf. `_select_profile` (high-power guard + quiet set + refresh).
-    pub fn select_profile(&mut self, pid: i64) {
-        if (pid == 2 || pid == 3) && !self.high_ok {
-            self.refresh(true);
-            return;
-        }
-        match ipc::set_profile(pid) {
-            Ok(v) if v.get_bool("ok") == Some(true) => {}
-            _ => {
-                self.refresh(true);
-                return;
-            }
-        }
-        self.refresh(true);
     }
 }
 
@@ -621,7 +685,11 @@ fn gpu_status_text(dgpu: &JsonValue, perf: &JsonValue) -> String {
             bits.push(format!("{w:.0} W"));
         }
     }
-    let suffix = if bits.is_empty() { String::new() } else { format!(" · {}", bits.join(" · ")) };
+    let suffix = if bits.is_empty() {
+        String::new()
+    } else {
+        format!(" · {}", bits.join(" · "))
+    };
     format!("Active (D0){suffix}")
 }
 
@@ -637,7 +705,11 @@ fn battery_estimate(est: Option<&JsonValue>) -> (String, String) {
     if est.get_str("confidence").unwrap_or("warming_up") != "ready" {
         return ("--".to_string(), "Estimating…".to_string());
     }
-    let drain = est.get("drain_w").and_then(num).map(|f| f.abs()).unwrap_or(-1.0);
+    let drain = est
+        .get("drain_w")
+        .and_then(num)
+        .map(|f| f.abs())
+        .unwrap_or(-1.0);
     if drain < 0.0 {
         return ("--".to_string(), "Rate unavailable".to_string());
     }
@@ -685,257 +757,571 @@ fn custom_cap_w(cfg: &JsonValue, pid: Option<i64>) -> Option<i64> {
     }
 }
 
-fn snap_pd_w(_cfg: &JsonValue) -> Option<i64> {
-    // PD clamp comes from the live snapshot's cpu_power section; the caller
-    // state doesn't retain it, so this hook reads nothing here. Kept as an
-    // explicit seam for the polling pass.
-    None
+/// Extract active USB-C PD clamp wattage from the live snapshot's `cpu_power` section.
+fn snap_pd_w(snap: &JsonValue) -> Option<i64> {
+    snap.get("cpu_power")?
+        .get("usbc_clamped_w")
+        .and_then(num)
+        .map(|w| w.round() as i64)
+        .filter(|&w| w > 0)
 }
 
-fn tile(p: crate::Palette, label: &str, pill: impl IntoElement, body: impl IntoElement) -> Div {
-    div()
-        .flex()
-        .flex_col()
+fn telemetry_tile(
+    t: &ThemeTokens,
+    label: &str,
+    trailing: impl IntoElement,
+    body: impl IntoElement,
+) -> Div {
+    ui::card(t)
         .flex_1()
-        .gap_2()
-        .p_4()
-        .rounded_lg()
-        .bg(rgb(p.card))
-        .border_1()
-        .border_color(rgb(p.border))
+        .min_w(px(200.0))
         .child(
-            div().flex().flex_row().justify_between()
-                .child(div().text_color(rgb(p.muted)).text_xs().child(label.to_string()))
-                .child(pill.into_any_element()),
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(t.text_muted))
+                        .child(label.to_string()),
+                )
+                .child(trailing.into_any_element()),
         )
         .child(body)
 }
 
-fn bar(p: crate::Palette, frac: f32, color: u32) -> Div {
+fn progress_bar(t: &ThemeTokens, frac: f32, color: u32) -> Div {
     let f = frac.clamp(0.0, 1.0);
     div()
         .w_full()
-        .h(px(10.0))
-        .rounded_md()
-        .bg(rgb(p.surface))
+        .h(px(8.0))
+        .rounded(px(999.0))
+        .bg(rgb(t.surface_container_high))
         .child(
             div()
                 .h_full()
                 .w(DefiniteLength::Fraction(f))
-                .rounded_md()
+                .rounded(px(999.0))
                 .bg(rgb(color)),
         )
 }
 
 impl CenterApp {
+    /// Switch ACPI power profile off the UI thread via `jobs::run_background`,
+    /// then refresh snapshot + power limits.
+    pub fn select_dashboard_profile(&mut self, pid: i64, cx: &mut Context<Self>) {
+        if self.dashboard.profile_busy || !self.dashboard.enabled.contains(&pid) {
+            return;
+        }
+        if (pid == 2 || pid == 3) && !self.dashboard.high_ok {
+            return;
+        }
+        self.dashboard.profile_busy = true;
+        self.dashboard.active = Some(pid);
+        self.dashboard.active_name = self.dashboard.name_of(pid);
+        cx.notify();
+
+        jobs::run_background(
+            cx,
+            move || {
+                let _ = ipc::set_profile(pid);
+                String::new()
+            },
+            |this, cx, _| {
+                this.dashboard.profile_busy = false;
+                cx.spawn(async move |this, cx| {
+                    let (snap, limits) = cx
+                        .background_executor()
+                        .spawn(async move { (fetch_snapshot(true), fetch_power_limits()) })
+                        .await;
+                    let _ = this.update(cx, |this, cx| {
+                        this.dashboard
+                            .apply_snapshot(snap.as_ref(), None, limits.as_ref());
+                        cx.notify();
+                    });
+                })
+                .detach();
+            },
+        );
+    }
+
     pub fn render_dashboard(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = self.tokens();
         let p = self.pal();
         let s = &self.dashboard;
-        // Responsive tiers mirroring M3ResponsiveGrid [(1500,4),(900,2),(0,1)].
         let vw = f32::from(window.viewport_size().width);
-        let cols = if vw >= 1500.0 { 4 } else if vw >= 900.0 { 2 } else { 1 };
-        let card = |body: Div| {
-            div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .p_4()
-                .rounded_lg()
-                .bg(rgb(p.card))
-            .border_1()
-            .border_color(rgb(p.border))
-                .child(body)
+        let cols = if vw >= 1400.0 {
+            4
+        } else if vw >= 900.0 {
+            2
+        } else {
+            1
         };
 
         let mut col = div()
             .flex()
             .flex_col()
-            .gap_3()
+            .gap_4()
             .p_6()
             .id("dashboard-scroll")
             .overflow_y_scroll()
-            .child(div().text_2xl().text_color(rgb(p.text)).child("Overview (GPUI experiment)"))
-            .child(div().text_color(rgb(p.sub)).child("Hardware profiles, live thermals & quick controls"));
+            .child(ui::page_header(
+                "Overview",
+                "Hardware profiles, live thermals & quick controls",
+                &t,
+            ));
 
         if s.offline {
-            let (t, b) = s.warn.clone().unwrap_or((
+            let (title, body) = s.warn.clone().unwrap_or((
                 "GigaMate Daemon Offline".to_string(),
                 "Unable to reach gigamate-core.".to_string(),
             ));
-            col = col.child(card(
-                div().flex().flex_col().gap_1()
-                    .child(div().text_color(rgb(p.err_text)).child(t))
-                    .child(div().text_color(rgb(p.sub)).child(b)),
-            ));
+            col = col.child(ui::banner(title, body, Tone::Error, &t));
             return col;
         }
 
-        // ── Power Profile card ──
-        let mut pc = div().flex().flex_col().gap_3()
-            .child(
-                div().flex().flex_row().gap_3()
-                    .child(div().text_base().text_color(rgb(p.text)).child("Power Profile".to_string()))
-                    .child(
-                        crate::widgets::pill(format!("{} ", s.active_name.clone()), p.active_text, p.active_bg),
-                    )
-                    .child(
-                        div().id("dash-customize").px_2().py_1()
-                            .text_color(rgb(p.sub))
-                            .on_click(cx.listener(move |this, _e: &ClickEvent, _window, cx| {
-                                this.selected = 5;
-                                cx.notify();
-                            }))
-                            .child("Customize →".to_string()),
-                    ),
-            );
-        pc = pc.child(
-            div().flex().flex_row().gap_2().children(s.enabled.iter().map(|pid| {
-                let pid = *pid;
-                let name = s.name_of(pid);
-                let active = Some(pid) == s.active;
-                let locked = !s.high_ok && (pid == 2 || pid == 3);
-                div()
-                    .id(("prof", pid as u64))
-                    .flex_1()
-                    .justify_center()
-                    .px_3()
-                    .py_2()
-                    .rounded_lg()
-                    .bg(rgb(if active { p.active_bg } else { p.surface }))
-                    .border_1()
-                    .border_color(rgb(if active { p.active_text } else { p.border }))
-                    .text_color(rgb(if active { p.active_text } else if locked { p.muted } else { p.text }))
-                    .on_click(cx.listener(move |this, _e: &ClickEvent, _window, cx| {
-                        if !this.dashboard.enabled.contains(&pid) {
-                            return;
-                        }
-                        if (pid == 2 || pid == 3) && !this.dashboard.high_ok {
-                            return;
-                        }
-                        this.dashboard.select_profile(pid);
-                        cx.notify();
-                    }))
-                    .child(format!("{name}{}", if locked { " · locked" } else { "" }))
-            })),
-        );
-        if !s.high_ok {
-            pc = pc.child(
-                div().text_color(rgb(p.err_text)).child(
-                    "Performance & Gaming are locked while the discrete GPU is powered off (ECO / gated).".to_string(),
-                ),
-            );
-        }
-        if let Some((t, b)) = s.warn.clone() {
-            pc = pc.child(
-                div().p_3().rounded_md().bg(rgb(p.surface))
-                    .child(div().text_color(rgb(p.err_text)).child(t))
-                    .child(div().text_color(rgb(p.sub)).child(b)),
-            );
-        }
-        // Compare matrix as a real table.
-        if !s.matrix.is_empty() {
-            let mut m = div().flex().flex_col().gap_1()
+        // ── Power Profile Card ──
+        let mut pc = ui::card(&t).child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap_3()
                 .child(
-                    div().flex().flex_row().gap_3()
-                        .child(div().flex_1().text_color(rgb(p.muted)).text_xs().child("Profile".to_string()))
-                        .children(s.matrix_headers.iter().skip(1).map(|h| {
-                            div().flex_1().text_color(rgb(p.muted)).text_xs().child(h.clone())
-                        })),
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_size(px(15.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(t.text_primary))
+                                .child("Power Profile"),
+                        )
+                        .child(ui::status_pill(s.active_name.clone(), Tone::Info, &t)),
+                )
+                .child(ui::link_pill(
+                    "dash-customize",
+                    "Customize",
+                    &t,
+                    cx.listener(|this, _e: &ClickEvent, _window, cx| {
+                        this.navigate_to("settings:visible_profiles", cx);
+                    }),
+                )),
+        );
+
+        if let Some((title, body)) = s.warn.clone() {
+            pc = pc.child(ui::banner(title, body, Tone::Warning, &t));
+        }
+
+        // Segmented profile bar with lock icon + profile accent dot.
+        let mut prof_bar = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(4.0))
+            .p(px(4.0))
+            .rounded(px(11.0))
+            .bg(rgb(t.surface_container_high))
+            .border_1()
+            .border_color(rgb(t.outline_variant));
+
+        for &pid in &s.enabled {
+            let name = s.name_of(pid);
+            let active = Some(pid) == s.active;
+            let locked = !s.high_ok && (pid == 2 || pid == 3);
+            let dot_col = profile_accent(pid, t.primary);
+            let bg = if active {
+                t.primary_container
+            } else {
+                t.surface_container_high
+            };
+            let hover_bg = if active {
+                t.primary_hover
+            } else {
+                t.surface_container_highest
+            };
+            let border = if active {
+                t.primary
+            } else {
+                t.surface_container_high
+            };
+            let fg = if active {
+                t.on_primary_container
+            } else if locked {
+                t.text_disabled
+            } else {
+                t.text_secondary
+            };
+
+            let mut seg = div()
+                .id(("prof", pid as u64))
+                .flex()
+                .flex_row()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .gap_2()
+                .px(px(12.0))
+                .py(px(7.0))
+                .rounded(px(8.0))
+                .bg(rgb(bg))
+                .border_1()
+                .border_color(rgb(border))
+                .text_size(px(12.5))
+                .font_weight(if active {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::MEDIUM
+                })
+                .text_color(rgb(fg))
+                .child(
+                    div()
+                        .w(px(7.0))
+                        .h(px(7.0))
+                        .rounded(px(999.0))
+                        .bg(rgb(if locked { t.text_disabled } else { dot_col })),
+                )
+                .child(name);
+
+            if locked {
+                seg = seg.child(ui::icon("icons/lock.svg", 13.0, t.text_disabled));
+            } else {
+                seg = seg
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(rgb(hover_bg)))
+                    .on_click(cx.listener(move |this, _e: &ClickEvent, _window, cx| {
+                        this.select_dashboard_profile(pid, cx);
+                    }));
+            }
+            prof_bar = prof_bar.child(seg);
+        }
+        pc = pc.child(prof_bar);
+
+        if !s.high_ok {
+            pc = pc.child(ui::banner(
+                "High-Power Profiles Locked",
+                "Performance & Gaming are locked while the discrete GPU is powered off (ECO / gated).",
+                Tone::Gated,
+                &t,
+            ));
+        }
+
+        if let Some(env) = s.envelope.as_ref() {
+            if env.battery_notice {
+                pc = pc.child(ui::banner(
+                    "Running on Battery Power",
+                    "Firmware applies reduced battery power limits while unplugged.",
+                    Tone::Warning,
+                    &t,
+                ));
+            }
+        }
+
+        // Power Limits Comparison Matrix.
+        if !s.matrix.is_empty() {
+            let mut table = div()
+                .flex()
+                .flex_col()
+                .rounded(px(10.0))
+                .bg(rgb(t.surface_container_low))
+                .border_1()
+                .border_color(rgb(t.outline_variant))
+                .overflow_hidden();
+
+            // Header row.
+            let mut hdr = div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .px(px(12.0))
+                .py(px(8.0))
+                .bg(rgb(t.surface_container_high))
+                .child(
+                    div()
+                        .flex_1()
+                        .text_size(px(11.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(t.text_muted))
+                        .child("Profile"),
                 );
+            for h in s.matrix_headers.iter().skip(1) {
+                hdr = hdr.child(
+                    div()
+                        .flex_1()
+                        .flex()
+                        .justify_end()
+                        .text_size(px(11.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(t.text_muted))
+                        .child(h.clone()),
+                );
+            }
+            table = table.child(hdr);
+
             for row in &s.matrix {
                 let active = Some(row.pid) == s.active;
-                let fg = if active { p.active_text } else { p.sub };
-                let name_cell = div().flex_1().text_color(rgb(fg)).child(row.name.clone());
-                let cells = std::iter::once(name_cell).chain(row.cells.iter().map(|c| {
-                    div().flex_1().text_color(rgb(fg)).child(c.clone())
-                }));
-                m = m.child(div().flex().flex_row().gap_3().children(cells));
+                let row_bg = if active {
+                    t.primary_container
+                } else {
+                    t.surface_container_low
+                };
+                let fg = if active {
+                    t.on_primary_container
+                } else {
+                    t.text_secondary
+                };
+                let weight = if active {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::NORMAL
+                };
+                let mut r = div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .px(px(12.0))
+                    .py(px(7.0))
+                    .bg(rgb(row_bg))
+                    .border_t_1()
+                    .border_color(rgb(t.divider))
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(px(12.0))
+                            .font_weight(weight)
+                            .text_color(rgb(fg))
+                            .child(row.name.clone()),
+                    );
+                for cell in &row.cells {
+                    r = r.child(
+                        div()
+                            .flex_1()
+                            .flex()
+                            .justify_end()
+                            .text_size(px(12.0))
+                            .font_weight(weight)
+                            .text_color(rgb(fg))
+                            .child(cell.clone()),
+                    );
+                }
+                table = table.child(r);
             }
-            pc = pc.child(m);
+            pc = pc.child(table);
         }
-        col = col.child(card(pc));
+        col = col.child(pc);
 
-        // ── Tiles ──
-        // CPU thermal.
-        let (cpu_pill, cpu_fg, cpu_bg) = match s.cpu_temp {
-            Some(t) if t >= 85 => ("Warm", p.error_fg, p.error_bg2),
-            Some(t) if t >= 65 => ("Active", p.warning_fg, p.warning_bg),
-            Some(_) => ("Optimal", p.success_fg, p.success_bg),
-            None => ("—", p.sub, p.surface),
+        // ── Telemetry Band (4-column responsive row) ──
+        let (cpu_pill_lbl, cpu_tone, cpu_gauge_col) = match s.cpu_temp {
+            Some(temp) if temp >= 85 => ("Warm", Tone::Error, t.error.fg),
+            Some(temp) if temp >= 65 => ("Active", Tone::Warning, t.warning.fg),
+            Some(_) => ("Optimal", Tone::Success, t.success.fg),
+            None => ("—", Tone::Neutral, t.text_muted),
         };
         let cpu_sub = match s.cpu_temp {
-            Some(t) if t >= 85 => "High thermal load",
-            Some(t) if t >= 65 => "Active thermal load",
+            Some(temp) if temp >= 85 => "High thermal load",
+            Some(temp) if temp >= 65 => "Active thermal load",
             Some(_) => "Idle / light load",
             None => "Monitoring",
         };
-        let mut heroes: Vec<Div> = Vec::new();
-        heroes.push(tile(
-            p,
+        let cpu_temp_tile = telemetry_tile(
+            &t,
             "CPU THERMAL",
-            crate::widgets::pill(cpu_pill.to_string(), cpu_fg, cpu_bg),
-            div().flex().flex_row().gap_3()
-                .child(crate::widgets::arc_gauge(s.cpu_temp.map(|t| (t as f32 - 30.0) / 65.0).unwrap_or(0.0), 0xEF4444, p.surface))
+            ui::status_pill(cpu_pill_lbl, cpu_tone, &t),
+            div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap_2()
+                .child(widgets::arc_gauge_with_readout(
+                    s.cpu_temp.map(|v| (v as f32 - 30.0) / 65.0).unwrap_or(0.0),
+                    cpu_gauge_col,
+                    t.surface_container_high,
+                    s.cpu_temp
+                        .map(|v| format!("{v}°C"))
+                        .unwrap_or_else(|| "--".into()),
+                    Some("CPU"),
+                    t.text_primary,
+                    t.text_muted,
+                ))
                 .child(
-                    div().flex().flex_col().gap_1().flex_1()
-                        .child(div().text_color(rgb(p.text)).child(
-                            s.cpu_temp.map(|t| format!("Package {t}°C")).unwrap_or_else(|| "--".to_string()),
-                        ))
-                        .child(div().text_color(rgb(p.sub)).child(cpu_sub.to_string()))
-                        .child(crate::widgets::sparkline(&s.cpu_history, 35.0, 90.0, 0xF59E0B)),
-                ),
-        ));
-        // Live power tiles.
-        let perf_gate = if s.dgpu_t.is_none() && s.dgpu_w.is_none() { " · gated/paused" } else { "" };
-        heroes.push(tile(
-            p,
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(rgb(t.text_secondary))
+                        .child(cpu_sub),
+                )
+                .child(widgets::sparkline(&s.cpu_history, 35.0, 95.0, cpu_gauge_col)),
+        );
+
+        let dgpu_t_col = match s.dgpu_t {
+            Some(v) if v >= 82.0 => t.error.fg,
+            Some(v) if v >= 65.0 => t.warning.fg,
+            Some(_) => t.primary,
+            None => t.text_muted,
+        };
+        let dgpu_temp_tile = telemetry_tile(
+            &t,
+            "dGPU THERMAL",
+            ui::link_pill(
+                "dash-dgpu-details",
+                "Details",
+                &t,
+                cx.listener(|this, _e: &ClickEvent, _window, cx| {
+                    this.navigate_to("gpu", cx);
+                }),
+            ),
+            div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap_2()
+                .child(widgets::arc_gauge_with_readout(
+                    s.dgpu_t.map(|v| (v - 25.0) / 70.0).unwrap_or(0.0),
+                    dgpu_t_col,
+                    t.surface_container_high,
+                    s.dgpu_t
+                        .map(|v| format!("{v:.0}°C"))
+                        .unwrap_or_else(|| "--".into()),
+                    Some(if s.dgpu_t.is_some() { "dGPU" } else { "Gated" }),
+                    t.text_primary,
+                    t.text_muted,
+                ))
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(rgb(t.text_secondary))
+                        .child(if s.dgpu_t.is_some() {
+                            "Live sensor"
+                        } else {
+                            "Asleep / gated"
+                        }),
+                )
+                .child(widgets::sparkline(
+                    &s.dgpu_temp_history,
+                    30.0,
+                    95.0,
+                    dgpu_t_col,
+                )),
+        );
+
+        let cpu_cap_note = s
+            .envelope
+            .as_ref()
+            .filter(|e| !e.custom_line.is_empty())
+            .map(|e| e.custom_line.clone())
+            .unwrap_or_else(|| {
+                if !s.meter_note.is_empty() {
+                    s.meter_note.clone()
+                } else {
+                    "RAPL package".to_string()
+                }
+            });
+        let cpu_power_tile = telemetry_tile(
+            &t,
             "CPU PACKAGE",
-            crate::widgets::pill(
-                if s.cpu_w.is_some() { "Live" } else { "—" }.to_string(),
-                if s.cpu_w.is_some() { p.success_fg } else { p.sub },
-                if s.cpu_w.is_some() { p.success_bg } else { p.surface },
+            ui::status_pill(
+                if s.cpu_w.is_some() { "Live" } else { "—" },
+                if s.cpu_w.is_some() {
+                    Tone::Success
+                } else {
+                    Tone::Neutral
+                },
+                &t,
             ),
-            div().flex().flex_row().gap_3()
-                .child(crate::widgets::arc_gauge(s.cpu_w.unwrap_or(0.0) / 60.0, 0x14B8A6, p.surface))
+            div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap_2()
+                .child(widgets::arc_gauge_with_readout(
+                    s.cpu_w.unwrap_or(0.0) / 65.0,
+                    t.info.fg,
+                    t.surface_container_high,
+                    s.cpu_w
+                        .map(|w| format!("{w:.0} W"))
+                        .unwrap_or_else(|| "--".into()),
+                    Some("RAPL"),
+                    t.text_primary,
+                    t.text_muted,
+                ))
                 .child(
-                    div().flex().flex_col().gap_1().flex_1()
-                        .child(div().text_color(rgb(p.text)).child(
-                            s.cpu_w.map(|w| format!("Package {w:.0} W")).unwrap_or_else(|| "--".to_string()),
-                        ))
-                        .child(crate::widgets::sparkline(&s.cpu_power_history, 0.0, 60.0, 0x14B8A6)),
-                ),
-        ));
-        heroes.push(tile(
-            p,
-            "dGPU THERMAL / POWER",
-            crate::widgets::pill(
-                if s.dgpu_t.is_some() || s.dgpu_w.is_some() { "Live" } else { "Paused" }.to_string(),
-                if s.dgpu_t.is_some() || s.dgpu_w.is_some() { p.success_fg } else { p.sub },
-                if s.dgpu_t.is_some() || s.dgpu_w.is_some() { p.success_bg } else { p.surface },
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(rgb(t.text_secondary))
+                        .child(cpu_cap_note),
+                )
+                .child(widgets::sparkline(
+                    &s.cpu_power_history,
+                    0.0,
+                    65.0,
+                    t.info.fg,
+                )),
+        );
+
+        let dgpu_power_tile = telemetry_tile(
+            &t,
+            "dGPU POWER",
+            ui::status_pill(
+                if s.dgpu_w.is_some() { "Live" } else { "Paused" },
+                if s.dgpu_w.is_some() {
+                    Tone::Success
+                } else {
+                    Tone::Neutral
+                },
+                &t,
             ),
-            div().flex().flex_row().gap_3()
-                .child(crate::widgets::arc_gauge(s.dgpu_t.map(|t| t / 95.0).or_else(|| s.dgpu_w.map(|w| w / 120.0)).unwrap_or(0.0), 0xF59E0B, p.surface))
+            div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap_2()
+                .child(widgets::arc_gauge_with_readout(
+                    s.dgpu_w.unwrap_or(0.0) / 120.0,
+                    t.warning.fg,
+                    t.surface_container_high,
+                    s.dgpu_w
+                        .map(|w| format!("{w:.0} W"))
+                        .unwrap_or_else(|| "--".into()),
+                    Some(if s.dgpu_w.is_some() { "TGP" } else { "Gated" }),
+                    t.text_primary,
+                    t.text_muted,
+                ))
                 .child(
-                    div().flex().flex_col().gap_1().flex_1()
-                        .child(div().text_color(rgb(p.text)).child(format!(
-                            "{}{}",
-                            match (s.dgpu_t, s.dgpu_w) {
-                                (Some(t), Some(w)) => format!("{t:.0} °C · {w:.0} W"),
-                                (Some(t), None) => format!("{t:.0} °C"),
-                                (None, Some(w)) => format!("{w:.0} W"),
-                                (None, None) => format!("No reads while asleep{perf_gate}"),
-                            },
-                            if s.meter_note.is_empty() { String::new() } else { format!(" · {}", s.meter_note) },
-                        )))
-                        .child(crate::widgets::sparkline(&s.dgpu_temp_history, 30.0, 95.0, 0xF59E0B)),
-                ),
-        ));
-        // Hero tiles in responsive rows (2 on this window, 4 on wide).
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(rgb(t.text_secondary))
+                        .child(if s.dgpu_w.is_some() {
+                            "Active draw"
+                        } else {
+                            "No reads while asleep"
+                        }),
+                )
+                .child(widgets::sparkline(
+                    &s.dgpu_power_history,
+                    0.0,
+                    120.0,
+                    t.warning.fg,
+                )),
+        );
+
+        let heroes = vec![
+            cpu_temp_tile,
+            dgpu_temp_tile,
+            cpu_power_tile,
+            dgpu_power_tile,
+        ];
         let per_row = cols.max(1);
         let mut row = div().flex().flex_row().gap_3();
         let mut count = 0;
-        for t in heroes {
-            row = row.child(t);
+        for tile in heroes {
+            row = row.child(tile);
             count += 1;
             if count % per_row == 0 {
                 col = col.child(row);
@@ -945,153 +1331,319 @@ impl CenterApp {
         if count % per_row != 0 {
             col = col.child(row);
         }
-        // Fans.
-        let mut fan_tiles: Vec<Div> = Vec::new();
-        for (label, fan, show, hist) in [("CPU FAN", &s.cpu_fan, true, &s.cpu_fan_history), ("GPU FAN", &s.gpu_fan, s.show_gpu_fan, &s.gpu_fan_history)] {
+
+        // ── Budget Band (1 + 1 + 2 span: CPU Fan, GPU Fan, Power Envelope) ──
+        let mut budget_row = div().flex().flex_row().gap_3();
+        for (label, fan, show, hist) in [
+            ("CPU FAN", &s.cpu_fan, true, &s.cpu_fan_history),
+            ("GPU FAN", &s.gpu_fan, s.show_gpu_fan, &s.gpu_fan_history),
+        ] {
             if !show {
                 continue;
             }
-            let (pill, fg, bg) = match fan.rpm {
-                None => ("—", p.sub, p.surface),
-                Some(r) if r <= 0.0 => ("IDLE", p.sub, p.surface),
-                Some(r) if r >= 4000.0 => ("HIGH", p.warning_fg, p.warning_bg),
-                Some(_) => ("ACTIVE", p.success_fg, p.success_bg),
+            let (pill_lbl, tone) = match fan.rpm {
+                None => ("—", Tone::Neutral),
+                Some(r) if r <= 0.0 => ("IDLE", Tone::Neutral),
+                Some(r) if r >= 4000.0 => ("HIGH", Tone::Warning),
+                Some(_) => ("ACTIVE", Tone::Success),
             };
-            fan_tiles.push(tile(
-                p,
+            budget_row = budget_row.child(telemetry_tile(
+                &t,
                 label,
-                crate::widgets::pill(pill.to_string(), fg, bg),
-                div().flex().flex_row().gap_3()
-                    .child(crate::widgets::arc_gauge(fan.rpm.unwrap_or(0.0) / 6000.0, 0x38BDF8, p.surface))
+                ui::status_pill(pill_lbl, tone, &t),
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap_2()
+                    .child(widgets::arc_gauge_with_readout(
+                        fan.rpm.unwrap_or(0.0) / 6000.0,
+                        t.info.fg,
+                        t.surface_container_high,
+                        fan.rpm
+                            .map(|r| format!("{r:.0}"))
+                            .unwrap_or_else(|| "--".into()),
+                        Some("RPM"),
+                        t.text_primary,
+                        t.text_muted,
+                    ))
                     .child(
-                        div().flex().flex_col().gap_1().flex_1()
-                            .child(div().text_color(rgb(p.text)).child(
-                                fan.rpm.map(|r| format!("{r:.0} RPM")).unwrap_or_else(|| "--".to_string()),
-                            ))
-                            .child(div().text_color(rgb(p.sub)).child(fan.sub.clone()))
-                            .child(crate::widgets::sparkline(hist, 0.0, 6000.0, 0x38BDF8)),
-                    ),
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(rgb(t.text_secondary))
+                            .child(fan.sub.clone()),
+                    )
+                    .child(widgets::sparkline(hist, 0.0, 6000.0, t.info.fg)),
             ));
         }
-        // Fans row, then the wide power envelope beside them.
-        let mut fan_row = div().flex().flex_row().gap_3();
-        for t in fan_tiles {
-            fan_row = fan_row.child(t);
-        }
-        // Power envelope.
+
         if let Some(e) = s.envelope.clone() {
-            let env_tile = tile(
-                p,
-                &format!("POWER ENVELOPE · {}", e.ac_mode),
-                crate::widgets::pill(
-                    if e.gated { "CPU-only" } else { "Shared" }.to_string(),
-                    if e.gated { p.warning_fg } else { p.info_fg },
-                    if e.gated { p.warning_bg } else { p.info_bg },
-                ),
-                div().flex().flex_col().gap_2()
-                    .child(bar(p, e.cpu_w as f32 / e.max_w as f32, 0x14B8A6))
-                    .child(bar(p, e.gpu_w as f32 / e.max_w as f32, 0xF59E0B))
-                    .child(div().text_color(rgb(p.sub)).child(format!(
-                        "CPU {} W + GPU {} W = {} W cap (max {})",
-                        e.cpu_w, e.gpu_w, e.combined_w, e.max_w
-                    )))
-                    .child(div().text_color(rgb(p.sub)).child(e.sub.clone()))
-                    .child(if e.custom_line.is_empty() {
-                        div()
-                    } else {
-                        div().text_color(rgb(p.sub)).child(e.custom_line.clone())
-                    })
-                    .child(if e.battery_notice {
-                        div().text_color(rgb(p.err_text)).child(
-                            "Running on battery — firmware applies reduced battery power limits.".to_string(),
-                        )
-                    } else {
-                        div()
-                    }),
-            );
-            if cols >= 2 {
-                // Wide row: fans left, envelope spans the rest.
-                fan_row = fan_row.child(div().flex_1().child(env_tile));
-                col = col.child(fan_row);
+            let ac_tone = if e.battery_notice {
+                Tone::Warning
             } else {
-                col = col.child(fan_row);
-                col = col.child(env_tile);
+                Tone::Info
+            };
+            let mut env_body = div()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .child(widgets::power_envelope_bar(
+                    Some(e.cpu_w),
+                    Some(e.gpu_w),
+                    Some(e.combined_w),
+                    e.max_w,
+                    t.primary,
+                    e.gated,
+                    p,
+                ))
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .text_color(rgb(t.text_secondary))
+                        .child(e.sub.clone()),
+                );
+            if !e.custom_line.is_empty() {
+                env_body = env_body.child(
+                    div()
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(t.on_primary_container))
+                        .child(e.custom_line.clone()),
+                );
+            }
+            let env_card = ui::card(&t)
+                .flex_grow(2.0)
+                .flex_basis(px(0.0))
+                .min_w(px(320.0))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_size(px(11.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(t.text_muted))
+                                .child("POWER ENVELOPE"),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap_2()
+                                .child(ui::status_pill(e.ac_mode.clone(), ac_tone, &t))
+                                .child(ui::status_pill(
+                                    if e.gated { "CPU-only" } else { "Shared" },
+                                    if e.gated { Tone::Gated } else { Tone::Neutral },
+                                    &t,
+                                )),
+                        ),
+                )
+                .child(env_body);
+
+            if cols >= 2 {
+                budget_row = budget_row.child(env_card);
+                col = col.child(budget_row);
+            } else {
+                col = col.child(budget_row);
+                col = col.child(env_card);
             }
         } else {
-            col = col.child(fan_row);
-        }
-        // Quick cards row.
-        let mut quick: Vec<Div> = Vec::new();
-        quick.push(tile(
-            p,
-            &format!("DISCRETE GPU · Auto: {} ↗", if s.gpu_auto { "ON" } else { "OFF" }),
-            crate::widgets::pill(
-                s.gpu_status.clone(),
-                if s.gpu_status.starts_with("Asleep") { p.success_fg } else if s.gpu_status.starts_with("Off") { p.gated_fg } else if s.gpu_status.starts_with("Not Present") { p.sub } else { p.warning_fg },
-                if s.gpu_status.starts_with("Asleep") { p.success_bg } else if s.gpu_status.starts_with("Off") { p.gated_bg } else if s.gpu_status.starts_with("Not Present") { p.surface } else { p.warning_bg },
-            ),
-            div()
-                .id("dash-gpu")
-                .on_click(cx.listener(move |this, _e: &ClickEvent, _window, cx| {
-                    this.selected = 3;
-                    cx.notify();
-                }))
-                .child(div().text_color(rgb(p.sub)).child("Open GPU page →".to_string())),
-        ));
-        // Battery quick card.
-        if let Some(b) = s.battery_card.as_ref() {
-            quick.push(tile(
-                p,
-                &format!("BATTERY · {} · {} · {}", b.pct, b.health, b.cap),
-                crate::widgets::pill(b.rate.clone(), p.info_fg, p.info_bg),
-                div()
-                    .id("dash-battery")
-                    .on_click(cx.listener(move |this, _e: &ClickEvent, _window, cx| {
-                        this.selected = 1;
-                        this.battery.refresh();
-                        cx.notify();
-                    }))
-                    .child(
-                        div().flex().flex_col().gap_1()
-                            .child(bar(p, b.pct as f32 / 100.0, 0x10B981))
-                            .child(div().text_color(rgb(p.sub)).child(b.eta.clone())),
-                    ),
-            ));
-        }
-        // Keyboard quick card.
-        if let Some((hex, pct)) = s.kb_card.clone() {
-            quick.push(tile(
-                p,
-                &format!("KEYBOARD · {hex} · {pct}%"),
-                crate::widgets::pill("RGB".to_string(), p.active_text, p.active_bg),
-                div()
-                    .id("dash-keyboard")
-                    .on_click(cx.listener(move |this, _e: &ClickEvent, _window, cx| {
-                        this.selected = 2;
-                        cx.notify();
-                    }))
-                    .child(div().text_color(rgb(p.sub)).child("Open Keyboard page →".to_string())),
-            ));
-        }
-        {
-            let mut row = div().flex().flex_row().gap_3();
-            for q in quick {
-                row = row.child(q);
-            }
-            col = col.child(row);
+            col = col.child(budget_row);
         }
 
-        // Refresh row.
-        col = col.child(
-            div().id("dash-refresh").px_3().py_1().rounded_md()
-                .bg(rgb(p.surface)).text_color(rgb(p.text))
-                .on_click(cx.listener(move |this, _e: &ClickEvent, _window, cx| {
-                    this.dashboard.refresh(this.selected == 0);
-                    cx.notify();
-                }))
-                .child("Refresh telemetry".to_string()),
+        // ── Quick Hardware Strip (3-column row) ──
+        let mut quick_row = div().flex().flex_row().gap_3();
+
+        // 1. DISCRETE GPU
+        let gpu_tone = if s.gpu_status.starts_with("Asleep") {
+            Tone::Success
+        } else if s.gpu_status.starts_with("Off") {
+            Tone::Gated
+        } else if s.gpu_status.starts_with("Not Present") {
+            Tone::Neutral
+        } else {
+            Tone::Warning
+        };
+        quick_row = quick_row.child(
+            ui::card(&t)
+                .flex_1()
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_size(px(11.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(t.text_muted))
+                                .child("DISCRETE GPU"),
+                        )
+                        .child(ui::link_pill(
+                            "dash-gpu-auto",
+                            if s.gpu_auto { "Auto: ON" } else { "Auto: OFF" },
+                            &t,
+                            cx.listener(|this, _e: &ClickEvent, _window, cx| {
+                                this.navigate_to("automation:dgpu_gate", cx);
+                            }),
+                        )),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(ui::status_pill(s.gpu_status.clone(), gpu_tone, &t))
+                        .child(ui::link_pill(
+                            "dash-gpu-nav",
+                            "Details",
+                            &t,
+                            cx.listener(|this, _e: &ClickEvent, _window, cx| {
+                                this.navigate_to("gpu", cx);
+                            }),
+                        )),
+                ),
         );
 
+        // 2. BATTERY
+        if let Some(b) = s.battery_card.as_ref() {
+            quick_row = quick_row.child(
+                ui::card(&t)
+                    .flex_1()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(t.text_muted))
+                                    .child("BATTERY"),
+                            )
+                            .child(ui::link_pill(
+                                "dash-bat-care",
+                                "Care",
+                                &t,
+                                cx.listener(|this, _e: &ClickEvent, _window, cx| {
+                                    this.navigate_to("battery", cx);
+                                }),
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_baseline()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(px(18.0))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(rgb(t.text_primary))
+                                    .child(format!("{}%", b.pct)),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(rgb(t.text_secondary))
+                                    .child(format!("{} · {}", b.health, b.cap)),
+                            ),
+                    )
+                    .child(progress_bar(&t, b.pct as f32 / 100.0, t.success.fg))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .justify_between()
+                            .text_size(px(11.5))
+                            .text_color(rgb(t.text_secondary))
+                            .child(b.rate.clone())
+                            .child(b.eta.clone()),
+                    ),
+            );
+        }
+
+        // 3. KEYBOARD RGB
+        if let Some((hex, pct)) = s.kb_card.clone() {
+            let kb_col = parse_hex_rgb(&hex);
+            quick_row = quick_row.child(
+                ui::card(&t)
+                    .flex_1()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(t.text_muted))
+                                    .child("KEYBOARD RGB"),
+                            )
+                            .child(ui::link_pill(
+                                "dash-kb-studio",
+                                "Studio",
+                                &t,
+                                cx.listener(|this, _e: &ClickEvent, _window, cx| {
+                                    this.navigate_to("rgb", cx);
+                                }),
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .p(px(8.0))
+                                    .rounded(px(10.0))
+                                    .bg(rgb(t.surface_container_high))
+                                    .border_1()
+                                    .border_color(rgb(t.outline_variant))
+                                    .child(ui::icon("icons/keyboard.svg", 20.0, kb_col)),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(2.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(13.5))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(rgb(t.text_primary))
+                                            .child(format!("{hex} · {pct}%")),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.5))
+                                            .text_color(rgb(t.text_secondary))
+                                            .child("Active backlight"),
+                                    ),
+                            ),
+                    ),
+            );
+        }
+
+        col = col.child(quick_row);
         col
     }
 }
@@ -1112,17 +1664,26 @@ mod tests {
     #[test]
     fn gpu_status_matches_qt_branches() {
         let absent = JsonValue::obj(vec![("present", JsonValue::Bool(false))]);
-        assert_eq!(gpu_status_text(&absent, &JsonValue::Object(vec![])), "Not Present (iGPU)");
+        assert_eq!(
+            gpu_status_text(&absent, &JsonValue::Object(vec![])),
+            "Not Present (iGPU)"
+        );
         let gated = JsonValue::obj(vec![
             ("present", JsonValue::Bool(true)),
             ("gated", JsonValue::Bool(true)),
         ]);
-        assert_eq!(gpu_status_text(&gated, &JsonValue::Object(vec![])), "Off (0 W · Gated)");
+        assert_eq!(
+            gpu_status_text(&gated, &JsonValue::Object(vec![])),
+            "Off (0 W · Gated)"
+        );
         let asleep = JsonValue::obj(vec![
             ("present", JsonValue::Bool(true)),
             ("runtime_status", JsonValue::Str("suspended".into())),
         ]);
-        assert_eq!(gpu_status_text(&asleep, &JsonValue::Object(vec![])), "Asleep (D3cold)");
+        assert_eq!(
+            gpu_status_text(&asleep, &JsonValue::Object(vec![])),
+            "Asleep (D3cold)"
+        );
     }
 
     #[test]
@@ -1140,7 +1701,10 @@ mod tests {
     #[test]
     fn profiles_from_skips_bad_ids() {
         let items = vec![
-            JsonValue::obj(vec![("id", JsonValue::Int(2)), ("name", JsonValue::Str("P".into()))]),
+            JsonValue::obj(vec![
+                ("id", JsonValue::Int(2)),
+                ("name", JsonValue::Str("P".into())),
+            ]),
             JsonValue::obj(vec![("name", JsonValue::Str("noid".into()))]),
         ];
         assert_eq!(profiles_from(Some(&items)).len(), 1);
