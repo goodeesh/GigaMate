@@ -195,6 +195,12 @@ impl SettingsState {
         s
     }
 
+    /// Apply an updated config snapshot without blocking RPCs.
+    pub fn apply_config(&mut self, cfg: &JsonValue) {
+        self.config = cfg.clone();
+        self.disabled = disabled_from(&self.config);
+    }
+
     fn failed(err: String) -> Self {
         Self {
             config: JsonValue::Object(vec![]),

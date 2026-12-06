@@ -236,6 +236,17 @@ impl AutomationState {
             && caps.get_bool("has_battery_limit").unwrap_or(false);
 
         self.profiles = Self::discovered_profiles();
+        self.apply_config(&self.config.clone());
+        self.busy = busy;
+        self.handoff_armed = armed.0;
+        self.gate_armed = armed.1;
+        self.action_status = status;
+        self.notice = notice;
+    }
+
+    /// Apply an updated config snapshot without blocking RPCs.
+    pub fn apply_config(&mut self, cfg: &JsonValue) {
+        self.config = cfg.clone();
         let mode = self
             .config
             .get_str("ac_profile_mode")
@@ -264,16 +275,14 @@ impl AutomationState {
                 .collect(),
             _ => Vec::new(),
         };
-        self.cal_interval = self.config.get_i64("charge_calibration_interval_days").unwrap_or(30);
+        self.cal_interval = self
+            .config
+            .get_i64("charge_calibration_interval_days")
+            .unwrap_or(30);
         self.last_full_line = format!(
             "Last full charge calibration: {}",
             last_full_age(self.config.get_i64("last_full_charge_ts"))
         );
-        self.busy = busy;
-        self.handoff_armed = armed.0;
-        self.gate_armed = armed.1;
-        self.action_status = status;
-        self.notice = notice;
     }
 
     /// Cf. `_all_discovered_profiles` (+ `_enabled_discovered_profiles`).

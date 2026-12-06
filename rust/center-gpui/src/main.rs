@@ -595,14 +595,17 @@ impl CenterApp {
         .detach();
     }
 
-    /// Live telemetry poller: every 1.5 s fetch a snapshot off the UI thread
-    /// and repaint the visible dashboard.
+    /// Adaptive live telemetry poller: polls at 250 ms while a dGPU transition
+    /// or gate confirmation is active, and 1.5 s otherwise.
     fn start_polling(cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             let mut tick = 0u64;
+            let mut fast = false;
+            let mut last_cfg: Option<gigamate_common::json::JsonValue> = None;
             loop {
+                let sleep_ms = if fast { 250 } else { 1500 };
                 cx.background_executor()
-                    .timer(Duration::from_millis(1500))
+                    .timer(Duration::from_millis(sleep_ms))
                     .await;
                 tick += 1;
                 let fetch_caps = tick.is_multiple_of(5);
@@ -632,14 +635,32 @@ impl CenterApp {
                     .await;
                 let alive = this
                     .update(cx, |this, cx| {
+                        this.dashboard
+                            .apply_snapshot(snap.as_ref(), caps.as_ref(), limits.as_ref());
                         if let Some(ref s) = snap {
                             this.overlays.transition.apply_snapshot(s);
                             this.overlays.gate_confirm.apply_snapshot(s);
+                            if this.gpu.apply_snapshot(s) {
+                                this.sliders_dirty = true;
+                            }
+                            if this.battery.apply_snapshot(s) {
+                                this.sliders_dirty = true;
+                            }
+                            if this.rgb.apply_snapshot(s) {
+                                this.sliders_dirty = true;
+                            }
+                            if let Some(cfg) = s.get("config") {
+                                if last_cfg.as_ref() != Some(cfg) {
+                                    this.automation.apply_config(cfg);
+                                    this.settings.apply_config(cfg);
+                                    last_cfg = Some(cfg.clone());
+                                }
+                            }
                         }
-                        if this.selected == 0 {
-                            this.dashboard
-                                .apply_snapshot(snap.as_ref(), caps.as_ref(), limits.as_ref());
-                        }
+                        fast = this.overlays.transition.active
+                            || this.overlays.gate_confirm.open
+                            || this.gpu.transitioning
+                            || this.gpu.gate_busy;
                         // Keep kit theme in sync if settings changed theme_pref.
                         this.sync_theme(cx);
                         cx.notify();

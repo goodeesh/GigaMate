@@ -250,6 +250,22 @@ impl RgbState {
         self.preview_pct = Some(pct.clamp(5, 100));
     }
 
+    /// Apply a live daemon snapshot without blocking RPCs.
+    /// Returns `true` if color or brightness changed externally so slider &
+    /// hex input widgets can resync.
+    pub fn apply_snapshot(&mut self, snap: &JsonValue) -> bool {
+        let Some(cfg) = snap.get("config") else {
+            return false;
+        };
+        let prev_hex = effective_hex(&self.config);
+        let prev_pct = effective_pct(&self.config);
+        self.config = cfg.clone();
+        self.sync_unlink_notice(false);
+        let new_hex = effective_hex(&self.config);
+        let new_pct = effective_pct(&self.config);
+        self.preview_pct.is_none() && (new_hex != prev_hex || new_pct != prev_pct)
+    }
+
     /// Prepare local state and return `(patch, enabled, hex, pct)` for background RPC.
     pub fn prepare_commit_hex(&mut self, hex: &str) -> (Vec<(String, JsonValue)>, bool, String, i32) {
         let hex = hex.to_lowercase();

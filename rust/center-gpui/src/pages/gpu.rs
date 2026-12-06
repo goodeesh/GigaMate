@@ -332,12 +332,43 @@ impl GpuState {
                 return;
             }
         };
+        self.caps_fetch(false);
+        if recheck_gate {
+            self.gate_supported = self.caps.get_bool("dgpu_gate_supported").unwrap_or(false);
+        }
+        self.apply_snapshot(&snap);
+    }
+
+    /// Apply a live daemon snapshot without blocking RPCs.
+    /// Returns `true` if slider-backed values changed so slider widgets can resync.
+    pub fn apply_snapshot(&mut self, snap: &JsonValue) -> bool {
         if snap.get_bool("transition_running") == Some(true) {
             self.transitioning = true;
-            return;
+            return false;
         }
+        let was_transitioning = self.transitioning;
         self.transitioning = false;
+        if was_transitioning {
+            self.gate_busy = false;
+            self.gate_status.clear();
+        }
         self.load_error = None;
+
+        let tuning_dirty = !self.staged_list().is_empty();
+        let prev_sliders = (
+            self.cpu_unified,
+            self.cpu_stapm,
+            self.cpu_slow,
+            self.cpu_fast,
+            self.usbc_split,
+            self.usbc_buf,
+            self.uv,
+            self.max_cap,
+            self.mem,
+            self.norm_min,
+            self.norm_max,
+        );
+
         if let Some(cfg) = snap.get("config") {
             self.config = cfg.clone();
         }
@@ -345,10 +376,6 @@ impl GpuState {
             .get("dgpu")
             .cloned()
             .unwrap_or(JsonValue::Object(vec![]));
-        self.caps_fetch(false);
-        if recheck_gate {
-            self.gate_supported = self.caps.get_bool("dgpu_gate_supported").unwrap_or(false);
-        }
 
         // Wire snap_hybrid from snapshot.cpu_power or snapshot.capabilities.
         let cpu_power = snap
@@ -429,11 +456,26 @@ impl GpuState {
             .to_lowercase();
 
         self.sync_cpu_card();
-        self.sync_usbc(&snap);
-        self.sync_tuning();
+        self.sync_usbc(snap);
+        self.sync_tuning(tuning_dirty);
         if self.gate_busy {
             self.gate_status = format!("Switching dGPU power mode to {}…", self.gate_mode);
         }
+
+        let new_sliders = (
+            self.cpu_unified,
+            self.cpu_stapm,
+            self.cpu_slow,
+            self.cpu_fast,
+            self.usbc_split,
+            self.usbc_buf,
+            self.uv,
+            self.max_cap,
+            self.mem,
+            self.norm_min,
+            self.norm_max,
+        );
+        new_sliders != prev_sliders
     }
 
     fn refresh_acpi_warn(&mut self) {
@@ -811,15 +853,17 @@ impl GpuState {
             .unwrap_or_else(|| self.hw.get_bool("auto").unwrap_or(true))
     }
 
-    fn sync_tuning(&mut self) {
+    fn sync_tuning(&mut self, preserve_staged: bool) {
         let gated = self.gated;
         let auto = self.tuning_auto();
         let (en, off) = self.tuning_cfg("dgpu_undervolt_offset_mhz", "dgpu_undervolt_enabled");
-        self.uv = if en {
-            off.clamp(0, DGPU_MAX_OFFSET_MHZ)
-        } else {
-            0
-        };
+        if !preserve_staged {
+            self.uv = if en {
+                off.clamp(0, DGPU_MAX_OFFSET_MHZ)
+            } else {
+                0
+            };
+        }
         let hw_off = self.hw_i64("offset_mhz");
         let idle_cleared = self.hw.get_bool("idle_cleared").unwrap_or(false);
         self.uv_status = if gated {
@@ -853,12 +897,14 @@ impl GpuState {
 
         let (men, want) = self.tuning_cfg("dgpu_max_clock_mhz", "dgpu_max_clock_enabled");
         let applied_max = self.hw_i64("applied_max").unwrap_or(0);
-        if men && want > 0 {
-            self.max_cap = want.clamp(self.norm_min.min(want), self.norm_max.max(want));
-        } else {
-            self.max_cap = self.norm_max;
+        if !preserve_staged {
+            if men && want > 0 {
+                self.max_cap = want.clamp(self.norm_min.min(want), self.norm_max.max(want));
+            } else {
+                self.max_cap = self.norm_max;
+            }
+            self.max_enabled = men && want > 0;
         }
-        self.max_enabled = men && want > 0;
         self.max_status = if gated {
             if men && want > 0 {
                 if auto {
@@ -890,11 +936,13 @@ impl GpuState {
         let api = self.hw.get_bool("mem_offset_api").unwrap_or(false)
             || (self.hw.get_bool("supported").unwrap_or(false) && (gated || !self.awake));
         self.mem_supported = api;
-        self.mem = if menb {
-            mwant.clamp(DGPU_MEM_OFFSET_MIN, DGPU_MEM_OFFSET_MAX)
-        } else {
-            0
-        };
+        if !preserve_staged {
+            self.mem = if menb {
+                mwant.clamp(DGPU_MEM_OFFSET_MIN, DGPU_MEM_OFFSET_MAX)
+            } else {
+                0
+            };
+        }
         self.mem_status = if !api && !(gated && menb && mwant != 0) {
             String::new()
         } else if gated {

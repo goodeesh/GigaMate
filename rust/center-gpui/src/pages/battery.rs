@@ -122,8 +122,14 @@ impl BatteryState {
             Ok(v) if v.get_bool("ok") == Some(true) => v,
             _ => return,
         };
+        self.apply_snapshot(&snap);
+    }
+
+    /// Apply a live daemon snapshot without blocking RPCs.
+    /// Returns `true` if `slider_val` changed so `battery_limit_slider` can resync.
+    pub fn apply_snapshot(&mut self, snap: &JsonValue) -> bool {
         if snap.get_bool("transition_running") == Some(true) {
-            return;
+            return false;
         }
         let cfg = snap
             .get("config")
@@ -133,8 +139,12 @@ impl BatteryState {
             .get("battery")
             .cloned()
             .unwrap_or(JsonValue::Object(vec![]));
-        self.limit_feedback = None;
+        let prev_slider = self.slider_val;
+        if !self.busy {
+            self.limit_feedback = None;
+        }
         self.apply(&cfg, &bat);
+        self.slider_val != prev_slider
     }
 
     /// Recompute all display lines from config + battery, cf. `_apply_snapshot`.
