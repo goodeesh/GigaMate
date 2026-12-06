@@ -1994,7 +1994,7 @@ impl CenterApp {
                                         .child("From"),
                                 )
                                 .child(
-                                    ui::mono().w(px(110.0)).child(
+                                    ui::mono().w(px(84.0)).child(
                                         Select::new(&self.lights_off_start_select)
                                             .disabled(!lights_on),
                                     ),
@@ -2018,7 +2018,7 @@ impl CenterApp {
                                         .child("Until"),
                                 )
                                 .child(
-                                    ui::mono().w(px(110.0)).child(
+                                    ui::mono().w(px(84.0)).child(
                                         Select::new(&self.lights_off_end_select)
                                             .disabled(!lights_on),
                                     ),
@@ -2135,7 +2135,7 @@ impl CenterApp {
                         )
                         .child(
                             div()
-                                .w(px(160.0))
+                                .w(px(108.0))
                                 .child(
                                     Select::new(&self.auto_cal_interval_select)
                                         .disabled(!cal_auto),
