@@ -903,14 +903,14 @@ impl CenterApp {
                                         this.settings.action_error = None;
                                         set_cfg_key(
                                             &mut this.settings.config,
-                                            "theme",
+                                            "ui_theme",
                                             JsonValue::Str(pref.clone()),
                                         );
                                         this.sync_theme(cx);
                                         cx.notify();
                                         Self::settings_patch_bg(
                                             cx,
-                                            vec![("theme".to_string(), JsonValue::Str(pref))],
+                                            vec![("ui_theme".to_string(), JsonValue::Str(pref))],
                                         );
                                     });
                                 },
