@@ -386,12 +386,6 @@ pub fn decide(inputs: &PolicyInputs, state: &mut PolicyState) -> Vec<PolicyActio
     {
         state.boot_prompted = true;
         state.last_attempt_at = inputs.now;
-        if inputs.holders.is_empty() {
-            out.push(PolicyAction::GateOff {
-                requested_by: "watcher_boot".to_string(),
-            });
-            return done(out, inputs);
-        }
         if inputs.has_display_session && awaiting_confirm_at == 0.0 {
             out.push(PolicyAction::SpawnConfirm {
                 trigger: "boot_battery".to_string(),
@@ -406,6 +400,12 @@ pub fn decide(inputs: &PolicyInputs, state: &mut PolicyState) -> Vec<PolicyActio
                 "awaiting_confirmation",
                 Some(WAIT_CONFIRM_MSG),
             ));
+            return done(out, inputs);
+        }
+        if inputs.holders.is_empty() && !inputs.has_display_session {
+            out.push(PolicyAction::GateOff {
+                requested_by: "watcher_boot".to_string(),
+            });
             return done(out, inputs);
         }
     }
