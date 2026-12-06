@@ -1189,6 +1189,13 @@ impl CenterApp {
     ) {
         let needs_battery_gate_confirm =
             (mode == "eco" || mode == "auto") && !self.gpu.ac_online && !self.gpu.gated;
+        if needs_battery_gate_confirm {
+            self.overlays.gate_confirm.pending_mode = Some(mode);
+            self.overlays.gate_confirm.accept_disclaimer = accept_disclaimer;
+            let holders = self.gpu.holders.clone();
+            self.open_gate_confirm_dialog(holders, Vec::new(), cx);
+            return;
+        }
         let gated_now = self.gpu.gated;
         self.gpu.gate_busy = true;
         self.gpu.gate_status = format!("Switching dGPU power mode to {mode}…");
@@ -1214,7 +1221,7 @@ impl CenterApp {
                     format!("{mode}|false")
                 }
             },
-            move |this, cx, out| {
+            move |this, _cx, out| {
                 this.gpu.gate_busy = false;
                 let (mode, ok) = out
                     .split_once('|')
@@ -1228,10 +1235,6 @@ impl CenterApp {
                 };
                 this.gpu.refresh(false);
                 this.sliders_dirty = true;
-                if ok && needs_battery_gate_confirm {
-                    let holders = this.gpu.holders.clone();
-                    this.open_gate_confirm_dialog(holders, Vec::new(), cx);
-                }
             },
         );
     }

@@ -108,11 +108,25 @@ pub struct DgpuGateConfirmState {
     pub displays: Vec<String>,
     pub holders: Vec<String>,
     pub message: String,
+    pub pending_mode: Option<String>,
+    pub accept_disclaimer: bool,
 }
 
 impl DgpuGateConfirmState {
     /// Update gate-confirmation prompt from a daemon `snapshot` payload if pending.
     pub fn apply_snapshot(&mut self, snap: &JsonValue) {
+        if self.open
+            && snap
+                .get("dgpu")
+                .and_then(|d| d.get_bool("gated"))
+                .unwrap_or(false)
+        {
+            self.open = false;
+            self.busy = false;
+            self.pending_mode = None;
+            self.accept_disclaimer = false;
+            return;
+        }
         let gate = snap
             .get("dgpu_gate_prompt")
             .or_else(|| snap.get("dgpu").and_then(|d| d.get("gate_prompt")));
@@ -389,12 +403,16 @@ impl CenterApp {
             "Cutting the discrete GPU power rail now while on battery. Confirm to power off the dGPU."
                 .to_string()
         };
+        let pending_mode = self.overlays.gate_confirm.pending_mode.clone();
+        let accept_disclaimer = self.overlays.gate_confirm.accept_disclaimer;
         self.overlays.gate_confirm = DgpuGateConfirmState {
             open: true,
             busy: false,
             displays,
             holders,
             message,
+            pending_mode,
+            accept_disclaimer,
         };
         cx.notify();
     }
@@ -761,13 +779,30 @@ impl CenterApp {
                 cx.listener(move |this, _, _, cx| {
                     this.overlays.gate_confirm.busy = true;
                     let close_apps = !this.overlays.gate_confirm.holders.is_empty();
+                    let pending_mode = this.overlays.gate_confirm.pending_mode.take();
+                    let accept_disclaimer = this.overlays.gate_confirm.accept_disclaimer;
+                    this.overlays.gate_confirm.accept_disclaimer = false;
                     cx.notify();
                     let act = action_name.to_string();
                     jobs::run_background(
                         cx,
-                        move || match ipc::gpu_gate_confirm(&act, close_apps) {
-                            Ok(_) => String::new(),
-                            Err(e) => e,
+                        move || {
+                            if let Some(mode) = pending_mode {
+                                let mut patch = vec![("dgpu_power_mode", JsonValue::Str(mode))];
+                                if accept_disclaimer {
+                                    patch.push((
+                                        "dgpu_gate_disclaimer_accepted",
+                                        JsonValue::Bool(true),
+                                    ));
+                                }
+                                if let Err(e) = ipc::patch_config(&patch) {
+                                    return e;
+                                }
+                            }
+                            match ipc::gpu_gate_confirm(&act, close_apps) {
+                                Ok(_) => String::new(),
+                                Err(e) => e,
+                            }
                         },
                         |this, _cx, err| {
                             this.overlays.gate_confirm.busy = false;
