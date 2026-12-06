@@ -1014,13 +1014,19 @@ pub(crate) fn handle_rpc(rt: &mut Runtime, cmd: &str, payload: &JsonValue) -> St
             Err(err) => err_response(err),
         },
         "gpu.gate.confirm" => match payload.get_str("action") {
-            Some("off") => match rt.dgpu.request_gate_off(false, &rt.acpi) {
-                Ok(val) => {
-                    rt.reload_config();
-                    ok_object(val)
+            Some("off") => {
+                let close_apps = payload
+                    .get_bool("close_apps")
+                    .or_else(|| payload.get_bool("force"))
+                    .unwrap_or(false);
+                match rt.dgpu.request_gate_off(close_apps, &rt.acpi) {
+                    Ok(val) => {
+                        rt.reload_config();
+                        ok_object(val)
+                    }
+                    Err(err) => err_response(err),
                 }
-                Err(err) => err_response(err),
-            },
+            }
             Some("on") => match rt.dgpu.request_gate_on() {
                 Ok(val) => {
                     rt.reload_config();

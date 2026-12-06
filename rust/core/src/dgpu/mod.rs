@@ -366,6 +366,30 @@ fn opt_json(value: Option<&str>) -> Json {
     }
 }
 
+fn write_transition_state(
+    kind: &str,
+    phase: &str,
+    detail: Option<&str>,
+    running: bool,
+    error: Option<&str>,
+    started_at: f64,
+) {
+    let now = wall_now();
+    let rec = Json::Obj(vec![
+        ("kind".into(), Json::Str(kind.into())),
+        ("phase".into(), Json::Str(phase.into())),
+        ("detail".into(), opt_json(detail)),
+        ("running".into(), Json::Bool(running)),
+        ("mode".into(), Json::Null),
+        ("requested_by".into(), Json::Str("core".into())),
+        ("error".into(), opt_json(error)),
+        ("pid".into(), Json::Num(std::process::id() as i64)),
+        ("started_at".into(), Json::Float(started_at)),
+        ("updated_at".into(), Json::Float(now)),
+    ]);
+    let _ = world::write_atomic(&world::transition_state_path(), &rec.render());
+}
+
 /// Mirror of `dgpu_gate._publish_policy` (sorted keys via `Json::Obj`).
 fn publish_policy(mode: &str, pending_off: bool, reason: Option<&str>, error: Option<&str>) {
     let obj = Json::Obj(vec![
@@ -711,10 +735,15 @@ impl DgpuCoordinator {
         // Publish running=true immediately so UI snapshot/overlay sees it
         // within milliseconds, even before the worker thread enters gate_actions.
         let (kind_str, phase, detail) = match &kind {
+            GateKind::Off { .. } if close_holders => (
+                "off",
+                "closing",
+                "Closing apps using the discrete GPU…",
+            ),
             GateKind::Off { .. } => (
                 "off",
                 "cutting",
-                "Cutting the dGPU power rail (closing GPU users and audio units)…",
+                "Cutting the dGPU power rail…",
             ),
             GateKind::On { .. } => (
                 "on",
@@ -722,20 +751,8 @@ impl DgpuCoordinator {
                 "Restoring the dGPU power rail and rescanning PCI…",
             ),
         };
-        let now = wall_now();
-        let initial = Json::Obj(vec![
-            ("kind".into(), Json::Str(kind_str.into())),
-            ("phase".into(), Json::Str(phase.into())),
-            ("detail".into(), Json::Str(detail.into())),
-            ("running".into(), Json::Bool(true)),
-            ("mode".into(), Json::Null),
-            ("requested_by".into(), Json::Str("core".into())),
-            ("error".into(), Json::Null),
-            ("pid".into(), Json::Num(std::process::id() as i64)),
-            ("started_at".into(), Json::Float(now)),
-            ("updated_at".into(), Json::Float(now)),
-        ]);
-        let _ = world::write_atomic(&world::transition_state_path(), &initial.render());
+        let started_at = wall_now();
+        write_transition_state(kind_str, phase, Some(detail), true, None, started_at);
 
         let (tx, rx) = mpsc::channel();
         let wake = self.wake.clone();
@@ -744,7 +761,97 @@ impl DgpuCoordinator {
             .name("gigamate-dgpu-gate".into())
             .spawn(move || {
                 let result = match &kind {
-                    GateKind::Off { .. } => gate_actions::gate_off(allow_active, close_holders),
+                    GateKind::Off { .. } => {
+                        if close_holders {
+                            write_transition_state(
+                                "off",
+                                "closing",
+                                Some("Closing apps using the discrete GPU…"),
+                                true,
+                                None,
+                                started_at,
+                            );
+                            let my_uid = world::uid();
+                            let my_pid = std::process::id();
+                            let holders = list_gpu_holder_processes();
+                            if !holders.is_empty() {
+                                for h in &holders {
+                                    if h.uid == my_uid
+                                        && !h.protected
+                                        && h.pid > 1
+                                        && h.pid != my_pid
+                                    {
+                                        unsafe {
+                                            libc::kill(h.pid as libc::pid_t, libc::SIGTERM);
+                                        }
+                                    }
+                                }
+                                let deadline = Instant::now() + Duration::from_secs(6);
+                                while Instant::now() < deadline {
+                                    if list_gpu_holder_processes().is_empty() {
+                                        break;
+                                    }
+                                    std::thread::sleep(Duration::from_millis(250));
+                                }
+                            }
+                        }
+
+                        let mut ready_to_cut = true;
+                        if !allow_active {
+                            if let Some(bdf) = world::dgpu_bdf() {
+                                if let Some(st) = pci_runtime_status(&bdf) {
+                                    if st != "suspended" {
+                                        write_transition_state(
+                                            "off",
+                                            "waiting_sleep",
+                                            Some("Waiting for discrete GPU to enter D3cold sleep…"),
+                                            true,
+                                            None,
+                                            started_at,
+                                        );
+                                        let deadline = Instant::now() + Duration::from_secs(15);
+                                        let mut suspended = false;
+                                        while Instant::now() < deadline {
+                                            if pci_runtime_status(&bdf).as_deref()
+                                                == Some("suspended")
+                                            {
+                                                suspended = true;
+                                                break;
+                                            }
+                                            std::thread::sleep(Duration::from_millis(250));
+                                        }
+                                        if !suspended {
+                                            ready_to_cut = false;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if !ready_to_cut {
+                            let err = "dGPU did not enter D3cold sleep; not cutting the power rail"
+                                .to_string();
+                            write_transition_state(
+                                "off",
+                                "failed",
+                                None,
+                                false,
+                                Some(&err),
+                                started_at,
+                            );
+                            Err(err)
+                        } else {
+                            write_transition_state(
+                                "off",
+                                "cutting",
+                                Some("Cutting the dGPU power rail…"),
+                                true,
+                                None,
+                                started_at,
+                            );
+                            gate_actions::gate_off(allow_active, false)
+                        }
+                    }
                     GateKind::On { .. } => gate_actions::gate_on(),
                 };
                 let _ = tx.send(GateCompletion { kind, result });
@@ -885,7 +992,7 @@ impl DgpuCoordinator {
 
     pub fn request_gate_off(
         &mut self,
-        force: bool,
+        close_apps: bool,
         _acpi: &AcpiController,
     ) -> Result<JsonValue, String> {
         if !self.has_dgpu {
@@ -894,15 +1001,13 @@ impl DgpuCoordinator {
         if world::dgpu_bdf().map(|b| gpu_wedged(&b)).unwrap_or(false) {
             return Err("dGPU looks wedged; not cutting the rail".to_string());
         }
-        if !force {
-            if let Some(bdf) = world::dgpu_bdf() {
-                let displays = world::dgpu_displays(&bdf);
-                if !displays.is_empty() {
-                    return Err(format!(
-                        "Cannot power off dGPU while display output is connected ({}).",
-                        displays.join(", ")
-                    ));
-                }
+        if let Some(bdf) = world::dgpu_bdf() {
+            let displays = world::dgpu_displays(&bdf);
+            if !displays.is_empty() {
+                return Err(format!(
+                    "Cannot power off dGPU while display output is connected ({}).",
+                    displays.join(", ")
+                ));
             }
         }
         let cfg = config_store::load_config();
@@ -916,7 +1021,7 @@ impl DgpuCoordinator {
         };
         // Non-blocking: spawn worker thread so gigamate-core stays responsive
         // and Center shows its TransitionOverlay loading spinner immediately.
-        self.spawn_gate_worker(kind, force, force)?;
+        self.spawn_gate_worker(kind, false, close_apps)?;
         Ok(JsonValue::obj(vec![
             ("started", JsonValue::Bool(true)),
             ("transition_running", JsonValue::Bool(true)),

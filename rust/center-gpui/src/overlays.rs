@@ -61,19 +61,31 @@ impl TransitionOverlayState {
                 .and_then(|t| t.get_str("origin").or_else(|| t.get_str("target")))
                 .unwrap_or("dGPU Power Transition")
                 .to_string();
-            let raw_phase = tr
-                .and_then(|t| t.get_str("phase").or_else(|| t.get_str("status")))
-                .unwrap_or("Switching discrete GPU power state…");
-            self.phase = match raw_phase.trim().to_ascii_lowercase().as_str() {
-                "cutting" | "off" | "powering_off" => {
-                    "Cutting discrete GPU power rail…".to_string()
+            let detail = tr
+                .and_then(|t| t.get_str("detail"))
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            self.phase = if let Some(detail) = detail {
+                detail.to_string()
+            } else {
+                let raw_phase = tr
+                    .and_then(|t| t.get_str("phase").or_else(|| t.get_str("status")))
+                    .unwrap_or("Switching discrete GPU power state…");
+                match raw_phase.trim().to_ascii_lowercase().as_str() {
+                    "closing" => "Closing apps using the discrete GPU…".to_string(),
+                    "waiting_sleep" => {
+                        "Waiting for discrete GPU to enter D3cold sleep…".to_string()
+                    }
+                    "cutting" | "off" | "powering_off" => {
+                        "Cutting discrete GPU power rail…".to_string()
+                    }
+                    "waking" | "on" | "powering_on" => {
+                        "Waking discrete GPU power rail…".to_string()
+                    }
+                    "unbinding" | "unbind" => "Unbinding NVIDIA driver…".to_string(),
+                    "rebinding" | "rebind" => "Rebinding NVIDIA driver…".to_string(),
+                    _ => raw_phase.to_string(),
                 }
-                "waking" | "on" | "powering_on" => {
-                    "Waking discrete GPU power rail…".to_string()
-                }
-                "unbinding" | "unbind" => "Unbinding NVIDIA driver…".to_string(),
-                "rebinding" | "rebind" => "Rebinding NVIDIA driver…".to_string(),
-                _ => raw_phase.to_string(),
             };
             self.elapsed_secs = tr
                 .and_then(|t| t.get_i64("elapsed_secs").or_else(|| t.get_i64("elapsed")))
@@ -112,12 +124,25 @@ pub struct DgpuGateConfirmState {
     pub accept_disclaimer: bool,
 }
 
+fn gate_confirm_message(displays: &[String], holders: &[String]) -> String {
+    if !displays.is_empty() {
+        "An external display is wired directly to the discrete GPU.".to_string()
+    } else if !holders.is_empty() {
+        "Applications are currently using the discrete GPU. Close them before cutting power."
+            .to_string()
+    } else {
+        "Cutting the discrete GPU power rail now while on battery. Confirm to power off the dGPU."
+            .to_string()
+    }
+}
+
 impl DgpuGateConfirmState {
-    /// Update gate-confirmation prompt from a daemon `snapshot` payload if pending.
+    /// Update gate-confirmation prompt from a daemon `snapshot` payload if pending
+    /// or refresh live displays/holders while the dialog is open.
     pub fn apply_snapshot(&mut self, snap: &JsonValue) {
+        let dgpu = snap.get("dgpu");
         if self.open
-            && snap
-                .get("dgpu")
+            && dgpu
                 .and_then(|d| d.get_bool("gated"))
                 .unwrap_or(false)
         {
@@ -127,9 +152,33 @@ impl DgpuGateConfirmState {
             self.accept_disclaimer = false;
             return;
         }
+
+        if self.open {
+            if let Some(d) = dgpu {
+                let mut changed = false;
+                if let Some(d_val) = d.get("displays") {
+                    let live_displays = parse_display_list(Some(d_val));
+                    if live_displays != self.displays {
+                        self.displays = live_displays;
+                        changed = true;
+                    }
+                }
+                if let Some(h_val) = d.get("holders") {
+                    let live_holders = parse_holder_list(Some(h_val));
+                    if live_holders != self.holders {
+                        self.holders = live_holders;
+                        changed = true;
+                    }
+                }
+                if changed {
+                    self.message = gate_confirm_message(&self.displays, &self.holders);
+                }
+            }
+        }
+
         let gate = snap
             .get("dgpu_gate_prompt")
-            .or_else(|| snap.get("dgpu").and_then(|d| d.get("gate_prompt")));
+            .or_else(|| dgpu.and_then(|d| d.get("gate_prompt")));
         let Some(g) = gate else {
             return;
         };
@@ -139,47 +188,22 @@ impl DgpuGateConfirmState {
             return;
         }
         self.open = true;
-        self.displays = g
-            .get("displays")
-            .and_then(|v| match v {
-                JsonValue::Array(arr) => Some(arr),
-                _ => None,
-            })
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|v| match v {
-                        JsonValue::Str(s) => Some(s.clone()),
-                        _ => None,
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        self.holders = g
-            .get("holders")
-            .and_then(|v| match v {
-                JsonValue::Array(arr) => Some(arr),
-                _ => None,
-            })
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|v| match v {
-                        JsonValue::Str(s) => Some(s.clone()),
-                        _ => {
-                            let name = v.get_str("name").or_else(|| v.get_str("comm"))?;
-                            let pid = v.get_i64("pid");
-                            Some(match pid {
-                                Some(p) => format!("{name} (PID {p})"),
-                                None => name.to_string(),
-                            })
-                        }
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        let mut displays = parse_display_list(g.get("displays"));
+        if displays.is_empty() {
+            displays = parse_display_list(dgpu.and_then(|d| d.get("displays")));
+        }
+        let mut holders = parse_holder_list(g.get("holders"));
+        if holders.is_empty() {
+            holders = parse_holder_list(dgpu.and_then(|d| d.get("holders")));
+        }
+        self.displays = displays;
+        self.holders = holders;
         self.message = g
             .get_str("message")
-            .unwrap_or("The discrete GPU is currently in use.")
-            .to_string();
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| gate_confirm_message(&self.displays, &self.holders));
     }
 }
 
@@ -394,15 +418,7 @@ impl CenterApp {
         displays: Vec<String>,
         cx: &mut Context<Self>,
     ) {
-        let message = if !displays.is_empty() {
-            "An external display is wired directly to the discrete GPU.".to_string()
-        } else if !holders.is_empty() {
-            "Applications are currently using the discrete GPU. Close them before cutting power."
-                .to_string()
-        } else {
-            "Cutting the discrete GPU power rail now while on battery. Confirm to power off the dGPU."
-                .to_string()
-        };
+        let message = gate_confirm_message(&displays, &holders);
         let pending_mode = self.overlays.gate_confirm.pending_mode.clone();
         let accept_disclaimer = self.overlays.gate_confirm.accept_disclaimer;
         self.overlays.gate_confirm = DgpuGateConfirmState {
@@ -1087,7 +1103,12 @@ fn parse_display_list(val: Option<&JsonValue>) -> Vec<String> {
     arr.iter()
         .filter_map(|v| match v {
             JsonValue::Str(s) if !s.trim().is_empty() => Some(s.clone()),
-            _ => None,
+            _ => v
+                .get_str("name")
+                .or_else(|| v.get_str("connector"))
+                .or_else(|| v.get_str("label"))
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_string),
         })
         .collect()
 }
