@@ -46,29 +46,32 @@ pub fn highlight_row(
     highlighted: bool,
     t: &ThemeTokens,
 ) -> impl IntoElement {
-    if !highlighted {
-        return div().w_full().child(child).into_any_element();
-    }
-    let base: Hsla = rgb(t.primary).into();
-    div()
+    let base_row = div()
         .w_full()
         .rounded(px(10.0))
         .px(px(8.0))
         .py(px(6.0))
         .border_1()
-        .child(child)
+        .border_color(gpui::transparent_black())
+        .child(child);
+    if !highlighted {
+        return base_row.into_any_element();
+    }
+    let base: Hsla = rgb(t.primary).into();
+    base_row
         .with_animation(
             id,
-            Animation::new(Duration::from_millis(1400)),
+            Animation::new(Duration::from_millis(1600)),
             move |el, delta| {
-                let pulse = (delta * 2.0 * std::f32::consts::PI * 2.0).sin().abs()
-                    * (1.0 - delta * 0.25);
+                // Exactly two slow, smooth glow pulses over 1.6s.
+                let pulse = (delta * 2.0 * std::f32::consts::PI).sin().abs()
+                    * (1.0 - delta * 0.2);
                 let border_color = Hsla {
-                    a: 0.15 + 0.80 * pulse,
+                    a: 0.12 + 0.80 * pulse,
                     ..base
                 };
                 let bg_color = Hsla {
-                    a: 0.03 + 0.16 * pulse,
+                    a: 0.02 + 0.16 * pulse,
                     ..base
                 };
                 el.border_color(border_color).bg(bg_color)
