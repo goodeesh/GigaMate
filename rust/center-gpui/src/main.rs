@@ -1170,8 +1170,20 @@ impl CenterApp {
                     )
             }))
             .child(div().flex_1())
-            // Bottom Daemon ON/OFF compact rounded footer pill.
-            .child(
+            // Bottom Daemon ON/OFF/Loading compact rounded footer pill.
+            .child({
+                let (pill_bg, pill_border, pill_fg, pill_label) = if self.hydrating {
+                    (
+                        t.surface_container_high,
+                        t.outline_variant,
+                        t.text_muted,
+                        "…",
+                    )
+                } else if daemon_ok {
+                    (t.success.container, t.success.border, t.success.fg, "ON")
+                } else {
+                    (t.error.container, t.error.border, t.error.fg, "OFF")
+                };
                 div()
                     .flex()
                     .flex_row()
@@ -1181,36 +1193,24 @@ impl CenterApp {
                     .px(px(12.0))
                     .py(px(4.0))
                     .rounded(px(999.0))
-                    .bg(rgb(if daemon_ok {
-                        t.success.container
-                    } else {
-                        t.error.container
-                    }))
+                    .bg(rgb(pill_bg))
                     .border_1()
-                    .border_color(rgb(if daemon_ok {
-                        t.success.border
-                    } else {
-                        t.error.border
-                    }))
+                    .border_color(rgb(pill_border))
                     .child(
                         div()
                             .w(px(6.0))
                             .h(px(6.0))
                             .rounded_full()
-                            .bg(rgb(if daemon_ok { t.success.fg } else { t.error.fg })),
+                            .bg(rgb(pill_fg)),
                     )
                     .child(
                         div()
                             .text_size(px(10.5))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(if daemon_ok {
-                                t.success.fg
-                            } else {
-                                t.error.fg
-                            }))
-                            .child(if daemon_ok { "ON" } else { "OFF" }),
-                    ),
-            )
+                            .text_color(rgb(pill_fg))
+                            .child(pill_label),
+                    )
+            })
     }
 
     fn render_page(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
