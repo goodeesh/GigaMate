@@ -1826,6 +1826,19 @@ fn register_desktop_shortcut(action: &str, title: &str, cmd: &str, combo: &str) 
                         "org.kde.kglobalaccel",
                         "/kglobalaccel",
                         "org.kde.KGlobalAccel",
+                        "unregister",
+                        "ss",
+                        &desktop_file,
+                        "_launch",
+                    ])
+                    .status();
+                let _ = Command::new("busctl")
+                    .args([
+                        "--user",
+                        "call",
+                        "org.kde.kglobalaccel",
+                        "/kglobalaccel",
+                        "org.kde.KGlobalAccel",
                         "doRegister",
                         "as",
                         "4",
@@ -1852,7 +1865,7 @@ fn register_desktop_shortcut(action: &str, title: &str, cmd: &str, combo: &str) 
                         title,
                         "1",
                         &key_str,
-                        "4", // SetPresent | NoAutoloading
+                        "3", // SetPresent (1) | NoAutoloading (2)
                     ])
                     .status();
             }
