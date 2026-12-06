@@ -13,12 +13,15 @@
 
 use std::time::Duration;
 
-use gpui::{div, prelude::*, rgb, ClickEvent, ClipboardItem, Context, Div, ElementId, Window};
+use gpui::{div, prelude::*, px, rgb, ClickEvent, ClipboardItem, Context, Div, ElementId, FontWeight, Window};
 use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::checkbox::Checkbox;
 use gigamate_common::json::JsonValue;
 
 use crate::ipc;
 use crate::jobs::run_background;
+use crate::theme::Tone;
+use crate::ui::{self, ButtonVariant};
 use crate::CenterApp;
 
 /// Canonical profile names, cf. `PROFILE_NAMES` in `constants.py`.
@@ -818,8 +821,41 @@ fn kv_row(label: String, value: String, p: crate::Palette) -> impl IntoElement {
         .child(div().text_color(rgb(p.text)).child(value))
 }
 
+fn set_cfg_key(obj: &mut JsonValue, key: &str, val: JsonValue) {
+    if let JsonValue::Object(entries) = obj {
+        if let Some((_, v)) = entries.iter_mut().find(|(k, _)| k == key) {
+            *v = val;
+        } else {
+            entries.push((key.to_string(), val));
+        }
+    }
+}
+
 impl CenterApp {
+    /// Patch settings config off the UI thread via `jobs::run_background`.
+    fn settings_patch_bg(cx: &mut Context<Self>, entries: Vec<(String, JsonValue)>) {
+        run_background(
+            cx,
+            move || {
+                let refs: Vec<(&str, JsonValue)> = entries
+                    .iter()
+                    .map(|(k, v)| (k.as_str(), v.clone()))
+                    .collect();
+                match ipc::patch_config(&refs) {
+                    Ok(_) => String::new(),
+                    Err(e) => e,
+                }
+            },
+            |this, _cx, err| {
+                if !err.is_empty() {
+                    this.settings.action_error = Some(err);
+                }
+            },
+        );
+    }
+
     pub fn render_settings(&self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = self.tokens();
         let p = self.pal();
         let s = &self.settings;
         let current_pref = s.theme_pref();
@@ -829,451 +865,717 @@ impl CenterApp {
         let disabled = s.disabled.clone();
         let err = s.load_error.clone().or_else(|| s.action_error.clone());
 
+        let section_header = |title: &str| {
+            div()
+                .text_size(px(12.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(t.text_muted))
+                .child(title.to_string())
+        };
+
         let mut col = div()
             .flex()
             .flex_col()
-            .gap_3()
+            .gap_4()
             .p_6()
             .id("settings-scroll")
             .overflow_y_scroll()
-            .child(div().text_2xl().text_color(rgb(p.text)).child("Settings (GPUI experiment)"))
-            .child(
-                div()
-                    .text_color(rgb(p.sub))
-                    .child("Appearance, visible profiles, shortcuts, background daemon, diagnostics & updates"),
-            );
+            .child(ui::page_header(
+                "Settings",
+                "Appearance, visible profiles, shortcuts, background daemon, diagnostics & updates",
+                &t,
+            ));
 
         if let Some(e) = err {
-            col = col.child(
-                div()
-                    .p_3()
-                    .rounded_md()
-                    .bg(rgb(p.err_bg))
-                    .text_color(rgb(p.err_text))
-                    .child(format!("Core data incomplete: {e}")),
-            );
+            col = col.child(ui::banner("Core data incomplete", e, Tone::Error, &t));
         }
 
-        col = col
-            .child(self.card(
-                div().flex().flex_col().gap_1()
-                    .child(card_header("Appearance", p))
-                    .child(kv_row("Color scheme".into(), current_pref.clone(), p))
-                    .child(
-                        div().flex().flex_row().gap_2().children(
-                            THEME_PREFS.iter().enumerate().map(|(i, (key, label))| {
-                                let active = *key == current_pref;
-                                let key = key.to_string();
-                                div()
-                                    .id(("theme", i))
-                                    .px_3()
-                                    .py_1()
-                                    .rounded_md()
-                                    .bg(rgb(if active { p.active_bg } else { p.surface }))
-                                    .text_color(rgb(if active { p.active_text } else { p.sub }))
-                                    .on_click(cx.listener(
-                                        move |this, _e: &ClickEvent, _window, cx| {
-                                            this.settings.action_error = None;
-                                            if let Err(e) = this.settings.set_theme(&key) {
-                                                this.settings.action_error = Some(e);
-                                            }
-                                            this.dark = this.settings.effective_dark();
-                                            cx.notify();
-                                        },
-                                    ))
-                                    .child(label.to_string())
-                            }),
-                        ),
-                    ),
-            ))
-            .child(self.card(
-                div().flex().flex_col().gap_1()
-                    .child(card_header("Visible Power Profiles", p))
-                    .child(
-                        div().text_color(rgb(p.muted)).child(
-                            "Disable profiles you don't use. At least one profile must remain enabled.",
-                        ),
-                    )
-                    .children(profiles.iter().map(|(pid, name)| {
-                        let pid = *pid;
-                        let shown = !disabled.contains(&pid);
-                        let state = if shown { "Shown" } else { "Hidden" };
-                        div()
-                            .id(("prof", pid as u64))
-                            .flex()
-                            .flex_row()
-                            .justify_between()
-                            .py_1()
-                            .on_click(cx.listener(
-                                move |this, _e: &ClickEvent, _window, cx| {
-                                    this.settings.action_error = None;
-                                    if let Err(e) = this.settings.toggle_profile(pid) {
-                                        this.settings.action_error = Some(e);
-                                    }
-                                    cx.notify();
-                                },
-                            ))
-                            .child(
-                                div()
-                                    .text_color(rgb(p.text))
-                                    .child(format!("{name} (id {pid})")),
-                            )
-                            .child(
-                                div()
-                                    .text_color(rgb(if shown { p.active_text } else { p.muted }))
-                                    .child(state.to_string()),
-                            )
-                    })),
-            ))
-            .child(self.card({
-                div().flex().flex_col().gap_1()
-                    .child(card_header("Overview Telemetry", p))
-                    .child(crate::widgets::toggle_row(
-                        "telemetry-toggle",
-                        "dGPU temperature & power".to_string(),
-                        "Only while the Overview is open, on AC, and when the dGPU is already awake.".to_string(),
-                        telemetry_on,
-                        true,
-                        p,
-                        cx,
-                        move |this, on| {
-                            this.settings.action_error = None;
-                            // The toggle reports the requested state; apply it directly.
-                            let cur = this.settings.cfg_bool("overview_dgpu_telemetry_enabled", false);
-                            if cur != on {
-                                if let Err(e) = this.settings.toggle_telemetry() {
-                                    this.settings.action_error = Some(e);
-                                }
-                            }
-                        },
-                    ))
-            }))
-            .child(self.card({
-                let busy = s.busy.clone();
-                let restart_running = busy.as_deref() == Some("restart");
-                let repair_running = busy.as_deref() == Some("repair");
-                let acpi_running = busy.as_deref() == Some("acpi_fix");
-                let acpi_fix_label = if s.acpi_confirm_armed {
-                    "Click again to confirm"
-                } else {
-                    "Fix dGPU ACPI"
-                };
-                let tone = s.acpi_pg00_tone.as_str();
-                let acpi_color = if tone == "warning" {
-                    p.err_text
-                } else if tone == "success" {
-                    p.active_text
-                } else {
-                    p.sub
-                };
-                let mut body = div().flex().flex_col().gap_2()
-                    .child(card_header("Background Daemon & Driver", p))
-                    .child(kv_row("Daemon".into(), s.service_line.clone(), p))
-                    .child(kv_row("Core".into(), self.core_status.clone().to_string(), p))
-                    .child(
-                        div().flex().flex_row().gap_2()
-                            .child(
-                                action_button("btn-restart", "Restart Daemon", restart_running)
-                                    .on_click(cx.listener(
-                                        move |this, _e: &ClickEvent, _window, cx| {
-                                            if this.settings.busy.is_some() {
-                                                return;
-                                            }
-                                            this.settings.busy = Some("restart".to_string());
-                                            this.settings.action_error = None;
-                                            cx.notify();
-                                            SettingsState::restart_service_job(cx);
-                                        },
-                                    )),
-                            )
-                            .child(
-                                action_button("btn-repair", "Repair Driver", repair_running)
-                                    .on_click(cx.listener(
-                                        move |this, _e: &ClickEvent, _window, cx| {
-                                            if this.settings.busy.is_some() {
-                                                return;
-                                            }
-                                            // Synchronous pre-check exactly like Qt.
-                                            match ipc::repair_status() {
-                                                Ok(v)
-                                                    if v.get_bool("available")
-                                                        == Some(false) =>
-                                                {
-                                                    this.settings.repair_line = Some(
-                                                        "Repair helper not installed. In a terminal: sudo dkms install \
-                                                         gigamate_acpi/<version> -k $(uname -r) --force && sudo modprobe gigamate_acpi"
-                                                            .to_string(),
-                                                    );
-                                                    cx.notify();
-                                                }
-                                                Err(e) => {
-                                                    this.settings.repair_line =
-                                                        Some(format!("repair.status: {e}"));
-                                                    cx.notify();
-                                                }
-                                                _ => {
-                                                    this.settings.busy =
-                                                        Some("repair".to_string());
-                                                    this.settings.repair_line = None;
-                                                    cx.notify();
-                                                    SettingsState::repair_driver(cx);
-                                                }
-                                            }
-                                        },
-                                    )),
-                            ),
-                    );
-                if s.repair_broken {
-                    body = body.child(
-                        div().text_color(rgb(p.err_text)).child(
-                            "The ACPI kernel driver (gigamate_acpi) is not loaded — rebuild and reload it for the running kernel.".to_string(),
-                        ),
-                    );
-                }
-                if let Some(line) = s.repair_line.clone() {
-                    body = body.child(div().text_color(rgb(p.sub)).child(line));
-                }
-                body = body
-                    .child(kv_row("dGPU ACPI Timeout".into(), s.acpi_pg00_line.clone(), p))
-                    .child(
-                        div().text_color(rgb(acpi_color)).child(s.acpi_pg00_line.clone()),
-                    )
-                    .child(
-                        action_button("btn-acpi-fix", acpi_fix_label, acpi_running)
-                            .on_click(cx.listener(
-                                move |this, _e: &ClickEvent, _window, cx| {
-                                    if this.settings.busy.is_some() {
-                                        return;
-                                    }
-                                    // No QMessageBox in the experiment: first
-                                    // click arms, second click runs the fix.
-                                    if !this.settings.acpi_confirm_armed {
-                                        this.settings.acpi_confirm_armed = true;
+        // ── 1. Appearance Card ──
+        col = col.child(
+            ui::card(&t)
+                .child(section_header("APPEARANCE"))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .text_size(px(13.5))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(rgb(t.text_primary))
+                                        .child("Color scheme"),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(12.0))
+                                        .text_color(rgb(t.text_secondary))
+                                        .child("Follow desktop appearance or force Dark / Light mode."),
+                                ),
+                        )
+                        .child({
+                            let entity = cx.entity().clone();
+                            ui::segmented_bar(
+                                "theme-pref",
+                                &THEME_PREFS,
+                                current_pref.as_str(),
+                                &t,
+                                move |key, _window, cx| {
+                                    let pref = key.to_string();
+                                    let _ = entity.update(cx, |this, cx| {
+                                        this.settings.action_error = None;
+                                        set_cfg_key(
+                                            &mut this.settings.config,
+                                            "theme",
+                                            JsonValue::Str(pref.clone()),
+                                        );
+                                        this.sync_theme(cx);
                                         cx.notify();
-                                        return;
-                                    }
-                                    this.settings.acpi_confirm_armed = false;
-                                    this.settings.busy = Some("acpi_fix".to_string());
-                                    cx.notify();
-                                    run_background(
-                                        cx,
-                                        || {
-                                            let res = ipc::repair_acpi_pg00_fix().unwrap_or(
-                                                JsonValue::Object(vec![]),
-                                            );
-                                            let ok = res.get_bool("ok") == Some(true);
-                                            let detail = res
-                                                .get_str("detail")
-                                                .or_else(|| res.get_str("error"))
-                                                .or_else(|| res.get_str("output"))
-                                                .map(|d| d.to_string())
-                                                .unwrap_or_default();
-                                            format!("{}|{ok}", detail)
-                                        },
-                                        |this, _cx, out| {
-                                            this.settings.busy = None;
-                                            let (detail, ok) =
-                                                match out.rfind('|') {
-                                                    Some(i) => {
-                                                        (out[..i].to_string(), &out[i + 1..] == "true")
-                                                    }
-                                                    None => (out.clone(), false),
-                                                };
-                                            this.settings.refresh_acpi_pg00();
-                                            this.settings.repair_line = Some(if ok {
-                                                if detail.is_empty() {
-                                                    "Patched SSDT override installed. Perform a full power-off and boot to apply.".to_string()
-                                                } else {
-                                                    detail
-                                                }
-                                            } else if detail.is_empty() {
-                                                "Could not patch SSDT. See docs/TROUBLESHOOTING.md for manual steps.".to_string()
-                                            } else {
-                                                detail
-                                            });
-                                        },
-                                    );
+                                        Self::settings_patch_bg(
+                                            cx,
+                                            vec![("theme".to_string(), JsonValue::Str(pref))],
+                                        );
+                                    });
                                 },
-                            )),
-                    );
+                            )
+                        }),
+                ),
+        );
+
+        // ── 2. Visible Power Profiles Card ──
+        col = col.child(
+            ui::card(&t)
+                .child(section_header("VISIBLE POWER PROFILES"))
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .text_color(rgb(t.text_secondary))
+                        .child("Disable profiles you don't use. At least one profile must remain enabled."),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .gap_4()
+                        .children(profiles.iter().map(|(pid, name)| {
+                            let pid = *pid;
+                            let shown = !disabled.contains(&pid);
+                            Checkbox::new(("prof-cb", pid as u64))
+                                .label(name.clone())
+                                .checked(shown)
+                                .on_click(cx.listener(
+                                    move |this, _checked: &bool, _window, cx| {
+                                        this.settings.action_error = None;
+                                        if this.settings.removal_leaves_none(pid) {
+                                            this.settings.action_error = Some(
+                                                "At least one power profile must remain enabled."
+                                                    .to_string(),
+                                            );
+                                            cx.notify();
+                                            return;
+                                        }
+                                        if let Some(pos) =
+                                            this.settings.disabled.iter().position(|&x| x == pid)
+                                        {
+                                            this.settings.disabled.remove(pos);
+                                        } else {
+                                            this.settings.disabled.push(pid);
+                                        }
+                                        let arr = JsonValue::Array(
+                                            this.settings
+                                                .disabled
+                                                .iter()
+                                                .map(|&n| JsonValue::Int(n))
+                                                .collect(),
+                                        );
+                                        set_cfg_key(
+                                            &mut this.settings.config,
+                                            "disabled_profiles",
+                                            arr.clone(),
+                                        );
+                                        cx.notify();
+                                        Self::settings_patch_bg(
+                                            cx,
+                                            vec![("disabled_profiles".to_string(), arr)],
+                                        );
+                                    },
+                                ))
+                        })),
+                ),
+        );
+
+        // ── 3. Overview Telemetry Card ──
+        col = col.child(
+            ui::card(&t)
+                .child(section_header("OVERVIEW TELEMETRY"))
+                .child(crate::widgets::toggle_row(
+                    "telemetry-toggle",
+                    "dGPU temperature & power".to_string(),
+                    "Only while the Overview is open, on AC, and when the dGPU is already awake."
+                        .to_string(),
+                    telemetry_on,
+                    true,
+                    p,
+                    cx,
+                    move |this, on| {
+                        this.settings.action_error = None;
+                        let cur = this
+                            .settings
+                            .cfg_bool("overview_dgpu_telemetry_enabled", false);
+                        if cur != on {
+                            if let Err(e) = this.settings.toggle_telemetry() {
+                                this.settings.action_error = Some(e);
+                            }
+                        }
+                    },
+                )),
+        );
+
+        // ── 4. Input & Desktop Shortcuts Card ──
+        {
+            let busy = s.busy.clone();
+            let mut body = ui::card(&t).child(section_header("INPUT & DESKTOP SHORTCUTS"));
+            for (i, (action, title, default_key)) in SHORTCUT_ACTIONS.iter().enumerate() {
+                let action = action.to_string();
+                let capturing = busy.as_deref() == Some(format!("capture:{action}").as_str());
+                let binding = s.binding_label(&action, default_key);
+                let act_rec = action.clone();
+                let act_rst = action.clone();
+                let cmd = match action.as_str() {
+                    "open_center" => "gigamate center",
+                    "mode_switch" => "gigamate profile next",
+                    "backlight_cycle" => "gigamate rgb brightness-cycle",
+                    _ => "",
+                }
+                .to_string();
+                let act_reg = action.clone();
+                let dk = default_key.to_string();
+
                 body = body.child(
-                    div().text_color(rgb(p.muted)).child(
-                        "The first-run setup wizard is Qt-only; this experiment starts directly in the Center.".to_string(),
-                    ),
-                );
-                body
-            }))
-            .child(self.card({
-                let busy = s.busy.clone();
-                let mut body = div().flex().flex_col().gap_2()
-                    .child(card_header("Input & Desktop Shortcuts", p));
-                for (i, (action, title, default_key)) in SHORTCUT_ACTIONS.iter().enumerate() {
-                    let action = action.to_string();
-                    let capturing = busy.as_deref() == Some(format!("capture:{action}").as_str());
-                    let binding = s.binding_label(&action, default_key);
-                    let act_rec = action.clone();
-                    let act_rst = action.clone();
-                    body = body.child(
-                        div().flex().flex_col().gap_1()
-                            .child(div().text_color(rgb(p.text)).child(title.to_string()))
-                            .child(div().text_color(rgb(p.sub)).child(binding))
-                            .child(
-                                div().flex().flex_row().gap_2()
-                                    .child(
-                                        action_button(
-                                            ("rec", i),
-                                            if capturing { "Working…" } else { "Record Hardware Key" },
-                                            capturing,
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .p(px(12.0))
+                        .rounded(px(10.0))
+                        .bg(rgb(t.surface_container_high))
+                        .border_1()
+                        .border_color(rgb(t.outline_variant))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(2.0))
+                                        .child(
+                                            div()
+                                                .text_size(px(13.0))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(rgb(t.text_primary))
+                                                .child(*title),
                                         )
-                                        .on_click(cx.listener(
-                                            move |this, _e: &ClickEvent, _window, cx| {
-                                                if this.settings.busy.is_some() {
-                                                    return;
-                                                }
-                                                this.settings.busy =
-                                                    Some(format!("capture:{act_rec}"));
-                                                this.settings.action_error = None;
-                                                cx.notify();
-                                                SettingsState::capture_hotkey_job(cx, act_rec.clone());
+                                        .child(
+                                            div()
+                                                .text_size(px(12.0))
+                                                .text_color(rgb(t.text_secondary))
+                                                .child(binding),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .gap_2()
+                                        .child(ui::action_button(
+                                            ("rec", i),
+                                            if capturing {
+                                                "Press key…"
+                                            } else {
+                                                "Record Hardware Key"
                                             },
-                                        )),
-                                    )
-                                    .child(
-                                        action_button(("rst", i), "Reset", false)
-                                        .on_click(cx.listener(
+                                            ButtonVariant::Secondary,
+                                            busy.is_some(),
+                                            &t,
+                                            cx.listener(
+                                                move |this, _e: &ClickEvent, _window, cx| {
+                                                    if this.settings.busy.is_some() {
+                                                        return;
+                                                    }
+                                                    this.settings.busy =
+                                                        Some(format!("capture:{act_rec}"));
+                                                    this.settings.action_error = None;
+                                                    cx.notify();
+                                                    SettingsState::capture_hotkey_job(
+                                                        cx,
+                                                        act_rec.clone(),
+                                                    );
+                                                },
+                                            ),
+                                        ))
+                                        .child(ui::action_button(
+                                            ("rst", i),
+                                            "Reset",
+                                            ButtonVariant::Secondary,
+                                            false,
+                                            &t,
+                                            cx.listener(
                                                 move |this, _e: &ClickEvent, _window, cx| {
                                                     this.settings.action_error = None;
-                                                    if let Err(e) =
-                                                        this.settings.reset_hotkey(&act_rst)
-                                                    {
-                                                        this.settings.action_error = Some(e);
-                                                    }
+                                                    let key = format!("hotkey_{act_rst}");
+                                                    cx.notify();
+                                                    Self::settings_patch_bg(
+                                                        cx,
+                                                        vec![(key, JsonValue::Null)],
+                                                    );
+                                                },
+                                            ),
+                                        )),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .pt(px(6.0))
+                                .border_t_1()
+                                .border_color(rgb(t.divider))
+                                .child(
+                                    div()
+                                        .text_size(px(11.5))
+                                        .text_color(rgb(t.text_muted))
+                                        .child(format!("Desktop command: {cmd}")),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .gap_2()
+                                        .child(ui::action_button(
+                                            ("copy", i),
+                                            "Copy",
+                                            ButtonVariant::Secondary,
+                                            false,
+                                            &t,
+                                            cx.listener(
+                                                move |this, _e: &ClickEvent, _window, cx| {
+                                                    cx.write_to_clipboard(
+                                                        ClipboardItem::new_string(cmd.clone()),
+                                                    );
+                                                    this.settings.shortcut_status =
+                                                        format!("Copied: {cmd}");
                                                     cx.notify();
                                                 },
-                                            )),
-                                    ),
-                            ),
-                    );
-                    let cmd = match action.as_str() {
-                        "open_center" => "gigamate center",
-                        "mode_switch" => "gigamate profile next",
-                        "backlight_cycle" => "gigamate rgb brightness-cycle",
-                        _ => "",
-                    }
-                    .to_string();
-                    let act_reg = action.clone();
-                    let dk = default_key.to_string();
-                    body = body.child(
-                        div().flex().flex_row().gap_2()
-                            .child(
-                                div().text_color(rgb(p.sub)).child(format!("{title}: {cmd}")),
-                            )
-                            .child(
-                                action_button(("copy", i), "Copy", false)
-                                .on_click(cx.listener(
-                                        move |this, _e: &ClickEvent, _window, cx| {
-                                            cx.write_to_clipboard(ClipboardItem::new_string(
-                                                cmd.clone(),
-                                            ));
-                                            this.settings.shortcut_status =
-                                                format!("Copied: {cmd}");
-                                            cx.notify();
-                                        },
-                                    )),
-                            )
-                            .child(
-                                action_button(("reg", i), &format!("Register ({dk})"), false)
-                                .on_click(cx.listener(
-                                        move |this, _e: &ClickEvent, _window, cx| {
-                                            let (_, msg) = SettingsState::register_shortcut(
-                                                &act_reg,
-                                                &dk,
-                                            );
-                                            this.settings.shortcut_status = msg;
-                                            cx.notify();
-                                        },
-                                    )),
-                            ),
-                    );
-                }
-                body = body.child(
-                    div().text_color(rgb(p.sub)).child(s.shortcut_status.clone()),
+                                            ),
+                                        ))
+                                        .child(ui::action_button(
+                                            ("reg", i),
+                                            format!("Register ({dk})"),
+                                            ButtonVariant::Secondary,
+                                            false,
+                                            &t,
+                                            cx.listener(
+                                                move |_this, _e: &ClickEvent, _window, cx| {
+                                                    let act = act_reg.clone();
+                                                    let key_str = dk.clone();
+                                                    run_background(
+                                                        cx,
+                                                        move || {
+                                                            let (_, msg) =
+                                                                SettingsState::register_shortcut(
+                                                                    &act, &key_str,
+                                                                );
+                                                            msg
+                                                        },
+                                                        |this, _cx, msg| {
+                                                            this.settings.shortcut_status = msg;
+                                                        },
+                                                    );
+                                                },
+                                            ),
+                                        )),
+                                ),
+                        ),
                 );
-                body
-            }))
-            .child(self.card(
-                div().flex().flex_col().gap_2()
-                    .child(card_header("Hardware Diagnostics & Updates", p))
-                    .child(
-                        div().flex().flex_col().gap_1().children(chips.iter().map(
-                            |(title, val, sub)| {
-                                div()
-                                    .p_3()
-                                    .rounded_md()
-                                    .bg(rgb(p.surface))
-                                    .child(div().text_color(rgb(p.muted)).child(title.clone()))
-                                    .child(div().text_color(rgb(p.text)).child(val.clone()))
-                                    .child(div().text_color(rgb(p.sub)).child(sub.clone()))
+            }
+            if !s.shortcut_status.is_empty() {
+                body = body.child(
+                    div()
+                        .text_size(px(12.0))
+                        .text_color(rgb(t.text_secondary))
+                        .child(s.shortcut_status.clone()),
+                );
+            }
+            col = col.child(body);
+        }
+
+        // ── 5. Background Daemon & Driver Card ──
+        {
+            let busy = s.busy.clone();
+            let restart_running = busy.as_deref() == Some("restart");
+            let repair_running = busy.as_deref() == Some("repair");
+            let acpi_running = busy.as_deref() == Some("acpi_fix");
+            let acpi_fix_label = if acpi_running {
+                "Working…"
+            } else if s.acpi_confirm_armed {
+                "Click again to confirm"
+            } else {
+                "Fix dGPU ACPI"
+            };
+            let acpi_tone = match s.acpi_pg00_tone.as_str() {
+                "warning" => Tone::Warning,
+                "success" => Tone::Success,
+                _ => Tone::Neutral,
+            };
+
+            let mut body = ui::card(&t)
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .child(section_header("BACKGROUND DAEMON & DRIVER"))
+                        .child(ui::status_pill(
+                            if s.service_ok {
+                                "gigamate.service · Active"
+                            } else {
+                                "gigamate.service · Inactive"
                             },
+                            if s.service_ok {
+                                Tone::Success
+                            } else {
+                                Tone::Error
+                            },
+                            &t,
                         )),
-                    )
-                    .child(kv_row(
-                        "Version".into(),
-                        format!("GigaMate v{}", env!("CARGO_PKG_VERSION")),
-                        p,
-                    ))
-                    .child(kv_row(
-                        "Updates".into(),
-                        if s.update_line.is_empty() {
-                            "Not checked yet".to_string()
-                        } else {
-                            s.update_line.clone()
-                        },
-                        p,
-                    ))
-                    .child(
-                        div().flex().flex_row().gap_2()
-                            .child(
-                                action_button(
-                                    "btn-updates",
-                                    "Check for Updates",
-                                    s.busy.as_deref() == Some("updates"),
-                                )
-                                .on_click(cx.listener(
-                                    move |this, _e: &ClickEvent, _window, cx| {
-                                        if this.settings.busy.is_some() {
-                                            return;
+                )
+                .child(kv_row("Daemon".into(), s.service_line.clone(), p))
+                .child(kv_row(
+                    "Core".into(),
+                    self.core_status.clone().to_string(),
+                    p,
+                ))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap_2()
+                        .child(ui::action_button(
+                            "btn-restart",
+                            if restart_running {
+                                "Restarting…"
+                            } else {
+                                "Restart Daemon"
+                            },
+                            ButtonVariant::Secondary,
+                            busy.is_some(),
+                            &t,
+                            cx.listener(move |this, _e: &ClickEvent, _window, cx| {
+                                if this.settings.busy.is_some() {
+                                    return;
+                                }
+                                this.settings.busy = Some("restart".to_string());
+                                this.settings.action_error = None;
+                                cx.notify();
+                                SettingsState::restart_service_job(cx);
+                            }),
+                        ))
+                        .child(ui::action_button(
+                            "btn-repair",
+                            if repair_running {
+                                "Repairing…"
+                            } else {
+                                "Repair Driver"
+                            },
+                            ButtonVariant::Secondary,
+                            busy.is_some(),
+                            &t,
+                            cx.listener(move |this, _e: &ClickEvent, _window, cx| {
+                                if this.settings.busy.is_some() {
+                                    return;
+                                }
+                                this.settings.busy = Some("repair".to_string());
+                                this.settings.repair_line = None;
+                                cx.notify();
+                                run_background(
+                                    cx,
+                                    || match ipc::repair_status() {
+                                        Ok(v) if v.get_bool("available") == Some(false) => {
+                                            "UNAVAIL".to_string()
                                         }
-                                        this.settings.busy = Some("updates".to_string());
-                                        this.settings.update_line =
-                                            "Checking for updates…".to_string();
-                                        cx.notify();
-                                        SettingsState::check_updates_job(cx);
+                                        Err(e) => format!("ERR:{e}"),
+                                        _ => "OK".to_string(),
                                     },
-                                )),
+                                    |this, cx, out| {
+                                        if out == "UNAVAIL" {
+                                            this.settings.busy = None;
+                                            this.settings.repair_line = Some(
+                                                "Repair helper not installed. In a terminal: sudo dkms install gigamate_acpi/<version> -k $(uname -r) --force && sudo modprobe gigamate_acpi".to_string(),
+                                            );
+                                        } else if let Some(e) = out.strip_prefix("ERR:") {
+                                            this.settings.busy = None;
+                                            this.settings.repair_line =
+                                                Some(format!("repair.status: {e}"));
+                                        } else {
+                                            SettingsState::repair_driver(cx);
+                                        }
+                                    },
+                                );
+                            }),
+                        )),
+                );
+
+            if s.repair_broken {
+                body = body.child(ui::banner(
+                    "ACPI kernel driver not loaded",
+                    "The ACPI kernel driver (gigamate_acpi) is not loaded — rebuild and reload it for the running kernel.",
+                    Tone::Error,
+                    &t,
+                ));
+            }
+            if let Some(line) = s.repair_line.clone() {
+                body = body.child(
+                    div()
+                        .text_size(px(12.0))
+                        .text_color(rgb(t.text_secondary))
+                        .child(line),
+                );
+            }
+            body = body.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .pt(px(6.0))
+                    .border_t_1()
+                    .border_color(rgb(t.divider))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .text_size(px(13.0))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(rgb(t.text_primary))
+                                            .child("dGPU ACPI Timeout Fix (PG00._ON)"),
+                                    )
+                                    .child(ui::status_pill(
+                                        if s.acpi_pg00_tone == "success" {
+                                            "Patched"
+                                        } else if s.acpi_pg00_tone == "warning" {
+                                            "Needs Fix"
+                                        } else {
+                                            "Unknown"
+                                        },
+                                        acpi_tone,
+                                        &t,
+                                    )),
                             )
                             .child(
-                                action_button(
-                                    "btn-doctor",
-                                    "Copy Doctor Report",
-                                    s.busy.as_deref() == Some("doctor"),
-                                )
-                                .on_click(cx.listener(
-                                    move |this, _e: &ClickEvent, _window, cx| {
-                                        if this.settings.busy.is_some() {
-                                            return;
-                                        }
-                                        this.settings.busy = Some("doctor".to_string());
-                                        this.settings.update_line =
-                                            "Running diagnostics…".to_string();
-                                        cx.notify();
-                                        SettingsState::copy_doctor_job(cx);
-                                    },
-                                )),
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(rgb(t.text_secondary))
+                                    .child(s.acpi_pg00_line.clone()),
                             ),
+                    )
+                    .child(ui::action_button(
+                        "btn-acpi-fix",
+                        acpi_fix_label,
+                        ButtonVariant::Secondary,
+                        busy.is_some(),
+                        &t,
+                        cx.listener(move |this, _e: &ClickEvent, _window, cx| {
+                            if this.settings.busy.is_some() {
+                                return;
+                            }
+                            if !this.settings.acpi_confirm_armed {
+                                this.settings.acpi_confirm_armed = true;
+                                cx.notify();
+                                return;
+                            }
+                            this.settings.acpi_confirm_armed = false;
+                            this.settings.busy = Some("acpi_fix".to_string());
+                            cx.notify();
+                            run_background(
+                                cx,
+                                || {
+                                    let res = ipc::repair_acpi_pg00_fix()
+                                        .unwrap_or(JsonValue::Object(vec![]));
+                                    let ok = res.get_bool("ok") == Some(true);
+                                    let detail = res
+                                        .get_str("detail")
+                                        .or_else(|| res.get_str("error"))
+                                        .or_else(|| res.get_str("output"))
+                                        .map(|d| d.to_string())
+                                        .unwrap_or_default();
+                                    format!("{}|{ok}", detail)
+                                },
+                                |this, _cx, out| {
+                                    this.settings.busy = None;
+                                    let (detail, ok) = match out.rfind('|') {
+                                        Some(i) => (
+                                            out[..i].to_string(),
+                                            &out[i + 1..] == "true",
+                                        ),
+                                        None => (out.clone(), false),
+                                    };
+                                    this.settings.refresh_acpi_pg00();
+                                    this.settings.repair_line = Some(if ok {
+                                        if detail.is_empty() {
+                                            "Patched SSDT override installed. Perform a full power-off and boot to apply.".to_string()
+                                        } else {
+                                            detail
+                                        }
+                                    } else if detail.is_empty() {
+                                        "Could not patch SSDT. See docs/TROUBLESHOOTING.md for manual steps.".to_string()
+                                    } else {
+                                        detail
+                                    });
+                                },
+                            );
+                        }),
+                    )),
+            );
+            col = col.child(body);
+        }
+
+        // ── 6. Hardware Diagnostics & Updates Card ──
+        col = col.child(
+            ui::card(&t)
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .child(section_header("HARDWARE DIAGNOSTICS & UPDATES"))
+                        .child(ui::action_button(
+                            "btn-doctor",
+                            if s.busy.as_deref() == Some("doctor") {
+                                "Running…"
+                            } else {
+                                "Copy Doctor Report"
+                            },
+                            ButtonVariant::Secondary,
+                            s.busy.is_some(),
+                            &t,
+                            cx.listener(move |this, _e: &ClickEvent, _window, cx| {
+                                if this.settings.busy.is_some() {
+                                    return;
+                                }
+                                this.settings.busy = Some("doctor".to_string());
+                                this.settings.update_line = "Running diagnostics…".to_string();
+                                cx.notify();
+                                SettingsState::copy_doctor_job(cx);
+                            }),
+                        )),
+                )
+                .child(
+                    div().flex().flex_row().flex_wrap().gap_2().children(
+                        chips.iter().map(|(title, val, sub)| {
+                            ui::metric_tile(&t)
+                                .min_w(px(170.0))
+                                .flex_1()
+                                .child(
+                                    div()
+                                        .text_size(px(11.0))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(t.text_muted))
+                                        .child(title.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(13.0))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(t.text_primary))
+                                        .child(val.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.5))
+                                        .text_color(rgb(t.text_secondary))
+                                        .child(sub.clone()),
+                                )
+                        }),
                     ),
-                ))
-            ;
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .pt(px(6.0))
+                        .border_t_1()
+                        .border_color(rgb(t.divider))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.0))
+                                .child(
+                                    div()
+                                        .text_size(px(13.0))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(rgb(t.text_primary))
+                                        .child(format!("GigaMate v{}", env!("CARGO_PKG_VERSION"))),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(12.0))
+                                        .text_color(rgb(t.text_secondary))
+                                        .child(if s.update_line.is_empty() {
+                                            "Not checked yet".to_string()
+                                        } else {
+                                            s.update_line.clone()
+                                        }),
+                                ),
+                        )
+                        .child(ui::action_button(
+                            "btn-updates",
+                            if s.busy.as_deref() == Some("updates") {
+                                "Checking…"
+                            } else {
+                                "Check for Updates"
+                            },
+                            ButtonVariant::Primary,
+                            s.busy.is_some(),
+                            &t,
+                            cx.listener(move |this, _e: &ClickEvent, _window, cx| {
+                                if this.settings.busy.is_some() {
+                                    return;
+                                }
+                                this.settings.busy = Some("updates".to_string());
+                                this.settings.update_line = "Checking for updates…".to_string();
+                                cx.notify();
+                                SettingsState::check_updates_job(cx);
+                            }),
+                        )),
+                ),
+        );
 
         col
     }

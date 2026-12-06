@@ -7,9 +7,11 @@
 //! Overview(0) / CPU & GPU(1) / Battery(2) / Keyboard(3) / Automation(4) /
 //! Settings(5).
 
+mod apps;
 mod assets;
 mod ipc;
 mod jobs;
+mod overlays;
 mod pages;
 mod single;
 mod theme;
@@ -59,6 +61,9 @@ pub struct CenterApp {
     pub gpu_uv_slider: Entity<SliderState>,
     pub gpu_max_slider: Entity<SliderState>,
     pub gpu_mem_slider: Entity<SliderState>,
+    pub overlays: overlays::OverlayState,
+    pub app_picker_search_input: Entity<InputState>,
+    pub app_picker_custom_input: Entity<InputState>,
     pub dark: bool,
     kit_dark: Option<bool>,
     window_appearance: WindowAppearance,
@@ -298,6 +303,39 @@ impl CenterApp {
         })
         .detach();
 
+        let app_picker_search_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Filter installed apps or Steam games…")
+        });
+        cx.subscribe(&app_picker_search_input, |this, input, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.overlays.app_picker.filter = input.read(cx).value().to_string();
+                cx.notify();
+            }
+        })
+        .detach();
+
+        let app_picker_custom_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Custom process name (e.g. blender)")
+        });
+        cx.subscribe(&app_picker_custom_input, |this, input, event: &InputEvent, cx| {
+            match event {
+                InputEvent::Change => {
+                    this.overlays.app_picker.custom_process = input.read(cx).value().to_string();
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } => {
+                    let proc = input.read(cx).value().trim().to_string();
+                    if !proc.is_empty() {
+                        this.automation_add_game_bg(proc, cx);
+                        this.overlays.app_picker.custom_process.clear();
+                        cx.notify();
+                    }
+                }
+                _ => {}
+            }
+        })
+        .detach();
+
         let app = Self {
             selected: 0,
             pending_section: None,
@@ -320,6 +358,9 @@ impl CenterApp {
             gpu_uv_slider,
             gpu_max_slider,
             gpu_mem_slider,
+            overlays: overlays::OverlayState::default(),
+            app_picker_search_input,
+            app_picker_custom_input,
             dark,
             kit_dark,
             window_appearance: appearance,
@@ -487,6 +528,10 @@ impl CenterApp {
                     .await;
                 let alive = this
                     .update(cx, |this, cx| {
+                        if let Some(ref s) = snap {
+                            this.overlays.transition.apply_snapshot(s);
+                            this.overlays.gate_confirm.apply_snapshot(s);
+                        }
                         if this.selected == 0 {
                             this.dashboard
                                 .apply_snapshot(snap.as_ref(), caps.as_ref(), limits.as_ref());
@@ -735,6 +780,7 @@ impl Render for CenterApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.tokens();
         div()
+            .relative()
             .flex()
             .flex_col()
             .size_full()
@@ -750,6 +796,7 @@ impl Render for CenterApp {
                     .child(self.render_sidebar(&t, cx))
                     .child(self.render_page(window, cx)),
             )
+            .children(self.render_overlays(&t, cx))
     }
 }
 

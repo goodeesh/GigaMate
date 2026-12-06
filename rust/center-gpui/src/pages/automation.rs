@@ -14,14 +14,17 @@
 
 use std::time::Duration;
 
-use gpui::{div, prelude::*, rgb, ClickEvent, Context, Div, Window};
+use gpui::{div, prelude::*, px, rgb, ClickEvent, Context, Div, ElementId, FontWeight, Window};
+use gpui_component::switch::Switch;
+use gpui_component::Disableable;
 use gigamate_common::json::JsonValue;
 
 use crate::ipc;
 use crate::jobs::run_background;
-use crate::widgets::toggle_row;
 use crate::pages::rgb;
-use crate::CenterApp;
+use crate::theme::Tone;
+use crate::ui::{self, ButtonVariant};
+use crate::{CenterApp, Palette};
 
 /// AC mode cards, cf. `_AC_MODES`.
 const AC_MODES: [(&str, &str, &str, &str); 3] = [
@@ -649,6 +652,10 @@ impl AutomationState {
         }
     }
 
+    pub fn game_names(&self) -> &[String] {
+        &self.game_names
+    }
+
     pub fn remove_game(&mut self, name: &str) {
         let folded = name.to_lowercase();
         let names: Vec<String> = self
@@ -849,68 +856,184 @@ fn last_full_age(ts: Option<i64>) -> String {
 }
 
 
+fn set_cfg_key(obj: &mut JsonValue, key: &str, val: JsonValue) {
+    if let JsonValue::Object(entries) = obj {
+        if let Some((_, v)) = entries.iter_mut().find(|(k, _)| k == key) {
+            *v = val;
+        } else {
+            entries.push((key.to_string(), val));
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn toggle_row_ctx(
+    id: impl Into<ElementId>,
+    label: String,
+    sub: String,
+    on: bool,
+    enabled: bool,
+    p: Palette,
+    cx: &mut Context<CenterApp>,
+    apply: impl Fn(&mut CenterApp, bool, &mut Context<CenterApp>) + 'static,
+) -> Div {
+    div().flex().flex_col().gap_1().child(
+        div()
+            .flex()
+            .flex_row()
+            .justify_between()
+            .py_1()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_color(rgb(if enabled { p.text } else { p.muted }))
+                            .child(label),
+                    )
+                    .child(div().text_color(rgb(p.sub)).child(sub)),
+            )
+            .child(
+                Switch::new(id)
+                    .checked(on)
+                    .disabled(!enabled)
+                    .on_click(cx.listener(move |this, on: &bool, _window, cx| {
+                        apply(this, *on, cx);
+                        cx.notify();
+                    })),
+            ),
+    )
+}
+
 impl CenterApp {
+    /// Patch config keys off the UI thread via `jobs::run_background`.
+    fn automation_patch_bg(cx: &mut Context<Self>, entries: Vec<(String, JsonValue)>) {
+        run_background(
+            cx,
+            move || {
+                let refs: Vec<(&str, JsonValue)> = entries
+                    .iter()
+                    .map(|(k, v)| (k.as_str(), v.clone()))
+                    .collect();
+                match ipc::patch_config(&refs) {
+                    Ok(_) => String::new(),
+                    Err(e) => e,
+                }
+            },
+            |this, _cx, err| {
+                if !err.is_empty() {
+                    this.automation.notice = Some((
+                        "Could not save: daemon not running".to_string(),
+                        err,
+                    ));
+                } else {
+                    this.automation.notice = None;
+                }
+            },
+        );
+    }
+
+    /// Add a process name to `automation.game_names` off the UI thread.
+    pub fn automation_add_game_bg(&mut self, name: String, cx: &mut Context<Self>) {
+        let trimmed = name.trim().to_string();
+        if trimmed.is_empty() {
+            return;
+        }
+        let folded = trimmed.to_ascii_lowercase();
+        if self
+            .automation
+            .game_names
+            .iter()
+            .any(|g| g.to_ascii_lowercase() == folded)
+        {
+            return;
+        }
+        self.automation.game_names.push(trimmed);
+        let arr = JsonValue::Array(
+            self.automation
+                .game_names
+                .iter()
+                .map(|n| JsonValue::Str(n.clone()))
+                .collect(),
+        );
+        cx.notify();
+        Self::automation_patch_bg(cx, vec![("game_names".to_string(), arr)]);
+    }
+
+    /// Remove a process name from `automation.game_names` off the UI thread.
+    fn automation_remove_game_bg(&mut self, name: &str, cx: &mut Context<Self>) {
+        let folded = name.to_ascii_lowercase();
+        let before = self.automation.game_names.len();
+        self.automation
+            .game_names
+            .retain(|n| n.to_ascii_lowercase() != folded);
+        if self.automation.game_names.len() == before {
+            return;
+        }
+        let arr = JsonValue::Array(
+            self.automation
+                .game_names
+                .iter()
+                .map(|n| JsonValue::Str(n.clone()))
+                .collect(),
+        );
+        cx.notify();
+        Self::automation_patch_bg(cx, vec![("game_names".to_string(), arr)]);
+    }
+
     pub fn render_automation(&self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = self.tokens();
         let p = self.pal();
         let s = &self.automation;
-        let card = |body: Div| {
+
+        let section_header = |title: &str| {
             div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .p_4()
-                .rounded_lg()
-                .bg(rgb(p.card))
-            .border_1()
-            .border_color(rgb(p.border))
-                .child(body)
-        };
-        let header = |t: &str| div().text_sm().text_color(rgb(p.text)).child(t.to_string());
-        let action_btn = |label: &str, running: bool| {
-            div()
-                .px_3()
-                .py_1()
-                .rounded_md()
-                .bg(rgb(if running { p.surface } else { p.active_bg }))
-                .text_color(rgb(if running { p.muted } else { p.active_text }))
-                .child(if running { "Working…".to_string() } else { label.to_string() })
+                .text_size(px(12.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(t.text_muted))
+                .child(title.to_string())
         };
 
         let mut col = div()
             .flex()
             .flex_col()
-            .gap_3()
+            .gap_4()
             .p_6()
             .id("automation-scroll")
             .overflow_y_scroll()
-            .child(div().text_2xl().text_color(rgb(p.text)).child("Automation (GPUI experiment)"))
-            .child(
-                div().text_color(rgb(p.sub)).child(
-                    "Unified trigger → action rules for power, lighting, idle & boot",
-                ),
-            );
+            .child(ui::page_header(
+                "Automation Hub",
+                "Unified trigger → action rules for power, lighting, idle & boot",
+                &t,
+            ));
 
         if let Some(e) = s.load_error.clone() {
-            col = col.child(
-                div()
-                    .p_3()
-                    .rounded_md()
-                    .bg(rgb(p.err_bg))
-                    .text_color(rgb(p.err_text))
-                    .child(format!("Automation data incomplete: {e}")),
-            );
+            col = col.child(ui::banner(
+                "Automation data incomplete",
+                e,
+                Tone::Error,
+                &t,
+            ));
         }
 
         // ── Card 1: ON AC / BATTERY ──
         let gate_on = s.dgpu_mode == "auto";
         let is_switch = s.ac_mode == "switch";
         let conflicts = s.conflicts_text();
-        let mut ac = div().flex().flex_col().gap_2()
-            .child(header("ON AC / BATTERY — Power Source, Sync & dGPU Rules"))
-            .child(div().text_color(rgb(p.sub)).child(s.managers_text()));
+        let mut ac = ui::card(&t)
+            .child(section_header("ON AC / BATTERY — Power Source, Sync & dGPU Rules"))
+            .child(
+                div()
+                    .text_size(px(12.5))
+                    .text_color(rgb(t.text_secondary))
+                    .child(s.managers_text()),
+            );
+
         if s.gate_supported {
             let armed = s.gate_armed;
-            ac = ac.child(toggle_row(
+            ac = ac.child(toggle_row_ctx(
                 "auto-gate",
                 if armed {
                     "Auto-gate dGPU off on battery — click again to accept the hardware notice".to_string()
@@ -922,23 +1045,30 @@ impl CenterApp {
                 true,
                 p,
                 cx,
-                move |this, on| {
+                move |this, on, cx| {
                     if !on {
-                        this.automation.toggle_auto_gate(false);
+                        this.automation.dgpu_mode = "optimus".to_string();
+                        this.automation.gate_armed = false;
+                        Self::automation_patch_bg(
+                            cx,
+                            vec![("dgpu_mode".to_string(), JsonValue::Str("optimus".to_string()))],
+                        );
                         return;
                     }
                     if !this.automation.gate_armed {
-                        // First click arms (replaces the disclaimer dialog).
                         this.automation.gate_armed = true;
                         return;
                     }
                     this.automation.gate_armed = false;
-                    this.automation.toggle_auto_gate(true);
+                    this.automation.dgpu_mode = "auto".to_string();
+                    Self::automation_patch_bg(
+                        cx,
+                        vec![("dgpu_mode".to_string(), JsonValue::Str("auto".to_string()))],
+                    );
                 },
             ));
         } else if gate_on {
-            // Gate mode persisted but unsupported here: offer the way back.
-            ac = ac.child(toggle_row(
+            ac = ac.child(toggle_row_ctx(
                 "auto-gate-off",
                 "Auto-gate dGPU off on battery".to_string(),
                 "dGPU gate not supported on this machine — click to return to Optimus.".to_string(),
@@ -946,118 +1076,200 @@ impl CenterApp {
                 true,
                 p,
                 cx,
-                move |this, _| {
-                    this.automation.toggle_auto_gate(false);
+                move |this, _, cx| {
+                    this.automation.dgpu_mode = "optimus".to_string();
+                    Self::automation_patch_bg(
+                        cx,
+                        vec![("dgpu_mode".to_string(), JsonValue::Str("optimus".to_string()))],
+                    );
                 },
             ));
         }
+
+        // 3 clickable AC mode cards
         ac = ac
             .child(
-                div().flex().flex_col().gap_1().children(
+                div().flex().flex_row().gap_2().children(
                     AC_MODES.iter().enumerate().map(|(i, (key, title, sub, _))| {
-                        let key = key.to_string();
+                        let key_str = key.to_string();
                         let active = *key == s.ac_mode;
-                        let rec = s.power_info.get_str("recommended_mode") == Some(key.as_str());
+                        let rec = s.power_info.get_str("recommended_mode") == Some(*key);
+                        let bg = if active { t.primary_container } else { t.surface_container_high };
+                        let hover_bg = if active { t.primary_hover } else { t.surface_container_highest };
+                        let border = if active { t.primary } else { t.outline_variant };
+                        let fg = if active { t.on_primary_container } else { t.text_primary };
+                        let mut top = div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_size(px(13.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(fg))
+                                    .child(*title),
+                            );
+                        if rec {
+                            top = top.child(ui::status_pill("Recommended", Tone::Gated, &t));
+                        }
                         div()
                             .id(("acmode", i))
-                            .p_3()
-                            .rounded_md()
-                            .bg(rgb(if active { p.active_bg } else { p.surface }))
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .gap_1()
+                            .p(px(12.0))
+                            .rounded(px(11.0))
+                            .bg(rgb(bg))
+                            .border_1()
+                            .border_color(rgb(border))
+                            .cursor_pointer()
+                            .hover(move |st| st.bg(rgb(hover_bg)))
                             .on_click(cx.listener(move |this, _e: &ClickEvent, _window, cx| {
-                                this.automation.set_ac_mode(&key);
+                                let k = key_str.clone();
+                                this.automation.ac_mode = k.clone();
+                                this.automation.handoff_armed = false;
                                 cx.notify();
+                                Self::automation_patch_bg(
+                                    cx,
+                                    vec![("ac_battery_mode".to_string(), JsonValue::Str(k))],
+                                );
                             }))
+                            .child(top)
                             .child(
-                                div().text_color(rgb(if active { p.active_text } else { p.text }))
-                                    .child(format!("{title}{}", if rec { " · Recommended" } else { "" })),
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(rgb(t.text_secondary))
+                                    .child(*sub),
                             )
-                            .child(div().text_color(rgb(p.sub)).child(sub.to_string()))
                     }),
                 ),
             )
-            .child(div().text_color(rgb(p.sub)).child(AutomationState::mode_desc(&s.ac_mode).to_string()));
+            .child(
+                div()
+                    .text_size(px(12.5))
+                    .text_color(rgb(t.text_secondary))
+                    .child(AutomationState::mode_desc(&s.ac_mode).to_string()),
+            );
+
         if is_switch {
             if let Some(c) = conflicts.clone() {
-                ac = ac.child(
-                    div().p_3().rounded_md().bg(rgb(p.surface))
-                        .child(div().text_color(rgb(p.err_text)).child("External AC/battery switching detected".to_string()))
-                        .child(div().text_color(rgb(p.sub)).child(c)),
-                );
+                ac = ac.child(ui::banner(
+                    "External AC/battery switching detected",
+                    c,
+                    Tone::Warning,
+                    &t,
+                ));
                 let busy = s.busy.clone();
                 ac = ac.child(
-                    div().flex().flex_row().gap_2()
-                        .child(
-                            action_btn(
-                                if s.handoff_armed { "Click again to confirm" } else { "Deactivate Conflicts (Take Over)" },
-                                busy.as_deref() == Some("deactivate"),
-                            )
-                            .id("btn-deactivate")
-                            .on_click(cx.listener(
-                                move |this, _e: &ClickEvent, _window, cx| {
-                                    if this.automation.busy.is_some() {
-                                        return;
-                                    }
-                                    if !this.automation.handoff_armed {
-                                        this.automation.handoff_armed = true;
-                                        cx.notify();
-                                        return;
-                                    }
-                                    this.automation.handoff_armed = false;
-                                    this.automation.busy = Some("deactivate".to_string());
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap_2()
+                        .child(ui::action_button(
+                            "btn-deactivate",
+                            if busy.as_deref() == Some("deactivate") {
+                                "Working…"
+                            } else if s.handoff_armed {
+                                "Click again to confirm"
+                            } else {
+                                "Deactivate Conflicts (Take Over)"
+                            },
+                            ButtonVariant::Primary,
+                            busy.is_some(),
+                            &t,
+                            cx.listener(move |this, _e: &ClickEvent, _window, cx| {
+                                if this.automation.busy.is_some() {
+                                    return;
+                                }
+                                if !this.automation.handoff_armed {
+                                    this.automation.handoff_armed = true;
                                     cx.notify();
-                                    AutomationState::deactivate_conflicts_job(cx);
-                                },
-                            )),
-                        )
-                        .child(
-                            action_btn("Switch to Follow System", false)
-                                .id("btn-follow")
-                                .on_click(cx.listener(
-                                    move |this, _e: &ClickEvent, _window, cx| {
-                                        this.automation.set_ac_mode("follow_system");
-                                        cx.notify();
-                                    },
-                                )),
-                        ),
+                                    return;
+                                }
+                                this.automation.handoff_armed = false;
+                                this.automation.busy = Some("deactivate".to_string());
+                                cx.notify();
+                                AutomationState::deactivate_conflicts_job(cx);
+                            }),
+                        ))
+                        .child(ui::action_button(
+                            "btn-follow",
+                            "Switch to Follow System",
+                            ButtonVariant::Secondary,
+                            false,
+                            &t,
+                            cx.listener(move |this, _e: &ClickEvent, _window, cx| {
+                                this.automation.ac_mode = "follow_system".to_string();
+                                cx.notify();
+                                Self::automation_patch_bg(
+                                    cx,
+                                    vec![(
+                                        "ac_battery_mode".to_string(),
+                                        JsonValue::Str("follow_system".to_string()),
+                                    )],
+                                );
+                            }),
+                        )),
                 );
             } else {
-                ac = ac.child(
-                    div().p_3().rounded_md().bg(rgb(p.surface))
-                        .child(div().text_color(rgb(p.active_text)).child("GigaMate is the sole AC/Battery controller".to_string()))
-                        .child(div().text_color(rgb(p.sub)).child("Other power managers are paused or absent.".to_string())),
-                );
+                ac = ac.child(ui::banner(
+                    "GigaMate is the sole AC/Battery controller",
+                    "Other power managers are paused or absent.",
+                    Tone::Success,
+                    &t,
+                ));
             }
-        } else if s.power_info.get_bool("tlp_handoff_installed").unwrap_or(false)
+        } else if s
+            .power_info
+            .get_bool("tlp_handoff_installed")
+            .unwrap_or(false)
             || s.power_info.get_bool("has_user_backup").unwrap_or(false)
         {
             let busy = s.busy.clone();
             ac = ac.child(
-                action_btn("Restore Paused Power Managers", busy.as_deref() == Some("restore"))
-                    .id("btn-restore")
-                    .on_click(cx.listener(
-                        move |this, _e: &ClickEvent, _window, cx| {
-                            if this.automation.busy.is_some() {
-                                return;
-                            }
-                            this.automation.busy = Some("restore".to_string());
-                            cx.notify();
-                            AutomationState::restore_handoff_job(cx);
-                        },
-                    )),
+                div().flex().flex_row().child(ui::action_button(
+                    "btn-restore",
+                    if busy.as_deref() == Some("restore") {
+                        "Working…"
+                    } else {
+                        "Restore Paused Power Managers"
+                    },
+                    ButtonVariant::Secondary,
+                    busy.is_some(),
+                    &t,
+                    cx.listener(move |this, _e: &ClickEvent, _window, cx| {
+                        if this.automation.busy.is_some() {
+                            return;
+                        }
+                        this.automation.busy = Some("restore".to_string());
+                        cx.notify();
+                        AutomationState::restore_handoff_job(cx);
+                    }),
+                )),
             );
         }
+
         if !s.action_status.is_empty() {
-            ac = ac.child(div().text_color(rgb(p.sub)).child(s.action_status.clone()));
-        }
-        if is_switch && (s.dgpu_mode == "auto" || s.dgpu_mode == "eco") {
             ac = ac.child(
-                div().p_3().rounded_md().bg(rgb(p.surface))
-                    .child(div().text_color(rgb(p.err_text)).child("Battery profile guard active".to_string()))
-                    .child(div().text_color(rgb(p.sub)).child(
-                        "Performance & Gaming are locked for On Battery while dGPU Auto-Gate is active.".to_string(),
-                    )),
+                div()
+                    .text_size(px(12.0))
+                    .text_color(rgb(t.text_secondary))
+                    .child(s.action_status.clone()),
             );
         }
+
+        if is_switch && (s.dgpu_mode == "auto" || s.dgpu_mode == "eco") {
+            ac = ac.child(ui::banner(
+                "Battery profile guard active",
+                "Performance & Gaming are locked for On Battery while dGPU Auto-Gate is active.",
+                Tone::Warning,
+                &t,
+            ));
+        }
+
         if is_switch {
             let enabled = s.enabled_ids();
             let ac_t = s.ac_target;
@@ -1065,52 +1277,96 @@ impl CenterApp {
             let gate_active = s.dgpu_mode == "auto" || s.dgpu_mode == "eco";
             ac = ac
                 .child(
-                    div().flex().flex_col().gap_1()
-                        .child(div().text_color(rgb(p.text)).child("On AC Power".to_string()))
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(t.text_primary))
+                                .child("On AC Power"),
+                        )
                         .child(div().flex().flex_row().gap_2().children(
                             enabled.iter().map(|pid| {
                                 let pid = *pid;
                                 let name = s.name_of(pid);
                                 let active = pid == ac_t;
+                                let bg = if active { t.primary_container } else { t.surface_container_high };
+                                let border = if active { t.primary } else { t.outline_variant };
+                                let fg = if active { t.on_primary_container } else { t.text_secondary };
                                 div()
                                     .id(("acp", pid as u64))
-                                    .px_3()
-                                    .py_1()
-                                    .rounded_md()
-                                    .bg(rgb(if active { p.active_bg } else { p.surface }))
-                                    .text_color(rgb(if active { p.active_text } else { p.sub }))
+                                    .px(px(12.0))
+                                    .py(px(5.0))
+                                    .rounded(px(8.0))
+                                    .bg(rgb(bg))
+                                    .border_1()
+                                    .border_color(rgb(border))
+                                    .text_size(px(12.0))
+                                    .text_color(rgb(fg))
+                                    .cursor_pointer()
                                     .on_click(cx.listener(move |this, _e: &ClickEvent, _window, cx| {
-                                        this.automation.set_ac_target(pid);
+                                        this.automation.ac_target = pid;
                                         cx.notify();
+                                        Self::automation_patch_bg(
+                                            cx,
+                                            vec![("ac_profile_id".to_string(), JsonValue::Int(pid))],
+                                        );
                                     }))
                                     .child(name)
                             }),
                         )),
                 )
                 .child(
-                    div().flex().flex_col().gap_1()
-                        .child(div().text_color(rgb(p.text)).child("On Battery".to_string()))
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(t.text_primary))
+                                .child("On Battery"),
+                        )
                         .child(div().flex().flex_row().gap_2().children(
-                            enabled.iter().filter(|pid| !(gate_active && (**pid == 2 || **pid == 3))).map(|pid| {
-                                let pid = *pid;
-                                let name = s.name_of(pid);
-                                let active = pid == bat_t;
-                                div()
-                                    .id(("batp", pid as u64))
-                                    .px_3()
-                                    .py_1()
-                                    .rounded_md()
-                                    .bg(rgb(if active { p.active_bg } else { p.surface }))
-                                    .text_color(rgb(if active { p.active_text } else { p.sub }))
-                                    .on_click(cx.listener(move |this, _e: &ClickEvent, _window, cx| {
-                                        this.automation.set_battery_target(pid);
-                                        cx.notify();
-                                    }))
-                                    .child(name)
-                            }),
+                            enabled
+                                .iter()
+                                .filter(|pid| !(gate_active && (**pid == 2 || **pid == 3)))
+                                .map(|pid| {
+                                    let pid = *pid;
+                                    let name = s.name_of(pid);
+                                    let active = pid == bat_t;
+                                    let bg = if active { t.primary_container } else { t.surface_container_high };
+                                    let border = if active { t.primary } else { t.outline_variant };
+                                    let fg = if active { t.on_primary_container } else { t.text_secondary };
+                                    div()
+                                        .id(("batp", pid as u64))
+                                        .px(px(12.0))
+                                        .py(px(5.0))
+                                        .rounded(px(8.0))
+                                        .bg(rgb(bg))
+                                        .border_1()
+                                        .border_color(rgb(border))
+                                        .text_size(px(12.0))
+                                        .text_color(rgb(fg))
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(move |this, _e: &ClickEvent, _window, cx| {
+                                            this.automation.bat_target = pid;
+                                            cx.notify();
+                                            Self::automation_patch_bg(
+                                                cx,
+                                                vec![("battery_profile_id".to_string(), JsonValue::Int(pid))],
+                                            );
+                                        }))
+                                        .child(name)
+                                }),
                         )),
                 );
         }
+
         {
             let locked = is_switch;
             let on = if locked {
@@ -1118,7 +1374,7 @@ impl CenterApp {
             } else {
                 s.config.get_bool("sync_system_power").unwrap_or(false)
             };
-            ac = ac.child(toggle_row(
+            ac = ac.child(toggle_row_ctx(
                 "sync-power",
                 "Synchronize system power profile with fan profile".to_string(),
                 if locked {
@@ -1130,17 +1386,22 @@ impl CenterApp {
                 !locked,
                 p,
                 cx,
-                move |this, on| {
+                move |this, on, cx| {
                     if this.automation.ac_mode == "switch" {
-                        return; // locked on in GigaMate-Driven mode, like Qt
+                        return;
                     }
-                    this.automation.toggle_sync_power(on);
+                    set_cfg_key(&mut this.automation.config, "sync_system_power", JsonValue::Bool(on));
+                    Self::automation_patch_bg(
+                        cx,
+                        vec![("sync_system_power".to_string(), JsonValue::Bool(on))],
+                    );
                 },
             ));
         }
+
         if s.hybrid_supported {
             let on = s.config.get_bool("prefer_ecores_on_battery").unwrap_or(false);
-            ac = ac.child(toggle_row(
+            ac = ac.child(toggle_row_ctx(
                 "ecores-battery",
                 "Prefer Efficiency Cores on Battery".to_string(),
                 "Restricts background and user apps to efficiency cores while running on battery power.".to_string(),
@@ -1148,18 +1409,26 @@ impl CenterApp {
                 true,
                 p,
                 cx,
-                move |this, on| {
-                    this.automation.toggle_ecores_battery(on);
+                move |this, on, cx| {
+                    set_cfg_key(
+                        &mut this.automation.config,
+                        "prefer_ecores_on_battery",
+                        JsonValue::Bool(on),
+                    );
+                    Self::automation_patch_bg(
+                        cx,
+                        vec![("prefer_ecores_on_battery".to_string(), JsonValue::Bool(on))],
+                    );
                 },
             ));
         }
-        col = col.child(card(ac));
+        col = col.child(ac);
 
         // ── Card 2: ON PROFILE SWITCH ──
         let rgb_on = s.config.get_bool("profile_rgb_enabled").unwrap_or(false);
-        let mut pc = div().flex().flex_col().gap_2()
-            .child(header("ON PROFILE SWITCH — Keyboard Lighting"))
-            .child(toggle_row(
+        let mut pc = ui::card(&t)
+            .child(section_header("ON PROFILE SWITCH — Keyboard Lighting"))
+            .child(toggle_row_ctx(
                 "profile-rgb",
                 "Link keyboard colour to Power Profile".to_string(),
                 "Automatically switch keyboard backlight colour when changing power profiles".to_string(),
@@ -1167,35 +1436,71 @@ impl CenterApp {
                 true,
                 p,
                 cx,
-                move |this, on| {
-                    this.automation.toggle_profile_rgb(on);
+                move |this, on, cx| {
+                    set_cfg_key(
+                        &mut this.automation.config,
+                        "profile_rgb_enabled",
+                        JsonValue::Bool(on),
+                    );
+                    Self::automation_patch_bg(
+                        cx,
+                        vec![("profile_rgb_enabled".to_string(), JsonValue::Bool(on))],
+                    );
                 },
             ));
+
         for (pid, name) in s.profiles.clone() {
-            let name = name.clone();
             let hex = profile_rgb_for(&s.config, pid);
             let color = rgb::parse_hex(&hex).unwrap_or(0x888888);
             let fg = contrast_text(&hex);
-            let dis = s.config.get("disabled_profiles").map(|v| match v {
-                JsonValue::Array(items) => items.iter().any(|x| matches!(x, JsonValue::Int(n) if *n == pid)),
-                _ => false,
-            }).unwrap_or(false);
-            let label = if dis { format!("{name} (Disabled in Settings)") } else { name };
+            let dis = s
+                .config
+                .get("disabled_profiles")
+                .map(|v| match v {
+                    JsonValue::Array(items) => {
+                        items.iter().any(|x| matches!(x, JsonValue::Int(n) if *n == pid))
+                    }
+                    _ => false,
+                })
+                .unwrap_or(false);
+            let label = if dis {
+                format!("{name} (Disabled in Settings)")
+            } else {
+                name
+            };
             pc = pc.child(
-                div().flex().flex_row().gap_2()
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .py(px(2.0))
                     .child(
-                        div().text_color(rgb(if dis { p.muted } else { p.text })).child(label),
+                        div()
+                            .text_size(px(13.0))
+                            .text_color(rgb(if dis { t.text_muted } else { t.text_primary }))
+                            .child(label),
                     )
                     .child(
                         div()
                             .id(("pswatch", pid as u64))
-                            .px_3()
-                            .py_1()
-                            .rounded_md()
-                            .bg(rgb(if dis { p.surface } else { color }))
-                            .text_color(rgb(if dis { p.muted } else { fg }))
+                            .px(px(12.0))
+                            .py(px(4.0))
+                            .rounded(px(8.0))
+                            .bg(rgb(if dis { t.surface_container_high } else { color }))
+                            .border_1()
+                            .border_color(rgb(t.outline_variant))
+                            .text_size(px(12.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(if dis { t.text_muted } else { fg }))
+                            .cursor_pointer()
                             .on_click(cx.listener(move |this, _e: &ClickEvent, _window, cx| {
-                                if !this.automation.config.get_bool("profile_rgb_enabled").unwrap_or(false) {
+                                if !this
+                                    .automation
+                                    .config
+                                    .get_bool("profile_rgb_enabled")
+                                    .unwrap_or(false)
+                                {
                                     return;
                                 }
                                 this.automation.cycle_profile_color(pid);
@@ -1206,22 +1511,25 @@ impl CenterApp {
             );
         }
         pc = pc.child(
-            action_btn("Reset Defaults", false)
-                .id("btn-rgb-reset")
-                .on_click(cx.listener(
-                    move |this, _e: &ClickEvent, _window, cx| {
-                        this.automation.reset_profile_rgb();
-                        cx.notify();
-                    },
-                )),
+            div().flex().flex_row().child(ui::action_button(
+                "btn-rgb-reset",
+                "Reset Defaults",
+                ButtonVariant::Secondary,
+                false,
+                &t,
+                cx.listener(move |this, _e: &ClickEvent, _window, cx| {
+                    this.automation.reset_profile_rgb();
+                    cx.notify();
+                }),
+            )),
         );
-        col = col.child(card(pc));
+        col = col.child(pc);
 
         // ── Card 3: ON PROCESS ──
         let game_on = s.config.get_bool("game_mode_enabled").unwrap_or(false);
-        let mut gc = div().flex().flex_col().gap_2()
-            .child(header("ON PROCESS — Per-process power profile"))
-            .child(toggle_row(
+        let mut gc = ui::card(&t)
+            .child(section_header("ON PROCESS — Per-process power profile"))
+            .child(toggle_row_ctx(
                 "game-mode",
                 "Enable per-process profile".to_string(),
                 "Automatically switch power profile when a listed process starts. Works only while on AC.".to_string(),
@@ -1229,60 +1537,131 @@ impl CenterApp {
                 true,
                 p,
                 cx,
-                move |this, on| {
-                    this.automation.toggle_game_mode(on);
+                move |this, on, cx| {
+                    set_cfg_key(
+                        &mut this.automation.config,
+                        "game_mode_enabled",
+                        JsonValue::Bool(on),
+                    );
+                    Self::automation_patch_bg(
+                        cx,
+                        vec![("game_mode_enabled".to_string(), JsonValue::Bool(on))],
+                    );
                 },
             ))
             .child(
-                div().flex().flex_col().gap_1()
-                    .child(div().text_color(rgb(p.text)).child("Process power profile".to_string()))
-                    .child(div().flex().flex_row().gap_2().children(
-                        [2i64, 3].iter().filter(|pid| s.enabled_ids().contains(pid)).map(|pid| {
-                            let pid = *pid;
-                            let active = pid == s.game_mode_id;
-                            div()
-                                .id(("gamep", pid as u64))
-                                .px_3()
-                                .py_1()
-                                .rounded_md()
-                                .bg(rgb(if active { p.active_bg } else { p.surface }))
-                                .text_color(rgb(if active { p.active_text } else { p.sub }))
-                                .on_click(cx.listener(move |this, _e: &ClickEvent, _window, cx| {
-                                    this.automation.set_game_mode(pid);
-                                    cx.notify();
-                                }))
-                                .child(s.name_of(pid))
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(t.text_primary))
+                                    .child("Process power profile"),
+                            )
+                            .child(div().flex().flex_row().gap_2().children(
+                                [2i64, 3]
+                                    .iter()
+                                    .filter(|pid| s.enabled_ids().contains(pid))
+                                    .map(|pid| {
+                                        let pid = *pid;
+                                        let active = pid == s.game_mode_id;
+                                        let bg = if active { t.primary_container } else { t.surface_container_high };
+                                        let border = if active { t.primary } else { t.outline_variant };
+                                        let fg = if active { t.on_primary_container } else { t.text_secondary };
+                                        div()
+                                            .id(("gamep", pid as u64))
+                                            .px(px(12.0))
+                                            .py(px(5.0))
+                                            .rounded(px(8.0))
+                                            .bg(rgb(bg))
+                                            .border_1()
+                                            .border_color(rgb(border))
+                                            .text_size(px(12.0))
+                                            .text_color(rgb(fg))
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(move |this, _e: &ClickEvent, _window, cx| {
+                                                this.automation.game_mode_id = pid;
+                                                cx.notify();
+                                                Self::automation_patch_bg(
+                                                    cx,
+                                                    vec![("game_mode_id".to_string(), JsonValue::Int(pid))],
+                                                );
+                                            }))
+                                            .child(s.name_of(pid))
+                                    }),
+                            )),
+                    )
+                    .child(ui::action_button(
+                        "btn-add-apps",
+                        "Add apps…",
+                        ButtonVariant::Primary,
+                        false,
+                        &t,
+                        cx.listener(|this, _e: &ClickEvent, _window, cx| {
+                            this.open_app_picker(cx);
                         }),
                     )),
-            )
-            .child(
-                div().text_color(rgb(p.sub)).child(
-                    "Process list editing needs the app picker dialog (Qt-only in this experiment); saved entries can be removed below.".to_string(),
-                ),
             );
-        for (gi, name) in s.game_names.clone().iter().enumerate() {
-            let n = name.clone();
+
+        if s.game_names.is_empty() {
             gc = gc.child(
-                div().flex().flex_row().gap_2()
-                    .child(div().text_color(rgb(p.text)).child(name.clone()))
-                    .child(
-                        action_btn("Remove", false)
-                            .id(("rmgame", gi))
-                            .on_click(cx.listener(move |this, _e: &ClickEvent, _window, cx| {
-                                this.automation.remove_game(&n);
-                                cx.notify();
-                            })),
-                    ),
+                div()
+                    .text_size(px(12.5))
+                    .text_color(rgb(t.text_muted))
+                    .child("No processes configured yet. Click \"Add apps…\" to select installed apps or games."),
+            );
+        } else {
+            gc = gc.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .children(s.game_names.clone().into_iter().enumerate().map(|(gi, name)| {
+                        let n = name.clone();
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .px(px(12.0))
+                            .py(px(7.0))
+                            .rounded(px(9.0))
+                            .bg(rgb(t.surface_container_high))
+                            .border_1()
+                            .border_color(rgb(t.outline_variant))
+                            .child(
+                                div()
+                                    .text_size(px(13.0))
+                                    .text_color(rgb(t.text_primary))
+                                    .child(name),
+                            )
+                            .child(ui::action_button(
+                                ("rmgame", gi),
+                                "Remove",
+                                ButtonVariant::Secondary,
+                                false,
+                                &t,
+                                cx.listener(move |this, _e: &ClickEvent, _window, cx| {
+                                    this.automation_remove_game_bg(&n, cx);
+                                }),
+                            ))
+                    })),
             );
         }
-        if let Some((t, b)) = s.notice.clone() {
-            gc = gc.child(
-                div().p_3().rounded_md().bg(rgb(p.surface))
-                    .child(div().text_color(rgb(p.err_text)).child(t))
-                    .child(div().text_color(rgb(p.sub)).child(b)),
-            );
+
+        if let Some((title, body)) = s.notice.clone() {
+            gc = gc.child(ui::banner(title, body, Tone::Error, &t));
         }
-        col = col.child(card(gc));
+        col = col.child(gc);
 
         // ── Card 4: ON INACTIVITY ──
         let idle_on = s.config.get_bool("idle_off_enabled").unwrap_or(false);
@@ -1294,30 +1673,73 @@ impl CenterApp {
         let keep_ac = s.config.get_bool("idle_keep_on_ac").unwrap_or(false);
         let internal_only = s.config.get_bool("idle_internal_only").unwrap_or(false);
         let lights_on = s.config.get_bool("lights_off_enabled").unwrap_or(false);
-        let mut ic = div().flex().flex_col().gap_2()
-            .child(header("ON INACTIVITY — Keyboard Idle Sleep"))
-            .child(div().text_color(rgb(p.text)).child("Idle timeout".to_string()))
+
+        let mut ic = ui::card(&t)
+            .child(section_header("ON INACTIVITY — Keyboard Idle Sleep"))
             .child(
-                div().flex().flex_row().gap_2().children(
+                div()
+                    .text_size(px(12.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(t.text_primary))
+                    .child("Idle timeout"),
+            )
+            .child(
+                div().flex().flex_row().flex_wrap().gap_2().children(
                     IDLE_STEPS.iter().enumerate().map(|(i, (secs, label))| {
                         let secs = *secs;
                         let active = idle_sec == secs;
+                        let bg = if active { t.primary_container } else { t.surface_container_high };
+                        let border = if active { t.primary } else { t.outline_variant };
+                        let fg = if active { t.on_primary_container } else { t.text_secondary };
                         div()
                             .id(("idle", i))
-                            .px_3()
-                            .py_1()
-                            .rounded_md()
-                            .bg(rgb(if active { p.active_bg } else { p.surface }))
-                            .text_color(rgb(if active { p.active_text } else { p.sub }))
+                            .px(px(11.0))
+                            .py(px(5.0))
+                            .rounded(px(8.0))
+                            .bg(rgb(bg))
+                            .border_1()
+                            .border_color(rgb(border))
+                            .text_size(px(12.0))
+                            .text_color(rgb(fg))
+                            .cursor_pointer()
                             .on_click(cx.listener(move |this, _e: &ClickEvent, _window, cx| {
-                                this.automation.set_idle_timeout(secs);
-                                cx.notify();
+                                if secs == 0 {
+                                    set_cfg_key(
+                                        &mut this.automation.config,
+                                        "idle_off_enabled",
+                                        JsonValue::Bool(false),
+                                    );
+                                    cx.notify();
+                                    Self::automation_patch_bg(
+                                        cx,
+                                        vec![("idle_off_enabled".to_string(), JsonValue::Bool(false))],
+                                    );
+                                } else {
+                                    set_cfg_key(
+                                        &mut this.automation.config,
+                                        "idle_off_enabled",
+                                        JsonValue::Bool(true),
+                                    );
+                                    set_cfg_key(
+                                        &mut this.automation.config,
+                                        "idle_timeout_sec",
+                                        JsonValue::Int(secs as i64),
+                                    );
+                                    cx.notify();
+                                    Self::automation_patch_bg(
+                                        cx,
+                                        vec![
+                                            ("idle_off_enabled".to_string(), JsonValue::Bool(true)),
+                                            ("idle_timeout_sec".to_string(), JsonValue::Int(secs as i64)),
+                                        ],
+                                    );
+                                }
                             }))
-                            .child(label.to_string())
+                            .child(*label)
                     }),
                 ),
             )
-            .child(toggle_row(
+            .child(toggle_row_ctx(
                 "idle-keep-ac",
                 "Keep backlight on while plugged into AC".to_string(),
                 "Only sleep the keyboard backlight when running on battery.".to_string(),
@@ -1325,14 +1747,18 @@ impl CenterApp {
                 idle_on,
                 p,
                 cx,
-                move |this, on| {
+                move |this, on, cx| {
                     if !this.automation.config.get_bool("idle_off_enabled").unwrap_or(false) {
                         return;
                     }
-                    this.automation.toggle_idle_keep_ac(on);
+                    set_cfg_key(&mut this.automation.config, "idle_keep_on_ac", JsonValue::Bool(on));
+                    Self::automation_patch_bg(
+                        cx,
+                        vec![("idle_keep_on_ac".to_string(), JsonValue::Bool(on))],
+                    );
                 },
             ))
-            .child(toggle_row(
+            .child(toggle_row_ctx(
                 "idle-internal",
                 "Built-in keyboard & touchpad only".to_string(),
                 "Ignore external USB/Bluetooth keyboards and mice so the backlight stays off while docked.".to_string(),
@@ -1340,14 +1766,22 @@ impl CenterApp {
                 idle_on,
                 p,
                 cx,
-                move |this, on| {
+                move |this, on, cx| {
                     if !this.automation.config.get_bool("idle_off_enabled").unwrap_or(false) {
                         return;
                     }
-                    this.automation.toggle_idle_internal_only(on);
+                    set_cfg_key(
+                        &mut this.automation.config,
+                        "idle_internal_only",
+                        JsonValue::Bool(on),
+                    );
+                    Self::automation_patch_bg(
+                        cx,
+                        vec![("idle_internal_only".to_string(), JsonValue::Bool(on))],
+                    );
                 },
             ))
-            .child(toggle_row(
+            .child(toggle_row_ctx(
                 "lights-off",
                 "Daily lights-off window".to_string(),
                 "Dark at night while the laptop is unattended.".to_string(),
@@ -1355,22 +1789,35 @@ impl CenterApp {
                 true,
                 p,
                 cx,
-                move |this, on| {
-                    this.automation.toggle_lights_off(on);
+                move |this, on, cx| {
+                    set_cfg_key(
+                        &mut this.automation.config,
+                        "lights_off_enabled",
+                        JsonValue::Bool(on),
+                    );
+                    Self::automation_patch_bg(
+                        cx,
+                        vec![("lights_off_enabled".to_string(), JsonValue::Bool(on))],
+                    );
                 },
             ));
+
         {
             let (sh, sm) = self.automation.lights_time("lights_off_start", "23:00");
             let (eh, em) = self.automation.lights_time("lights_off_end", "07:00");
-            let step = |key: &str, hour: bool, delta: i32, val: i32, tag: &'static str| {
+            let step = |key: &str, hour: bool, delta: i32, lbl: &'static str, tag: &'static str| {
                 let key = key.to_string();
                 div()
-                    .id((tag, val as u64))
-                    .px_2()
-                    .py_1()
-                    .rounded_md()
-                    .bg(rgb(p.surface))
-                    .text_color(rgb(if lights_on { p.text } else { p.muted }))
+                    .id(tag)
+                    .px(px(8.0))
+                    .py(px(4.0))
+                    .rounded(px(6.0))
+                    .bg(rgb(t.surface_container_high))
+                    .border_1()
+                    .border_color(rgb(t.outline_variant))
+                    .text_size(px(12.0))
+                    .text_color(rgb(if lights_on { t.text_primary } else { t.text_muted }))
+                    .cursor_pointer()
                     .on_click(cx.listener(move |this, _e: &ClickEvent, _window, cx| {
                         if !this.automation.config.get_bool("lights_off_enabled").unwrap_or(false) {
                             return;
@@ -1378,43 +1825,55 @@ impl CenterApp {
                         this.automation.adjust_lights_time(&key, hour, delta);
                         cx.notify();
                     }))
-                    .child(format!("{val:02}"))
+                    .child(lbl)
             };
             ic = ic.child(
-                div().flex().flex_col().gap_1()
-                    .child(div().text_color(rgb(p.text)).child("From".to_string()))
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_6()
                     .child(
-                        div().flex().flex_row().gap_2()
-                            .child(step("lights_off_start", true, -1, sh, "lsh-"))
-                            .child(div().text_color(rgb(p.text)).child(format!("{sh:02}")))
-                            .child(step("lights_off_start", true, 1, sh, "lsh+"))
-                            .child(div().text_color(rgb(p.text)).child(":".to_string()))
-                            .child(step("lights_off_start", false, -5, sm, "lsm-"))
-                            .child(div().text_color(rgb(p.text)).child(format!("{sm:02}")))
-                            .child(step("lights_off_start", false, 5, sm, "lsm+")),
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .child(div().text_size(px(12.5)).text_color(rgb(t.text_secondary)).child("From"))
+                            .child(step("lights_off_start", true, -1, "−", "lsh-"))
+                            .child(div().text_size(px(13.0)).font_weight(FontWeight::MEDIUM).text_color(rgb(t.text_primary)).child(format!("{sh:02}")))
+                            .child(step("lights_off_start", true, 1, "+", "lsh+"))
+                            .child(div().text_color(rgb(t.text_muted)).child(":"))
+                            .child(step("lights_off_start", false, -5, "−", "lsm-"))
+                            .child(div().text_size(px(13.0)).font_weight(FontWeight::MEDIUM).text_color(rgb(t.text_primary)).child(format!("{sm:02}")))
+                            .child(step("lights_off_start", false, 5, "+", "lsm+")),
                     )
-                    .child(div().text_color(rgb(p.text)).child("Until".to_string()))
                     .child(
-                        div().flex().flex_row().gap_2()
-                            .child(step("lights_off_end", true, -1, eh, "leh-"))
-                            .child(div().text_color(rgb(p.text)).child(format!("{eh:02}")))
-                            .child(step("lights_off_end", true, 1, eh, "leh+"))
-                            .child(div().text_color(rgb(p.text)).child(":".to_string()))
-                            .child(step("lights_off_end", false, -5, em, "lem-"))
-                            .child(div().text_color(rgb(p.text)).child(format!("{em:02}")))
-                            .child(step("lights_off_end", false, 5, em, "lem+")),
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .child(div().text_size(px(12.5)).text_color(rgb(t.text_secondary)).child("Until"))
+                            .child(step("lights_off_end", true, -1, "−", "leh-"))
+                            .child(div().text_size(px(13.0)).font_weight(FontWeight::MEDIUM).text_color(rgb(t.text_primary)).child(format!("{eh:02}")))
+                            .child(step("lights_off_end", true, 1, "+", "leh+"))
+                            .child(div().text_color(rgb(t.text_muted)).child(":"))
+                            .child(step("lights_off_end", false, -5, "−", "lem-"))
+                            .child(div().text_size(px(13.0)).font_weight(FontWeight::MEDIUM).text_color(rgb(t.text_primary)).child(format!("{em:02}")))
+                            .child(step("lights_off_end", false, 5, "+", "lem+")),
                     ),
             );
         }
-        col = col.child(card(ic));
+        col = col.child(ic);
 
         // ── Card 5: ON BOOT & SCHEDULE ──
         let startup = s.config.get_bool("startup_apply").unwrap_or(false);
         let dgpu_auto = s.config.get_bool("dgpu_undervolt_auto").unwrap_or(true);
         let cal_auto = s.config.get_bool("charge_calibration_auto").unwrap_or(false);
-        let mut bc = div().flex().flex_col().gap_2()
-            .child(header("ON BOOT & SCHEDULE — Startup & Periodic BMS Calibration"))
-            .child(toggle_row(
+        let mut bc = ui::card(&t)
+            .child(section_header("ON BOOT & SCHEDULE — Startup & Periodic BMS Calibration"))
+            .child(toggle_row_ctx(
                 "startup-apply",
                 "Restore keyboard backlight on login".to_string(),
                 "Re-applies your saved keyboard backlight when you log in.".to_string(),
@@ -1422,11 +1881,15 @@ impl CenterApp {
                 true,
                 p,
                 cx,
-                move |this, on| {
-                    this.automation.toggle_startup_apply(on);
+                move |this, on, cx| {
+                    set_cfg_key(&mut this.automation.config, "startup_apply", JsonValue::Bool(on));
+                    Self::automation_patch_bg(
+                        cx,
+                        vec![("startup_apply".to_string(), JsonValue::Bool(on))],
+                    );
                 },
             ))
-            .child(toggle_row(
+            .child(toggle_row_ctx(
                 "dgpu-auto",
                 "Auto-apply GPU tuning on boot and resume".to_string(),
                 "Applies saved dGPU undervolt / clock caps automatically on boot and resume.".to_string(),
@@ -1434,13 +1897,28 @@ impl CenterApp {
                 true,
                 p,
                 cx,
-                move |this, on| {
-                    this.automation.toggle_dgpu_auto(on);
+                move |this, on, cx| {
+                    set_cfg_key(
+                        &mut this.automation.config,
+                        "dgpu_undervolt_auto",
+                        JsonValue::Bool(on),
+                    );
+                    Self::automation_patch_bg(
+                        cx,
+                        vec![("dgpu_undervolt_auto".to_string(), JsonValue::Bool(on))],
+                    );
                 },
             ));
+
         if s.bms_supported {
+            let active_cal = match s.cal_interval {
+                14 => "14",
+                60 => "60",
+                _ => "30",
+            };
+            let entity = cx.entity().clone();
             bc = bc
-                .child(toggle_row(
+                .child(toggle_row_ctx(
                     "cal-auto",
                     "Periodic BMS full-charge calibration".to_string(),
                     "Periodically charges to 100% to keep the battery gauge accurate.".to_string(),
@@ -1448,37 +1926,46 @@ impl CenterApp {
                     true,
                     p,
                     cx,
-                    move |this, on| {
-                        this.automation.toggle_cal_auto(on);
+                    move |this, on, cx| {
+                        set_cfg_key(
+                            &mut this.automation.config,
+                            "charge_calibration_auto",
+                            JsonValue::Bool(on),
+                        );
+                        Self::automation_patch_bg(
+                            cx,
+                            vec![("charge_calibration_auto".to_string(), JsonValue::Bool(on))],
+                        );
                     },
                 ))
                 .child(
-                    div().flex().flex_row().gap_2().children(
-                        CAL_INTERVALS.iter().enumerate().map(|(i, d)| {
-                            let d = *d;
-                            let active = s.cal_interval == d;
-                            div()
-                                .id(("cal", i))
-                                .px_3()
-                                .py_1()
-                                .rounded_md()
-                                .bg(rgb(if active { p.active_bg } else { p.surface }))
-                                .text_color(rgb(if active { p.active_text } else { p.sub }))
-                                .on_click(cx.listener(move |this, _e: &ClickEvent, _window, cx| {
-                                    this.automation.set_cal_interval(d);
+                    div().flex().flex_row().items_center().justify_between().child(
+                        ui::segmented_bar(
+                            "cal-interval",
+                            &[("14", "14d"), ("30", "30d"), ("60", "60d")],
+                            active_cal,
+                            &t,
+                            move |key, _window, cx| {
+                                let days: i64 = key.parse().unwrap_or(30);
+                                let _ = entity.update(cx, |this, cx| {
+                                    this.automation.cal_interval = days;
                                     cx.notify();
-                                }))
-                                .child(format!("{d}d"))
-                        }),
+                                    Self::automation_patch_bg(
+                                        cx,
+                                        vec![("charge_calibration_interval_days".to_string(), JsonValue::Int(days))],
+                                    );
+                                });
+                            },
+                        ),
+                    ).child(
+                        div()
+                            .text_size(px(12.0))
+                            .text_color(rgb(t.text_muted))
+                            .child(s.last_full_line.clone()),
                     ),
-                )
-                .child(
-                    div()
-                        .text_color(rgb(p.sub))
-                        .child(s.last_full_line.clone()),
                 );
         }
-        col = col.child(card(bc));
+        col = col.child(bc);
 
         col
     }
