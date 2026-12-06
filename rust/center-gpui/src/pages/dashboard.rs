@@ -1276,36 +1276,6 @@ impl CenterApp {
                 95.0,
                 dgpu_t_col,
             ));
-        if s.dgpu_t.is_none() {
-            let det_hover_bg = t.surface_container_highest;
-            let det_hover_border = t.outline;
-            dgpu_temp_body = dgpu_temp_body.child(
-                div()
-                    .id("dash-dgpu-details")
-                    .w_full()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_center()
-                    .py(px(5.0))
-                    .rounded(px(8.0))
-                    .bg(rgb(t.surface_container_high))
-                    .border_1()
-                    .border_color(rgb(t.outline_variant))
-                    .text_size(px(12.0))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(rgb(t.text_secondary))
-                    .cursor_pointer()
-                    .hover(move |st| {
-                        st.bg(rgb(det_hover_bg))
-                            .border_color(rgb(det_hover_border))
-                    })
-                    .on_click(cx.listener(|this, _e: &ClickEvent, _window, cx| {
-                        this.navigate_to("gpu", cx);
-                    }))
-                    .child("Details →"),
-            );
-        }
         let dgpu_temp_tile = telemetry_tile(
             &t,
             "dGPU THERMAL",
