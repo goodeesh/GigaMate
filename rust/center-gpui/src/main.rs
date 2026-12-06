@@ -23,6 +23,7 @@ use gpui::{
     div, prelude::*, px, rgb, size, svg, App, Bounds, ClickEvent, Context, Entity, FontWeight,
     SharedString, TitlebarOptions, Window, WindowAppearance, WindowBounds, WindowOptions,
 };
+use gpui_component::input::{InputEvent, InputState};
 use gpui_component::slider::{SliderEvent, SliderState, SliderValue};
 
 pub use theme::{Palette, ThemeTokens, Tone};
@@ -47,6 +48,17 @@ pub struct CenterApp {
     pub dashboard: pages::dashboard::DashboardState,
     pub gpu: pages::gpu::GpuState,
     pub battery_limit_slider: Entity<SliderState>,
+    pub rgb_brightness_slider: Entity<SliderState>,
+    pub rgb_hex_input: Entity<InputState>,
+    pub cpu_unified_slider: Entity<SliderState>,
+    pub cpu_stapm_slider: Entity<SliderState>,
+    pub cpu_slow_slider: Entity<SliderState>,
+    pub cpu_fast_slider: Entity<SliderState>,
+    pub usbc_split_slider: Entity<SliderState>,
+    pub usbc_buf_slider: Entity<SliderState>,
+    pub gpu_uv_slider: Entity<SliderState>,
+    pub gpu_max_slider: Entity<SliderState>,
+    pub gpu_mem_slider: Entity<SliderState>,
     pub dark: bool,
     kit_dark: Option<bool>,
     window_appearance: WindowAppearance,
@@ -96,6 +108,196 @@ impl CenterApp {
         })
         .detach();
 
+        let rgb_brightness_slider = cx.new(|_| {
+            SliderState::new()
+                .min(5.0)
+                .max(100.0)
+                .step(1.0)
+                .default_value(100.0)
+        });
+        cx.subscribe(&rgb_brightness_slider, |this, _slider, event: &SliderEvent, cx| {
+            let extract = |val: SliderValue| -> i32 {
+                let raw = match val {
+                    SliderValue::Single(v) | SliderValue::Range(_, v) => v,
+                };
+                (raw.round() as i32).clamp(5, 100)
+            };
+            match *event {
+                SliderEvent::Change(val) => {
+                    this.rgb.set_brightness_preview(extract(val));
+                    cx.notify();
+                }
+                SliderEvent::Release(val) => {
+                    this.apply_rgb_brightness(extract(val), cx);
+                }
+            }
+        })
+        .detach();
+
+        let rgb_hex_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("#ffffff")
+        });
+        cx.subscribe(&rgb_hex_input, |this, input, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change | InputEvent::PressEnter { .. }) {
+                let raw = input.read(cx).value().to_string();
+                if let Some(norm) = pages::rgb::sanitize_hex(&raw) {
+                    if norm != pages::rgb::effective_hex(&this.rgb.config) {
+                        this.apply_rgb_hex(norm, cx);
+                    }
+                }
+            }
+        })
+        .detach();
+
+        let cpu_unified_slider = cx.new(|_| {
+            SliderState::new().min(5.0).max(80.0).step(1.0).default_value(45.0)
+        });
+        cx.subscribe(&cpu_unified_slider, |this, _slider, event: &SliderEvent, cx| {
+            let raw = match *event {
+                SliderEvent::Change(SliderValue::Single(v))
+                | SliderEvent::Change(SliderValue::Range(_, v))
+                | SliderEvent::Release(SliderValue::Single(v))
+                | SliderEvent::Release(SliderValue::Range(_, v)) => v.round() as i32,
+            };
+            this.gpu.set_cpu_value("unified", raw);
+            cx.notify();
+        })
+        .detach();
+
+        let cpu_stapm_slider = cx.new(|_| {
+            SliderState::new().min(5.0).max(80.0).step(1.0).default_value(45.0)
+        });
+        cx.subscribe(&cpu_stapm_slider, |this, _slider, event: &SliderEvent, cx| {
+            let raw = match *event {
+                SliderEvent::Change(SliderValue::Single(v))
+                | SliderEvent::Change(SliderValue::Range(_, v))
+                | SliderEvent::Release(SliderValue::Single(v))
+                | SliderEvent::Release(SliderValue::Range(_, v)) => v.round() as i32,
+            };
+            this.gpu.set_cpu_value("stapm", raw);
+            cx.notify();
+        })
+        .detach();
+
+        let cpu_slow_slider = cx.new(|_| {
+            SliderState::new().min(5.0).max(80.0).step(1.0).default_value(45.0)
+        });
+        cx.subscribe(&cpu_slow_slider, |this, _slider, event: &SliderEvent, cx| {
+            let raw = match *event {
+                SliderEvent::Change(SliderValue::Single(v))
+                | SliderEvent::Change(SliderValue::Range(_, v))
+                | SliderEvent::Release(SliderValue::Single(v))
+                | SliderEvent::Release(SliderValue::Range(_, v)) => v.round() as i32,
+            };
+            this.gpu.set_cpu_value("slow", raw);
+            cx.notify();
+        })
+        .detach();
+
+        let cpu_fast_slider = cx.new(|_| {
+            SliderState::new().min(5.0).max(80.0).step(1.0).default_value(45.0)
+        });
+        cx.subscribe(&cpu_fast_slider, |this, _slider, event: &SliderEvent, cx| {
+            let raw = match *event {
+                SliderEvent::Change(SliderValue::Single(v))
+                | SliderEvent::Change(SliderValue::Range(_, v))
+                | SliderEvent::Release(SliderValue::Single(v))
+                | SliderEvent::Release(SliderValue::Range(_, v)) => v.round() as i32,
+            };
+            this.gpu.set_cpu_value("fast", raw);
+            cx.notify();
+        })
+        .detach();
+
+        let usbc_split_slider = cx.new(|_| {
+            SliderState::new().min(20.0).max(100.0).step(1.0).default_value(50.0)
+        });
+        cx.subscribe(&usbc_split_slider, |this, _slider, event: &SliderEvent, cx| {
+            let extract = |val: SliderValue| -> i32 {
+                match val {
+                    SliderValue::Single(v) | SliderValue::Range(_, v) => v.round() as i32,
+                }
+            };
+            match *event {
+                SliderEvent::Change(val) => {
+                    this.gpu.set_usbc_split_preview(extract(val));
+                    cx.notify();
+                }
+                SliderEvent::Release(val) => {
+                    this.gpu.set_usbc_split_preview(extract(val));
+                    this.apply_usbc_sliders_bg(cx);
+                }
+            }
+        })
+        .detach();
+
+        let usbc_buf_slider = cx.new(|_| {
+            SliderState::new().min(15.0).max(25.0).step(1.0).default_value(25.0)
+        });
+        cx.subscribe(&usbc_buf_slider, |this, _slider, event: &SliderEvent, cx| {
+            let extract = |val: SliderValue| -> i32 {
+                match val {
+                    SliderValue::Single(v) | SliderValue::Range(_, v) => v.round() as i32,
+                }
+            };
+            match *event {
+                SliderEvent::Change(val) => {
+                    this.gpu.set_usbc_buf_preview(extract(val));
+                    cx.notify();
+                }
+                SliderEvent::Release(val) => {
+                    this.gpu.set_usbc_buf_preview(extract(val));
+                    this.apply_usbc_sliders_bg(cx);
+                }
+            }
+        })
+        .detach();
+
+        let gpu_uv_slider = cx.new(|_| {
+            SliderState::new().min(0.0).max(255.0).step(5.0).default_value(0.0)
+        });
+        cx.subscribe(&gpu_uv_slider, |this, _slider, event: &SliderEvent, cx| {
+            let raw = match *event {
+                SliderEvent::Change(SliderValue::Single(v))
+                | SliderEvent::Change(SliderValue::Range(_, v))
+                | SliderEvent::Release(SliderValue::Single(v))
+                | SliderEvent::Release(SliderValue::Range(_, v)) => v.round() as i32,
+            };
+            this.gpu.set_uv(raw);
+            cx.notify();
+        })
+        .detach();
+
+        let gpu_max_slider = cx.new(|_| {
+            SliderState::new().min(1200.0).max(3000.0).step(25.0).default_value(3000.0)
+        });
+        cx.subscribe(&gpu_max_slider, |this, _slider, event: &SliderEvent, cx| {
+            let raw = match *event {
+                SliderEvent::Change(SliderValue::Single(v))
+                | SliderEvent::Change(SliderValue::Range(_, v))
+                | SliderEvent::Release(SliderValue::Single(v))
+                | SliderEvent::Release(SliderValue::Range(_, v)) => v.round() as i32,
+            };
+            this.gpu.set_max_cap(raw);
+            cx.notify();
+        })
+        .detach();
+
+        let gpu_mem_slider = cx.new(|_| {
+            SliderState::new().min(-1000.0).max(2000.0).step(25.0).default_value(0.0)
+        });
+        cx.subscribe(&gpu_mem_slider, |this, _slider, event: &SliderEvent, cx| {
+            let raw = match *event {
+                SliderEvent::Change(SliderValue::Single(v))
+                | SliderEvent::Change(SliderValue::Range(_, v))
+                | SliderEvent::Release(SliderValue::Single(v))
+                | SliderEvent::Release(SliderValue::Range(_, v)) => v.round() as i32,
+            };
+            this.gpu.set_mem(raw);
+            cx.notify();
+        })
+        .detach();
+
         let app = Self {
             selected: 0,
             pending_section: None,
@@ -107,6 +309,17 @@ impl CenterApp {
             dashboard: pages::dashboard::DashboardState::blank(),
             gpu: pages::gpu::GpuState::blank(),
             battery_limit_slider,
+            rgb_brightness_slider,
+            rgb_hex_input,
+            cpu_unified_slider,
+            cpu_stapm_slider,
+            cpu_slow_slider,
+            cpu_fast_slider,
+            usbc_split_slider,
+            usbc_buf_slider,
+            gpu_uv_slider,
+            gpu_max_slider,
+            gpu_mem_slider,
             dark,
             kit_dark,
             window_appearance: appearance,
@@ -115,6 +328,28 @@ impl CenterApp {
         Self::hydrate_startup(cx);
         Self::start_polling(cx);
         app
+    }
+
+    /// Synchronize GPU/CPU slider entities with `self.gpu` state.
+    pub fn sync_gpu_sliders(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let g = &self.gpu;
+        let (u, st, sl, fa) = (
+            g.cpu_unified as f32,
+            g.cpu_stapm as f32,
+            g.cpu_slow as f32,
+            g.cpu_fast as f32,
+        );
+        let (us, ub) = (g.usbc_split as f32, g.usbc_buf as f32);
+        let (uv, mx, mm) = (g.uv as f32, g.max_cap as f32, g.mem as f32);
+        self.cpu_unified_slider.update(cx, |s, cx| s.set_value(u, window, cx));
+        self.cpu_stapm_slider.update(cx, |s, cx| s.set_value(st, window, cx));
+        self.cpu_slow_slider.update(cx, |s, cx| s.set_value(sl, window, cx));
+        self.cpu_fast_slider.update(cx, |s, cx| s.set_value(fa, window, cx));
+        self.usbc_split_slider.update(cx, |s, cx| s.set_value(us, window, cx));
+        self.usbc_buf_slider.update(cx, |s, cx| s.set_value(ub, window, cx));
+        self.gpu_uv_slider.update(cx, |s, cx| s.set_value(uv, window, cx));
+        self.gpu_max_slider.update(cx, |s, cx| s.set_value(mx, window, cx));
+        self.gpu_mem_slider.update(cx, |s, cx| s.set_value(mm, window, cx));
     }
 
     /// Resolve effective dark/light mode from user preference + desktop

@@ -1,30 +1,36 @@
-//! Keyboard Studio page port (`src/gigamate/ui/pages/rgb_page.py`).
+//! Keyboard Studio page (`src/gigamate/ui/pages/rgb_page.py`).
 //!
 //! Load order mirrors Qt `reload_from_config`: `config.get` (3 s) then
 //! `_refresh_keyboard_support` (`capabilities.get` 5 s, plus
-//! `lamparray.diagnose` 5 s when a keyboard is detected). Mutations are
-//! synchronous like Qt: `rgb.set` / `rgb.off` (3 s) and `patch_config`.
-//!
-//! Documented simplifications for the experiment (same RPCs, less chrome):
-//! the HSV gradient pad and free hex text field become the 8 quick swatches
-//! plus Pure White (no GPUI text input yet); the 45 ms debounce timers collapse
-//! into commit-on-click; the keyboard deck drawing becomes a color block.
+//! `lamparray.diagnose` 5 s when a keyboard is detected). Mutations run
+//! asynchronously via `jobs::run_background`.
 
 use std::time::Duration;
 
-use gpui::{div, prelude::*, px, rgb, ClickEvent, Context, Div, Window};
+use gpui::{div, prelude::*, px, rgb, Context, Div, FontWeight, Window};
+use gpui_component::input::Input;
+use gpui_component::slider::Slider;
 use gigamate_common::json::JsonValue;
 
 use crate::ipc;
+use crate::jobs::run_background;
+use crate::theme::Tone;
+use crate::ui::{self, ButtonVariant};
+use crate::widgets;
 use crate::CenterApp;
 
 /// Quick swatches, cf. `_QUICK_SWATCHES` (= `RGB_PRESETS`).
-const QUICK_SWATCHES: [&str; 8] = [
+const RGB_PRESETS: [&str; 8] = [
     "#FFFFFF", "#14B8A6", "#38BDF8", "#3B82F6", "#8B5CF6", "#FF6B2B", "#F59E0B", "#EF4444",
 ];
 
 /// Cf. `_BRIGHTNESS_PRESETS`.
-const BRIGHTNESS_PRESETS: [i64; 4] = [15, 40, 75, 100];
+const BRIGHTNESS_PRESET_OPTIONS: [(&str, &str); 4] = [
+    ("15", "15%"),
+    ("40", "40%"),
+    ("75", "75%"),
+    ("100", "100%"),
+];
 
 /// Legacy named colors, cf. `PALETTE_HEX` in `constants.py`.
 const PALETTE: [(&str, &str); 11] = [
@@ -120,6 +126,7 @@ pub struct RgbState {
     pub lamp_reason: String,
     pub unlink_notice: Option<String>,
     pub load_error: Option<String>,
+    pub preview_pct: Option<i32>,
 }
 
 impl RgbState {
@@ -150,6 +157,7 @@ impl RgbState {
             lamp_reason: String::new(),
             unlink_notice: None,
             load_error: None,
+            preview_pct: None,
         };
         s.refresh_support();
         s.sync_unlink_notice(false);
@@ -163,6 +171,7 @@ impl RgbState {
             lamp_reason: String::new(),
             unlink_notice: None,
             load_error: None,
+            preview_pct: None,
         }
     }
 
@@ -223,102 +232,80 @@ impl RgbState {
         }
     }
 
-    /// Cf. `_unlink_profile_rgb_if_needed`. Returns true when an unlink happened.
-    fn unlink_if_needed(&mut self) -> bool {
-        if self.config.get_bool("profile_rgb_enabled").unwrap_or(false) {
-            self.patch_local(vec![(
-                "profile_rgb_enabled".to_string(),
-                JsonValue::Bool(false),
-            )]);
-            let _ = ipc::patch_config(&[("profile_rgb_enabled", JsonValue::Bool(false))]);
-            self.unlink_notice = Some(
-                "Unlinked from Power Profile — manual colour active.".to_string(),
-            );
-            true
-        } else {
-            false
-        }
-    }
-
     fn sync_unlink_notice(&mut self, just_unlinked: bool) {
         if just_unlinked {
-            return; // notice already set by unlink_if_needed
+            self.unlink_notice =
+                Some("Unlinked from Power Profile — manual colour active.".to_string());
+            return;
         }
         if self.config.get_bool("profile_rgb_enabled").unwrap_or(false) {
-            self.unlink_notice = Some(
-                "Linked to Power Profile — picking a colour will unlink.".to_string(),
-            );
+            self.unlink_notice =
+                Some("Linked to Power Profile — picking a colour will unlink.".to_string());
         } else if !matches!(&self.unlink_notice, Some(n) if n.starts_with("Unlinked")) {
             self.unlink_notice = None;
         }
     }
 
-    /// Cf. `_apply_hardware` (synchronous, like Qt).
-    fn apply_hardware(&self) {
-        if !is_enabled(&self.config) {
-            let _ = ipc::rgb_off();
-            return;
-        }
-        let pct = effective_pct(&self.config);
-        if pct <= 0 {
-            let _ = ipc::rgb_off();
-            return;
-        }
-        let _ = ipc::rgb_set(&effective_hex(&self.config), pct as i64);
+    pub fn set_brightness_preview(&mut self, pct: i32) {
+        self.preview_pct = Some(pct.clamp(5, 100));
     }
 
-    /// Cf. `_commit_rgb_hex`.
-    pub fn commit_hex(&mut self, hex: &str) {
+    /// Prepare local state and return `(patch, enabled, hex, pct)` for background RPC.
+    pub fn prepare_commit_hex(&mut self, hex: &str) -> (Vec<(String, JsonValue)>, bool, String, i32) {
         let hex = hex.to_lowercase();
         let mut pct = self.config.get_i64("brightness_pct").unwrap_or(100) as i32;
         if pct <= 0 {
             pct = self.config.get_i64("last_brightness_pct").unwrap_or(25) as i32;
         }
-        let patch = vec![
+        pct = pct.clamp(5, 100);
+        let mut patch = vec![
             ("rgb_enabled".to_string(), JsonValue::Bool(true)),
             ("brightness_pct".to_string(), JsonValue::Int(pct as i64)),
             (
                 "brightness".to_string(),
                 JsonValue::Int(pct_to_legacy(pct) as i64),
             ),
-            ("rgb_hex".to_string(), JsonValue::Str(hex)),
+            ("rgb_hex".to_string(), JsonValue::Str(hex.clone())),
         ];
-        self.patch_local(patch.clone());
-        let rpc_patch: Vec<(&str, JsonValue)> =
-            patch.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
-        let _ = ipc::patch_config(&rpc_patch);
-        let unlinked = self.unlink_if_needed();
-        self.apply_hardware();
-        self.sync_unlink_notice(unlinked);
-    }
-
-    /// Cf. `_toggle_rgb_power`.
-    pub fn toggle_power(&mut self) {
-        let new_enabled = !is_enabled(&self.config);
-        let mut patch = vec![("rgb_enabled".to_string(), JsonValue::Bool(new_enabled))];
-        if new_enabled {
-            let mut pct = self.config.get_i64("brightness_pct").unwrap_or(100) as i32;
-            if pct <= 0 {
-                pct = self.config.get_i64("last_brightness_pct").unwrap_or(25) as i32;
-                patch.push(("brightness_pct".to_string(), JsonValue::Int(pct as i64)));
-            }
-            patch.push((
-                "brightness".to_string(),
-                JsonValue::Int(pct_to_legacy(pct) as i64),
-            ));
-        } else {
-            patch.push(("brightness".to_string(), JsonValue::Int(0)));
+        let unlinked = self.config.get_bool("profile_rgb_enabled").unwrap_or(false);
+        if unlinked {
+            patch.push(("profile_rgb_enabled".to_string(), JsonValue::Bool(false)));
         }
         self.patch_local(patch.clone());
-        let rpc_patch: Vec<(&str, JsonValue)> =
-            patch.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
-        let _ = ipc::patch_config(&rpc_patch);
-        self.apply_hardware();
-        self.sync_unlink_notice(false);
+        self.preview_pct = None;
+        self.sync_unlink_notice(unlinked);
+        (patch, true, hex, pct)
     }
 
-    /// Cf. `_set_brightness_pct` (+ slider release path).
-    pub fn set_brightness(&mut self, pct: i32) {
+    /// Prepare local state for toggling RGB power on/off.
+    pub fn prepare_toggle_power(&mut self) -> (Vec<(String, JsonValue)>, bool, String, i32) {
+        let new_enabled = !is_enabled(&self.config);
+        let mut patch = vec![("rgb_enabled".to_string(), JsonValue::Bool(new_enabled))];
+        let pct = if new_enabled {
+            let mut p = self.config.get_i64("brightness_pct").unwrap_or(100) as i32;
+            if p <= 0 {
+                p = self.config.get_i64("last_brightness_pct").unwrap_or(25) as i32;
+                patch.push(("brightness_pct".to_string(), JsonValue::Int(p as i64)));
+            }
+            p = p.clamp(5, 100);
+            patch.push((
+                "brightness".to_string(),
+                JsonValue::Int(pct_to_legacy(p) as i64),
+            ));
+            p
+        } else {
+            patch.push(("brightness".to_string(), JsonValue::Int(0)));
+            0
+        };
+        self.patch_local(patch.clone());
+        self.preview_pct = None;
+        self.sync_unlink_notice(false);
+        let hex = effective_hex(&self.config);
+        (patch, new_enabled, hex, pct)
+    }
+
+    /// Prepare local state for setting brightness (5..=100).
+    pub fn prepare_set_brightness(&mut self, pct: i32) -> (Vec<(String, JsonValue)>, bool, String, i32) {
         let pct = pct.clamp(5, 100);
         let patch = vec![
             ("rgb_enabled".to_string(), JsonValue::Bool(true)),
@@ -333,291 +320,375 @@ impl RgbState {
             ),
         ];
         self.patch_local(patch.clone());
-        let rpc_patch: Vec<(&str, JsonValue)> =
-            patch.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
-        let _ = ipc::patch_config(&rpc_patch);
-        self.apply_hardware();
+        self.preview_pct = None;
         self.sync_unlink_notice(false);
+        let hex = effective_hex(&self.config);
+        (patch, true, hex, pct)
     }
 }
 
-fn swatch(hex: &str, selected: bool, p: crate::Palette) -> Div {
+fn dispatch_rgb_bg(
+    cx: &mut Context<CenterApp>,
+    patch: Vec<(String, JsonValue)>,
+    enabled: bool,
+    hex: String,
+    pct: i32,
+) {
+    run_background(
+        cx,
+        move || {
+            let rpc_patch: Vec<(&str, JsonValue)> =
+                patch.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+            let _ = ipc::patch_config(&rpc_patch);
+            if !enabled || pct <= 0 {
+                let _ = ipc::rgb_off();
+            } else {
+                let _ = ipc::rgb_set(&hex, pct as i64);
+            }
+            String::new()
+        },
+        |_this, _cx, _out| {},
+    );
+}
+
+fn swatch_dot(hex: &str, selected: bool, outline: u32, ring: u32) -> Div {
     let color = parse_hex(hex).unwrap_or(0x888888);
     div()
-        .w(px(28.0))
-        .h(px(28.0))
+        .w(px(30.0))
+        .h(px(30.0))
         .rounded_full()
-        .bg(rgb(color))
+        .p(px(2.0))
         .border_2()
-        .border_color(rgb(if selected { p.text } else { 0x27272F }))
+        .border_color(rgb(if selected { ring } else { outline }))
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .child(div().w_full().h_full().rounded_full().bg(rgb(color)))
 }
 
 impl CenterApp {
+    pub fn apply_rgb_hex(&mut self, hex: String, cx: &mut Context<Self>) {
+        let (patch, enabled, hex, pct) = self.rgb.prepare_commit_hex(&hex);
+        dispatch_rgb_bg(cx, patch, enabled, hex, pct);
+        cx.notify();
+    }
+
+    pub fn apply_rgb_brightness(&mut self, pct: i32, cx: &mut Context<Self>) {
+        let (patch, enabled, hex, pct) = self.rgb.prepare_set_brightness(pct);
+        dispatch_rgb_bg(cx, patch, enabled, hex, pct);
+        cx.notify();
+    }
+
+    pub fn apply_rgb_toggle_power(&mut self, cx: &mut Context<Self>) {
+        let (patch, enabled, hex, pct) = self.rgb.prepare_toggle_power();
+        dispatch_rgb_bg(cx, patch, enabled, hex, pct);
+        cx.notify();
+    }
+
     pub fn render_rgb(&self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = self.pal();
+        let t = self.tokens();
         let s = &self.rgb;
         let hex = effective_hex(&s.config);
-        let pct = effective_pct(&s.config).max(0);
+        let hex_u32 = parse_hex(&hex).unwrap_or(0xFFFFFF);
+        let r = ((hex_u32 >> 16) & 0xFF) as u8;
+        let g = ((hex_u32 >> 8) & 0xFF) as u8;
+        let b = (hex_u32 & 0xFF) as u8;
+        let pct = s.preview_pct.unwrap_or_else(|| effective_pct(&s.config)).max(0);
         let enabled = is_enabled(&s.config);
         let supported = s.kbd_state == "supported";
+        let profile_linked = s.config.get_bool("profile_rgb_enabled").unwrap_or(false);
+        let entity = cx.entity();
 
-        let card = |body: Div| {
-            div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .p_4()
-                .rounded_lg()
-                .bg(rgb(p.card))
-            .border_1()
-            .border_color(rgb(p.border))
-                .child(body)
-        };
-        let header = |t: &str| div().text_sm().text_color(rgb(p.text)).child(t.to_string());
+        // ── Page Header with trailing deep links & power button ──
+        let header_row = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .child(ui::page_header(
+                "Keyboard Studio",
+                "24-bit HID LampArray colour, brightness & live deck preview",
+                &t,
+            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(ui::link_pill(
+                        "rgb-profile-link",
+                        if profile_linked {
+                            "Profile Link: ON"
+                        } else {
+                            "Profile Link"
+                        },
+                        &t,
+                        cx.listener(|this, _ev, _window, cx| {
+                            this.navigate_to("automation:profile_rgb", cx);
+                        }),
+                    ))
+                    .child(ui::link_pill(
+                        "rgb-idle-link",
+                        "Idle",
+                        &t,
+                        cx.listener(|this, _ev, _window, cx| {
+                            this.navigate_to("automation:idle_sleep", cx);
+                        }),
+                    ))
+                    .child(ui::action_button(
+                        "rgb-power-btn",
+                        if enabled { "Turn Off" } else { "Turn On" },
+                        if enabled {
+                            ButtonVariant::Secondary
+                        } else {
+                            ButtonVariant::Primary
+                        },
+                        !supported,
+                        &t,
+                        cx.listener(|this, _ev, _window, cx| {
+                            this.apply_rgb_toggle_power(cx);
+                        }),
+                    )),
+            );
 
         let mut col = div()
             .flex()
             .flex_col()
-            .gap_3()
+            .gap_4()
             .p_6()
             .id("rgb-scroll")
             .overflow_y_scroll()
-            .child(div().text_2xl().text_color(rgb(p.text)).child("Keyboard (GPUI experiment)"))
-            .child(
-                div().text_color(rgb(p.sub)).child(
-                    "24-bit HID LampArray colour, brightness & live deck preview",
-                ),
-            )
-            .child(
-                div().flex().flex_row().gap_2()
-                    .child(
-                        div()
-                            .id("rgb-profile-link")
-                            .px_3()
-                            .py_1()
-                            .rounded_md()
-                            .bg(rgb(p.surface))
-                            .text_color(rgb(p.sub))
-                            .on_click(cx.listener(
-                                move |this, _e: &ClickEvent, _window, cx| {
-                                    this.selected = 4;
-                                    cx.notify();
-                                },
-                            ))
-                            .child(format!(
-                                "Profile Link: {} ↗",
-                                if s.config.get_bool("profile_rgb_enabled").unwrap_or(false) {
-                                    "ON"
-                                } else {
-                                    "Off"
-                                }
-                            )),
-                    )
-                    .child(
-                        div()
-                            .px_3()
-                            .py_1()
-                            .rounded_md()
-                            .bg(rgb(p.active_bg))
-                            .text_color(rgb(p.active_text))
-                            .child(if enabled { "Turn Off".to_string() } else { "Turn On".to_string() })
-                            .id("rgb-power")
-                            .on_click(cx.listener(
-                                move |this, _e: &ClickEvent, _window, cx| {
-                                    this.rgb.toggle_power();
-                                    cx.notify();
-                                },
-                            )),
-                    ),
-            );
+            .child(header_row);
 
         if let Some(e) = s.load_error.clone() {
-            col = col.child(
-                div()
-                    .p_3()
-                    .rounded_md()
-                    .bg(rgb(p.err_bg))
-                    .text_color(rgb(p.err_text))
-                    .child(format!("Keyboard data incomplete: {e}")),
-            );
+            col = col.child(ui::banner(
+                "Keyboard data incomplete",
+                e,
+                Tone::Error,
+                &t,
+            ));
         }
 
-        // ── Hero: deck preview block ──
-        let deck_color = if enabled { parse_hex(&hex).unwrap_or(0x888888) } else { p.surface };
-        col = col.child(card(
-            div().flex().flex_col().gap_2()
-                .child(header("Live Deck Preview"))
+        // ── Live Keyboard Deck Preview Card ──
+        let deck_card = ui::card(&t)
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(px(14.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(t.text_primary))
+                            .child("Live Keyboard Deck Preview"),
+                    )
+                    .child(ui::status_pill(
+                        if enabled {
+                            format!("{} · {}%", hex.to_uppercase(), pct)
+                        } else {
+                            "Backlight Off".to_string()
+                        },
+                        if enabled { Tone::Info } else { Tone::Neutral },
+                        &t,
+                    )),
+            )
+            .child(widgets::keyboard_deck(
+                hex_u32,
+                pct.clamp(0, 100) as u8,
+                enabled,
+                t.outline,
+            ));
+        col = col.child(deck_card);
+
+        // ── Colour & Brightness Studio Card ──
+        let mut studio = ui::card(&t).child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_size(px(14.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(t.text_primary))
+                        .child("Colour & Brightness Studio"),
+                )
+                .child(ui::status_pill(
+                    format!(
+                        "{}{}",
+                        hex.to_uppercase(),
+                        if enabled { "" } else { " (Off)" }
+                    ),
+                    if enabled { Tone::Info } else { Tone::Neutral },
+                    &t,
+                )),
+        );
+
+        if let Some(note) = s.unlink_notice.clone() {
+            studio = studio.child(ui::banner("Power Profile Link", note, Tone::Info, &t));
+        }
+
+        if s.kbd_state == "unsupported" {
+            studio = studio.child(ui::banner(
+                "No Compatible RGB Keyboard Detected",
+                "GigaMate did not detect a supported Gigabyte ITE 829x USB keyboard controller on this system.",
+                Tone::Warning,
+                &t,
+            ));
+        } else if s.kbd_state == "legacy" {
+            studio = studio.child(ui::banner(
+                "Pre-2025 Legacy Keyboard Detected",
+                "GigaMate 5.0+ supports modern 24-bit HID LampArray keyboards. For older pre-2025 models, install GigaMate v4.5.x.",
+                Tone::Warning,
+                &t,
+            ));
+        } else if !s.lamp_reason.is_empty() {
+            studio = studio.child(ui::banner(
+                "24-bit RGB Permission Denied",
+                s.lamp_reason.clone(),
+                Tone::Error,
+                &t,
+            ));
+        }
+
+        if supported {
+            let entity_pad = entity.clone();
+            let pad = widgets::rgb_color_pad("rgb-hsv-pad", r, g, b, cx, move |this, nr, ng, nb| {
+                let picked = format!("#{nr:02x}{ng:02x}{nb:02x}");
+                let (patch, en, h, p) = this.rgb.prepare_commit_hex(&picked);
+                let entity_bg = entity_pad.clone();
+                let _ = entity_bg;
+                // Dispatch hardware write off the UI thread.
+                std::thread::spawn(move || {
+                    let rpc_patch: Vec<(&str, JsonValue)> =
+                        patch.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+                    let _ = ipc::patch_config(&rpc_patch);
+                    if !en || p <= 0 {
+                        let _ = ipc::rgb_off();
+                    } else {
+                        let _ = ipc::rgb_set(&h, p as i64);
+                    }
+                });
+            });
+
+            let swatches_row = div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap_3()
                 .child(
                     div()
                         .flex()
                         .flex_row()
-                        .justify_center()
-                        .p_6()
-                        .rounded_lg()
-                        .bg(rgb(deck_color))
-                        .child(
-                            div()
-                                .text_color(rgb(if enabled { 0x000000 } else { p.muted }))
-                                .child(format!(
-                                    "{} · {}%{}",
-                                    hex.to_uppercase(),
-                                    pct,
-                                    if enabled { "" } else { " (Off)" }
-                                )),
-                        ),
-                ),
-        ));
-
-        // ── Studio card ──
-        let mut studio = div().flex().flex_col().gap_2()
-            .child(header("Colour & Brightness Studio"))
-            .child(
-                div()
-                    .px_3()
-                    .py_1()
-                    .rounded_md()
-                    .bg(rgb(p.surface))
-                    .text_color(rgb(p.sub))
-                    .child(format!(
-                        "Active: {}{}",
-                        hex.to_uppercase(),
-                        if enabled { "" } else { " (Off)" }
-                    )),
-            );
-        if let Some(note) = s.unlink_notice.clone() {
-            studio = studio.child(
-                div()
-                    .p_3()
-                    .rounded_md()
-                    .bg(rgb(p.surface))
-                    .text_color(rgb(p.active_text))
-                    .child(note),
-            );
-        }
-        if s.kbd_state == "unsupported" {
-            studio = studio.child(
-                div().p_3().rounded_md().bg(rgb(p.surface))
-                    .child(div().text_color(rgb(p.text)).child("No Compatible RGB Keyboard Detected".to_string()))
-                    .child(div().text_color(rgb(p.sub)).child(
-                        "GigaMate did not detect a supported Gigabyte ITE 829x USB keyboard controller on this system.".to_string(),
-                    )),
-            );
-        } else if s.kbd_state == "legacy" {
-            studio = studio.child(
-                div().p_3().rounded_md().bg(rgb(p.surface))
-                    .child(div().text_color(rgb(p.text)).child("Pre-2025 Legacy Keyboard Detected".to_string()))
-                    .child(div().text_color(rgb(p.sub)).child(
-                        "GigaMate 5.0+ supports modern 24-bit HID LampArray keyboards. For older pre-2025 models, install GigaMate v4.5.x.".to_string(),
-                    )),
-            );
-        } else if !s.lamp_reason.is_empty() {
-            studio = studio.child(
-                div().p_3().rounded_md().bg(rgb(p.surface))
-                    .child(div().text_color(rgb(p.err_text)).child("24-bit RGB Permission Denied".to_string()))
-                    .child(div().text_color(rgb(p.sub)).child(s.lamp_reason.clone())),
-            );
-        }
-        if supported {
-            studio = studio
-                .child(
-                    div().flex().flex_row().gap_2().children(
-                        QUICK_SWATCHES.iter().enumerate().map(|(i, h)| {
-                            let h = h.to_string();
-                            let sel = h.to_lowercase() == hex.to_lowercase() && enabled;
-                            swatch(&h, sel, p)
-                                .id(("sw", i))
-                                .on_click(cx.listener(move |this, _e: &ClickEvent, _window, cx| {
-                                    this.rgb.commit_hex(&h);
-                                    cx.notify();
+                        .items_center()
+                        .gap_2()
+                        .children(RGB_PRESETS.iter().enumerate().map(|(i, h)| {
+                            let h_str = h.to_string();
+                            let sel = h.eq_ignore_ascii_case(&hex) && enabled;
+                            swatch_dot(h, sel, t.outline_variant, t.primary)
+                                .id(("rgb-sw", i))
+                                .on_click(cx.listener(move |this, _ev, window, cx| {
+                                    this.rgb_hex_input.update(cx, |inp, cx| {
+                                        inp.set_value(h_str.to_lowercase(), window, cx);
+                                    });
+                                    this.apply_rgb_hex(h_str.clone(), cx);
                                 }))
-                        }),
-                    ),
+                        })),
                 )
                 .child(
-                    div().flex().flex_row().gap_2()
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
                         .child(
                             div()
-                                .id("rgb-white")
-                                .px_3()
-                                .py_1()
-                                .rounded_md()
-                                .bg(rgb(p.active_bg))
-                                .text_color(rgb(p.active_text))
-                                .on_click(cx.listener(
-                                    move |this, _e: &ClickEvent, _window, cx| {
-                                        this.rgb.commit_hex("#ffffff");
-                                        cx.notify();
-                                    },
-                                ))
-                                .child("Pure White".to_string()),
+                                .w(px(22.0))
+                                .h(px(22.0))
+                                .rounded_full()
+                                .bg(rgb(hex_u32))
+                                .border_1()
+                                .border_color(rgb(t.outline)),
                         )
-                        .child(
-                            div()
-                                .px_3()
-                                .py_1()
-                                .rounded_md()
-                                .bg(rgb(p.surface))
-                                .text_color(rgb(p.text))
-                                .child(hex),
-                        ),
-                )
-                .child(
-                    div().flex().flex_row().gap_2()
-                        .child(
-                            gpui_component::button::Button::new("rgb-dim")
-                                .label("−5")
-                                .on_click(cx.listener(
-                                    move |this, _e: &ClickEvent, _window, cx| {
-                                        let v = effective_pct(&this.rgb.config) - 5;
-                                        this.rgb.set_brightness(v);
-                                        cx.notify();
-                                    },
-                                )),
-                        )
-                        .child(
-                            div()
-                                .px_3()
-                                .py_1()
-                                .rounded_md()
-                                .bg(rgb(p.surface))
-                                .text_color(rgb(p.text))
-                                .child(format!("Brightness: {pct}%")),
-                        )
-                        .child(
-                            gpui_component::button::Button::new("rgb-bright")
-                                .label("+5")
-                                .on_click(cx.listener(
-                                    move |this, _e: &ClickEvent, _window, cx| {
-                                        let v = effective_pct(&this.rgb.config) + 5;
-                                        this.rgb.set_brightness(v);
-                                        cx.notify();
-                                    },
-                                )),
-                        ),
-                )
-                .child(
-                    div().flex().flex_row().gap_2().children(
-                        BRIGHTNESS_PRESETS.iter().enumerate().map(|(i, v)| {
-                            let v = *v as i32;
-                            let active = pct == v;
-                            div()
-                                .id(("br", i))
-                                .px_3()
-                                .py_1()
-                                .rounded_md()
-                                .bg(rgb(if active { p.active_bg } else { p.surface }))
-                                .text_color(rgb(if active { p.active_text } else { p.sub }))
-                                .on_click(cx.listener(move |this, _e: &ClickEvent, _window, cx| {
-                                    this.rgb.set_brightness(v);
-                                    cx.notify();
-                                }))
-                                .child(format!("{v}%"))
-                        }),
-                    ),
+                        .child(div().w(px(110.0)).child(Input::new(&self.rgb_hex_input)))
+                        .child(ui::action_button(
+                            "rgb-pure-white",
+                            "Pure White",
+                            ButtonVariant::Secondary,
+                            false,
+                            &t,
+                            cx.listener(|this, _ev, window, cx| {
+                                this.rgb_hex_input.update(cx, |inp, cx| {
+                                    inp.set_value("#ffffff", window, cx);
+                                });
+                                this.apply_rgb_hex("#ffffff".to_string(), cx);
+                            }),
+                        )),
                 );
-        }
-        col = col.child(card(studio));
 
+            let active_br = match pct {
+                15 => "15",
+                40 => "40",
+                75 => "75",
+                100 => "100",
+                _ => "",
+            };
+            let entity_br = entity.clone();
+            let brightness_section = div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_size(px(13.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(t.text_primary))
+                                .child("Brightness"),
+                        )
+                        .child(ui::status_pill(
+                            format!("{pct}%"),
+                            if enabled { Tone::Info } else { Tone::Neutral },
+                            &t,
+                        )),
+                )
+                .child(Slider::new(&self.rgb_brightness_slider).disabled(!supported))
+                .child(ui::segmented_bar(
+                    "rgb-br-preset",
+                    &BRIGHTNESS_PRESET_OPTIONS,
+                    active_br,
+                    &t,
+                    move |key, window, app| {
+                        if let Ok(v) = key.parse::<i32>() {
+                            let _ = entity_br.update(app, |this, cx| {
+                                this.rgb_brightness_slider.update(cx, |sl, cx| {
+                                    sl.set_value(v as f32, window, cx);
+                                });
+                                this.apply_rgb_brightness(v, cx);
+                            });
+                        }
+                    },
+                ));
+
+            studio = studio
+                .child(pad)
+                .child(swatches_row)
+                .child(brightness_section);
+        }
+
+        col = col.child(studio);
         col
     }
 }
