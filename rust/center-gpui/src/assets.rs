@@ -71,7 +71,15 @@ const ASSETS: &[(&str, &[u8])] = &[
     ("icons/fan.svg", ICON_FAN),
     ("icons/bolt.svg", ICON_BOLT),
     ("icons/thermometer.svg", ICON_THERMOMETER),
+    ("icons/chevron-down.svg", ICON_CHEVRON_DOWN),
+    ("icons/chevron-up.svg", ICON_CHEVRON_UP),
+    ("icons/close.svg", ICON_CLOSE),
+    ("icons/x.svg", ICON_CLOSE),
 ];
+
+const ICON_CHEVRON_DOWN: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>"#;
+const ICON_CHEVRON_UP: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m18 15-6-6-6 6"/></svg>"#;
+const ICON_CLOSE: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>"#;
 
 /// Embedded asset provider for GPUI `svg().path(...)`.
 pub struct CenterAssets;
