@@ -1491,7 +1491,7 @@ impl CenterApp {
             };
             let acpi_tone = match s.acpi_pg00_tone.as_str() {
                 "warning" => Tone::Warning,
-                "success" => Tone::Success,
+                "success" => Tone::Accent,
                 _ => Tone::Neutral,
             };
 
@@ -1505,7 +1505,7 @@ impl CenterApp {
                             "gigamate.service · Inactive"
                         },
                         if s.service_ok {
-                            Tone::Success
+                            Tone::Accent
                         } else {
                             Tone::Error
                         },

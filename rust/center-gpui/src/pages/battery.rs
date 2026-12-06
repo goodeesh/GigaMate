@@ -562,7 +562,7 @@ impl CenterApp {
         let fill_col = if s.topup_active {
             t.warning.fg
         } else {
-            t.success.fg
+            t.primary
         };
         let mut care = ui::card(&t)
             .child(ui::section_title_row(
@@ -576,7 +576,7 @@ impl CenterApp {
                     if s.topup_active {
                         Tone::Warning
                     } else {
-                        Tone::Success
+                        Tone::Accent
                     },
                     &t,
                 ),
@@ -656,7 +656,7 @@ impl CenterApp {
                         .gap_3()
                         .child(ui::status_pill(
                             format!("Limit: {}%", s.slider_val),
-                            Tone::Info,
+                            Tone::Neutral,
                             &t,
                         ))
                         .child(
@@ -737,7 +737,7 @@ impl CenterApp {
         // ── Card 2: Battery Health & Wear (3-column grid) ──
         let health_frac = s.health_pct.map(|h| h / 100.0).unwrap_or(0.0);
         let health_col = match s.health_pct {
-            Some(h) if h >= 80.0 => t.success.fg,
+            Some(h) if h >= 80.0 => t.primary,
             Some(h) if h >= 60.0 => t.warning.fg,
             Some(_) => t.error.fg,
             None => t.text_muted,

@@ -337,63 +337,79 @@ pub fn power_envelope_bar(
     let legend = format!("CPU {cpu_s}  •  GPU {gpu_s}  •  Total {tot_s}");
 
     let track_col = p.surface;
-    let info_col = p.info_fg;
-    let gated_col = p.gated_fg;
     let tick_col = p.text;
 
-    let bar = gpui::canvas(
-        |bounds, _, _| bounds,
-        move |bounds, _, window, _| {
-            let x0 = f32::from(bounds.origin.x);
-            let y0 = f32::from(bounds.origin.y);
-            let w = f32::from(bounds.size.width);
-            if w < 16.0 {
-                return;
-            }
-            let bar_y = y0 + 4.0;
-            let bar_h = 12.0;
+    let make_row = |label: &'static str, watts: i32, readout: String, alpha: f32| {
+        let frac = (watts as f32 / max_w as f32).clamp(0.0, 1.0);
+        let bar = gpui::canvas(
+            |bounds, _, _| bounds,
+            move |bounds, _, window, _| {
+                let x0 = f32::from(bounds.origin.x);
+                let y0 = f32::from(bounds.origin.y);
+                let w = f32::from(bounds.size.width);
+                if w < 12.0 {
+                    return;
+                }
+                let bar_y = y0 + 2.0;
+                let bar_h = 8.0;
+                paint_rounded_rect(window, x0, bar_y, w, bar_h, 4.0, hsla_of(track_col, 1.0));
+                let fill_w = (w * frac).min(w);
+                if fill_w > 0.5 {
+                    paint_rounded_rect(
+                        window,
+                        x0,
+                        bar_y,
+                        fill_w,
+                        bar_h,
+                        4.0,
+                        hsla_of(accent, alpha),
+                    );
+                }
+                if total > 0 && label == "CPU" {
+                    let cap_x = x0 + (total as f32 / max_w as f32 * w).min(w - 2.0);
+                    window.paint_quad(gpui::fill(
+                        gpui::bounds(
+                            gpui::point(px(cap_x - 1.0), px(bar_y - 1.0)),
+                            gpui::size(px(2.0), px(bar_h + 2.0)),
+                        ),
+                        rgb(tick_col),
+                    ));
+                }
+            },
+        )
+        .flex_1()
+        .h(px(12.0));
 
-            // Rounded pill track.
-            paint_rounded_rect(window, x0, bar_y, w, bar_h, 6.0, hsla_of(track_col, 1.0));
-
-            let scale = w / max_w as f32;
-            let cpu_px = (cpu as f32 * scale).min(w);
-            let gpu_px = (gpu as f32 * scale).min((w - cpu_px).max(0.0));
-
-            if cpu_px > 0.5 {
-                paint_rounded_rect(window, x0, bar_y, cpu_px, bar_h, 4.0, hsla_of(info_col, 1.0));
-            }
-            if gpu_px > 0.5 {
-                let gpu_fill = if gated {
-                    hsla_of(gated_col, 0.45)
-                } else {
-                    hsla_of(accent, 1.0)
-                };
-                paint_rounded_rect(window, x0 + cpu_px, bar_y, gpu_px, bar_h, 4.0, gpu_fill);
-            }
-
-            // Combined-cap vertical tick marker.
-            if total > 0 {
-                let cap_x = x0 + (total as f32 * scale).min(w - 2.0);
-                window.paint_quad(gpui::fill(
-                    gpui::bounds(
-                        gpui::point(px(cap_x - 1.0), px(bar_y - 2.0)),
-                        gpui::size(px(2.0), px(bar_h + 4.0)),
-                    ),
-                    rgb(tick_col),
-                ));
-            }
-        },
-    )
-    .w_full()
-    .h(px(20.0));
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .w_full()
+            .child(
+                div()
+                    .w(px(30.0))
+                    .text_xs()
+                    .text_color(rgb(p.muted))
+                    .child(label),
+            )
+            .child(bar)
+            .child(
+                div()
+                    .w(px(36.0))
+                    .text_xs()
+                    .text_color(rgb(p.sub))
+                    .child(readout),
+            )
+    };
 
     div()
         .flex()
         .flex_col()
         .gap_1()
         .w_full()
-        .child(bar)
+        .child(make_row("CPU", cpu, cpu_s, 1.0))
+        .child(make_row("GPU", gpu, gpu_s, if gated { 0.35 } else { 0.82 }))
         .child(div().text_xs().text_color(rgb(p.sub)).child(legend))
 }
 
@@ -426,7 +442,6 @@ pub fn usbc_budget_bar(
     };
 
     let track_col = p.surface;
-    let info_col = p.info_fg;
     let warn_col = p.warning_fg;
     let muted_col = p.muted;
 
@@ -462,7 +477,7 @@ pub fn usbc_budget_bar(
                     cpu_px,
                     bar_h,
                     4.0,
-                    hsla_of(info_col, alpha),
+                    hsla_of(accent, alpha * 0.52),
                 );
             }
             if buf_px > 1.0 {

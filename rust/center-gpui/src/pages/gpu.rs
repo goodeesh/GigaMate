@@ -1571,7 +1571,7 @@ impl CenterApp {
                                     )
                                     .child(ui::status_pill(
                                         format!("{} W", s.cpu_unified),
-                                        Tone::Info,
+                                        Tone::Neutral,
                                         &t,
                                     )),
                             )
@@ -1809,7 +1809,7 @@ impl CenterApp {
                                         .child(ui::status_pill(
                                             if s.ecores_manual { "Active" } else { "Default" },
                                             if s.ecores_manual {
-                                                Tone::Success
+                                                Tone::Accent
                                             } else {
                                                 Tone::Neutral
                                             },
@@ -1872,9 +1872,9 @@ impl CenterApp {
                                 .text_size(px(13.0))
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(rgb(if s.gated {
-                                    t.gated.fg
+                                    t.text_secondary
                                 } else {
-                                    t.success.fg
+                                    t.primary
                                 }))
                                 .child(if s.gated {
                                     "Off (gated)"
@@ -1885,13 +1885,13 @@ impl CenterApp {
                         .when_some(bdf_pill, |d, pill| {
                             d.child(ui::status_pill(pill, Tone::Neutral, &t))
                         })
-                        .child(ui::status_pill("Auto-discovered ACPI", Tone::Warning, &t))
+                        .child(ui::status_pill("Auto-discovered ACPI", Tone::Neutral, &t))
                         .child(ui::status_pill(
                             rail_pill,
                             if s.gated {
-                                Tone::Gated
+                                Tone::Neutral
                             } else {
-                                Tone::Success
+                                Tone::Accent
                             },
                             &t,
                         )),
@@ -1986,11 +1986,11 @@ impl CenterApp {
                         .flex_row()
                         .items_center()
                         .gap_2()
-                        .child(ui::status_pill(s.usbc_charger.clone(), Tone::Info, &t))
+                        .child(ui::status_pill(s.usbc_charger.clone(), Tone::Neutral, &t))
                         .child(ui::status_pill(
                             s.usbc_mode_label.clone(),
                             if s.usbc_on {
-                                Tone::Success
+                                Tone::Accent
                             } else {
                                 Tone::Neutral
                             },
@@ -2269,7 +2269,7 @@ impl CenterApp {
                 .child(if s.gated {
                     ui::section_title_row(
                         "V/F & CLOCK TUNING",
-                        ui::status_pill("Read-only (dGPU Gated)", Tone::Gated, &t),
+                        ui::status_pill("Read-only (dGPU Gated)", Tone::Neutral, &t),
                         &t,
                     )
                 } else {

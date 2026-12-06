@@ -1354,7 +1354,7 @@ impl CenterApp {
                         .gap_4()
                         .child(widgets::arc_gauge_with_readout(
                             s.cpu_w.unwrap_or(0.0) / 65.0,
-                            t.info.fg,
+                            t.primary,
                             gauge_track,
                             s.cpu_w
                                 .map(|w| format!("{w:.0}W"))
@@ -1389,7 +1389,7 @@ impl CenterApp {
                     &s.cpu_power_history,
                     0.0,
                     65.0,
-                    t.info.fg,
+                    t.primary,
                 )),
         );
 
@@ -1417,7 +1417,7 @@ impl CenterApp {
                         .gap_4()
                         .child(widgets::arc_gauge_with_readout(
                             s.dgpu_w.unwrap_or(0.0) / 120.0,
-                            t.warning.fg,
+                            t.primary,
                             gauge_track,
                             s.dgpu_w
                                 .map(|w| format!("{w:.0}W"))
@@ -1456,7 +1456,7 @@ impl CenterApp {
                     &s.dgpu_power_history,
                     0.0,
                     120.0,
-                    t.warning.fg,
+                    t.primary,
                 )),
         );
 
@@ -1502,6 +1502,11 @@ impl CenterApp {
                 Some(r) if r >= 4000.0 => ("HIGH", Tone::Warning),
                 Some(_) => ("ACTIVE", Tone::Neutral),
             };
+            let fan_col = if fan.rpm.unwrap_or(0.0) >= 4000.0 {
+                t.warning.fg
+            } else {
+                t.primary
+            };
             let fan_headline = fan
                 .rpm
                 .map(|r| format!("{r:.0} RPM"))
@@ -1522,7 +1527,7 @@ impl CenterApp {
                             .gap_4()
                             .child(widgets::arc_gauge_with_readout(
                                 fan.rpm.unwrap_or(0.0) / 6000.0,
-                                t.info.fg,
+                                fan_col,
                                 gauge_track,
                                 fan.rpm
                                     .map(|r| format!("{r:.0}"))
@@ -1553,7 +1558,7 @@ impl CenterApp {
                                     ),
                             ),
                     )
-                    .child(widgets::sparkline(hist, 0.0, 6000.0, t.info.fg)),
+                    .child(widgets::sparkline(hist, 0.0, 6000.0, fan_col)),
             ));
         }
 
@@ -1561,7 +1566,7 @@ impl CenterApp {
             let ac_tone = if e.battery_notice {
                 Tone::Warning
             } else {
-                Tone::Info
+                Tone::Neutral
             };
             let mut env_body = div()
                 .flex()
@@ -1642,16 +1647,13 @@ impl CenterApp {
         let subtle_hover_border = t.outline;
 
         // 1. DISCRETE GPU
-        let gpu_tone = if s.gpu_status.starts_with("Asleep") {
-            Tone::Success
-        } else if s.gpu_status.starts_with("Off") {
-            Tone::Gated
-        } else if s.gpu_status.starts_with("Not Present") {
-            Tone::Neutral
+        let gpu_fg = if s.gpu_status.starts_with("Asleep") {
+            t.primary
+        } else if s.gpu_status.starts_with("Off") || s.gpu_status.starts_with("Not Present") {
+            t.text_secondary
         } else {
-            Tone::Warning
+            t.warning.fg
         };
-        let gpu_fg = t.tone(gpu_tone).fg;
         quick_row = quick_row.child(
             ui::card(&t)
                 .flex_1()
@@ -1766,7 +1768,7 @@ impl CenterApp {
                                     .child(b.health.clone()),
                             ),
                     )
-                    .child(progress_bar(&t, b.pct as f32 / 100.0, t.success.fg))
+                    .child(progress_bar(&t, b.pct as f32 / 100.0, t.primary))
                     .child(
                         div()
                             .flex()

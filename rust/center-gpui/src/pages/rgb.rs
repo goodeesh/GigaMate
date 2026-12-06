@@ -511,7 +511,7 @@ impl CenterApp {
                     } else {
                         "Backlight Off".to_string()
                     },
-                    if enabled { Tone::Info } else { Tone::Neutral },
+                    if enabled { Tone::Accent } else { Tone::Neutral },
                     &t,
                 ),
                 &t,
@@ -533,7 +533,7 @@ impl CenterApp {
                     hex.to_uppercase(),
                     if enabled { "" } else { " · Off" }
                 ),
-                if enabled { Tone::Info } else { Tone::Neutral },
+                Tone::Neutral,
                 &t,
             ),
             &t,
@@ -685,7 +685,7 @@ impl CenterApp {
                         )
                         .child(ui::status_pill(
                             format!("{pct}%"),
-                            if enabled { Tone::Info } else { Tone::Neutral },
+                            Tone::Neutral,
                             &t,
                         )),
                 )

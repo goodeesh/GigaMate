@@ -1354,7 +1354,7 @@ impl CenterApp {
                                     .child(*title),
                             );
                         if rec {
-                            top = top.child(ui::status_pill("Recommended", Tone::Gated, &t));
+                            top = top.child(ui::status_pill("Recommended", Tone::Accent, &t));
                         }
                         div()
                             .id(("acmode", i))
@@ -1479,7 +1479,7 @@ impl CenterApp {
                 ac = ac.child(ui::banner(
                     "GigaMate is the sole AC/Battery controller",
                     "Other power managers are paused or absent; GigaMate manages AC and Battery transitions directly.",
-                    Tone::Success,
+                    Tone::Accent,
                     &t,
                 ));
             }
