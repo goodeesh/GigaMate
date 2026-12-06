@@ -63,7 +63,7 @@ pub fn highlight_row(
     base_row
         .with_animation(
             id,
-            Animation::new(Duration::from_millis(1600)),
+            Animation::new(Duration::from_millis(1600)).repeat(),
             move |el, delta| {
                 // Exactly two slow, smooth glow pulses over 1.6s.
                 let pulse = (delta * 2.0 * std::f32::consts::PI).sin().abs()

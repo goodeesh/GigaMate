@@ -788,7 +788,7 @@ impl CenterApp {
             self.highlight_section = Some((sec_name, started));
             cx.spawn(async move |this, cx| {
                 cx.background_executor()
-                    .timer(Duration::from_millis(1400))
+                    .timer(Duration::from_millis(4000))
                     .await;
                 let _ = this.update(cx, |this, cx| {
                     if this
