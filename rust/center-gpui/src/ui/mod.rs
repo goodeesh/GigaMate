@@ -83,10 +83,29 @@ pub fn highlight_row(
 /// Card / section title heading (more prominent than switch row labels).
 pub fn section_title(title: impl Into<SharedString>, t: &ThemeTokens) -> Div {
     div()
-        .text_size(px(14.5))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(rgb(t.text_primary))
-        .child(title.into())
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(8.0))
+        .w_full()
+        .pb(px(10.0))
+        .mb(px(2.0))
+        .border_b_1()
+        .border_color(rgb(t.outline_variant))
+        .child(
+            div()
+                .w(px(3.0))
+                .h(px(14.0))
+                .rounded(px(999.0))
+                .bg(rgb(t.primary)),
+        )
+        .child(
+            div()
+                .text_size(px(14.5))
+                .font_weight(FontWeight::BOLD)
+                .text_color(rgb(t.text_primary))
+                .child(title.into()),
+        )
 }
 
 /// Page title + subtitle header block.
