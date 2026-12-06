@@ -538,14 +538,6 @@ impl CenterApp {
                         "Battery Care",
                         "Charge threshold tank, one-time top-up & cell health",
                         &t,
-                    ))
-                    .child(ui::link_pill(
-                        "bat-cal-link",
-                        s.cal_pill.clone(),
-                        &t,
-                        cx.listener(|this, _e: &ClickEvent, _window, cx| {
-                            this.navigate_to("automation:calibration", cx);
-                        }),
                     )),
             );
 

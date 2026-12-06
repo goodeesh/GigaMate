@@ -444,26 +444,6 @@ impl CenterApp {
                     .flex_row()
                     .items_center()
                     .gap_2()
-                    .child(ui::link_pill(
-                        "rgb-profile-link",
-                        if profile_linked {
-                            "Profile Link: ON"
-                        } else {
-                            "Profile Link"
-                        },
-                        &t,
-                        cx.listener(|this, _ev, _window, cx| {
-                            this.navigate_to("automation:profile_rgb", cx);
-                        }),
-                    ))
-                    .child(ui::link_pill(
-                        "rgb-idle-link",
-                        "Idle",
-                        &t,
-                        cx.listener(|this, _ev, _window, cx| {
-                            this.navigate_to("automation:idle_sleep", cx);
-                        }),
-                    ))
                     .child(ui::action_button(
                         "rgb-power-btn",
                         if enabled { "Turn Off" } else { "Turn On" },

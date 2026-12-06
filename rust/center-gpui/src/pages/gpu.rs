@@ -1457,34 +1457,7 @@ impl CenterApp {
                 "CPU & GPU",
                 "CPU power limits, efficiency cores, dGPU power gate & NVIDIA V/F tuning",
                 &t,
-            ))
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap_2()
-                    .child(ui::link_pill(
-                        "gpu-auto-link",
-                        if s.gate_mode == "auto" {
-                            "Battery Auto-Gate: ON"
-                        } else {
-                            "Battery Auto-Gate"
-                        },
-                        &t,
-                        cx.listener(|this, _ev, _window, cx| {
-                            this.navigate_to("automation:dgpu_gate", cx);
-                        }),
-                    ))
-                    .child(ui::link_pill(
-                        "gpu-boot-link",
-                        "Boot Apply",
-                        &t,
-                        cx.listener(|this, _ev, _window, cx| {
-                            this.navigate_to("automation:boot_apply", cx);
-                        }),
-                    )),
-            );
+            ));
 
         let mut col = div()
             .flex()
