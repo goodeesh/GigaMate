@@ -15,6 +15,8 @@ use std::time::Duration;
 
 use gpui::{div, prelude::*, px, rgb, ClickEvent, ClipboardItem, Context, FontWeight, Window};
 use gpui_component::checkbox::Checkbox;
+use gpui_component::switch::Switch;
+use gpui_component::Disableable;
 use gigamate_common::json::JsonValue;
 
 use crate::ipc;
@@ -62,7 +64,6 @@ pub struct SettingsState {
     pub update_line: String,
     pub shortcut_status: String,
     pub busy: Option<String>,
-    pub acpi_confirm_armed: bool,
 }
 
 impl SettingsState {
@@ -137,7 +138,6 @@ impl SettingsState {
                     update_line: String::new(),
                     shortcut_status: String::new(),
                     busy: None,
-                    acpi_confirm_armed: false,
                 };
             }
             Err(e) => {
@@ -158,7 +158,6 @@ impl SettingsState {
                     update_line: String::new(),
                     shortcut_status: String::new(),
                     busy: None,
-                    acpi_confirm_armed: false,
                 };
             }
         };
@@ -180,7 +179,6 @@ impl SettingsState {
             update_line: String::new(),
             shortcut_status: String::new(),
             busy: None,
-            acpi_confirm_armed: false,
         };
         s.repair_broken = s.caps.get_bool("is_gigabyte_laptop").unwrap_or(false)
             && !s.caps.get_bool("acpi_driver_loaded").unwrap_or(false);
@@ -222,7 +220,6 @@ impl SettingsState {
             update_line: String::new(),
             shortcut_status: String::new(),
             busy: None,
-            acpi_confirm_armed: false,
         }
     }
 
@@ -346,20 +343,26 @@ impl SettingsState {
 
     // ── Deferred controls (Qt QThreads → GPUI background executor) ──
 
-    /// Cf. `_refresh_service_status`: daemon socket first, `systemctl
-    /// --user is-active` fallback.
+    /// Probe live `systemctl --user is-active gigamate.service`.
+    fn probe_service_active() -> bool {
+        run_cmd_timeout(
+            "systemctl",
+            &["--user", "is-active", "gigamate.service"],
+            Duration::from_secs(2),
+        )
+        .map(|out| out.trim() == "active")
+        .unwrap_or(false)
+    }
+
+    /// Cf. `_refresh_service_status`: always probe live systemd state.
     fn refresh_service(&mut self) {
-        let mut active = self.daemon_ok;
-        if !active {
-            active = run_cmd_timeout(
-                "systemctl",
-                &["--user", "is-active", "gigamate.service"],
-                Duration::from_secs(2),
-            )
-            .map(|out| out.trim() == "active")
-            .unwrap_or(false);
-        }
+        let active = Self::probe_service_active();
+        self.apply_service_active(active);
+    }
+
+    fn apply_service_active(&mut self, active: bool) {
         self.service_ok = active;
+        self.daemon_ok = active;
         self.service_line = if active {
             "Daemon Active · gigamate.service".to_string()
         } else {
@@ -367,23 +370,40 @@ impl SettingsState {
         };
     }
 
+    /// Parse `repair.acpi_pg00_status` result into `(line, tone)`.
+    fn parse_acpi_pg00_status(res: Result<JsonValue, String>) -> (String, String) {
+        match res {
+            Ok(v) if v.get_bool("ok") == Some(false) => {
+                let err = v.get_str("error").unwrap_or("unknown_error");
+                (format!("ACPI status unavailable ({err})."), String::new())
+            }
+            Ok(v) => {
+                let detail = v
+                    .get_str("detail")
+                    .map(|s| s.to_string())
+                    .unwrap_or_else(|| {
+                        "No PG00._ON ACPI timeout detected on this boot.".to_string()
+                    });
+                let affected = v.get_bool("affected").unwrap_or(false);
+                let patched = v.get_bool("patched").unwrap_or(false);
+                let tone = if affected && !patched {
+                    "warning".to_string()
+                } else if patched {
+                    "success".to_string()
+                } else {
+                    String::new()
+                };
+                (detail, tone)
+            }
+            Err(e) => (format!("ACPI status unavailable ({e})."), String::new()),
+        }
+    }
+
     /// Cf. `_refresh_acpi_pg00_status` (10 s call, runs during load).
     fn refresh_acpi_pg00(&mut self) {
-        let res = ipc::repair_acpi_pg00_status().unwrap_or(JsonValue::Object(vec![]));
-        let detail = res
-            .get_str("detail")
-            .map(|s| s.to_string())
-            .unwrap_or_else(|| "No PG00._ON ACPI timeout detected on this boot.".to_string());
-        let affected = res.get_bool("affected").unwrap_or(false);
-        let patched = res.get_bool("patched").unwrap_or(false);
-        self.acpi_pg00_tone = if affected && !patched {
-            "warning".to_string()
-        } else if patched {
-            "success".to_string()
-        } else {
-            String::new()
-        };
-        self.acpi_pg00_line = detail;
+        let (line, tone) = Self::parse_acpi_pg00_status(ipc::repair_acpi_pg00_status());
+        self.acpi_pg00_line = line;
+        self.acpi_pg00_tone = tone;
     }
 
     /// Cf. `_on_restart_service_clicked` + `_finish_restart_service`:
@@ -398,45 +418,48 @@ impl SettingsState {
                     Duration::from_secs(5),
                 );
                 std::thread::sleep(Duration::from_millis(1500));
-                String::new()
+                let active = Self::probe_service_active();
+                let core_status = ipc::core_status_line();
+                format!("{}|{core_status}", if active { "1" } else { "0" })
             },
-            |this, _cx, _| {
+            |this, _cx, out| {
                 let busy = this.settings.busy.take();
                 if busy.as_deref() == Some("restart") {
-                    this.settings.refresh_service();
+                    let (flag, core_status) = out.split_once('|').unwrap_or(("0", ""));
+                    this.settings.apply_service_active(flag == "1");
+                    if !core_status.is_empty() {
+                        this.core_status = core_status.to_string().into();
+                    }
                 }
             },
         );
     }
 
     /// Cf. `_on_repair_driver_clicked` + `_on_repair_finished`.
-    /// The `repair.status` pre-check is synchronous exactly like Qt;
-    /// only the 30 s `repair.run` goes to the background.
+    /// Runs `repair.run` off the UI thread without blocking reloads on the UI thread.
     fn repair_driver(cx: &mut Context<CenterApp>) {
         run_background(
             cx,
-            || {
-                let res = ipc::repair_run().unwrap_or(JsonValue::Object(vec![]));
-                let ok = res.get_bool("ok") == Some(true);
-                if ok {
+            || match ipc::repair_run() {
+                Ok(res) if res.get_bool("ok") == Some(true) => {
                     let _ = run_cmd_timeout(
                         "systemctl",
                         &["--user", "restart", "--no-block", "gigamate.service"],
                         Duration::from_secs(5),
                     );
                     "ok".to_string()
-                } else {
-                    res.get_str("error")
-                        .or_else(|| res.get_str("output"))
-                        .map(|s| s.to_string())
-                        .unwrap_or_else(|| "Driver repair failed.".to_string())
                 }
+                Ok(res) => res
+                    .get_str("error")
+                    .or_else(|| res.get_str("output"))
+                    .map(|s| s.to_string())
+                    .unwrap_or_else(|| "Driver repair failed.".to_string()),
+                Err(e) => format!("repair.run: {e}"),
             },
             |this, _cx, out| {
                 this.settings.busy = None;
                 if out == "ok" {
-                    this.settings = SettingsState::load();
-                    this.dark = this.settings.effective_dark();
+                    this.settings.repair_broken = false;
                     this.settings.repair_line =
                         Some("The ACPI kernel driver was rebuilt and reloaded.".to_string());
                 } else if out == "repair_helper_not_installed" {
@@ -456,7 +479,10 @@ impl SettingsState {
     fn check_updates_job(cx: &mut Context<CenterApp>) {
         run_background(
             cx,
-            || updates_line(&ipc::updates_status().unwrap_or(JsonValue::Object(vec![]))),
+            || match ipc::updates_status() {
+                Ok(v) => updates_line(&v),
+                Err(e) => format!("Update check failed: {e}"),
+            },
             |this, _cx, out| {
                 this.settings.busy = None;
                 this.settings.update_line = out;
@@ -469,32 +495,48 @@ impl SettingsState {
     fn copy_doctor_job(cx: &mut Context<CenterApp>) {
         run_background(
             cx,
-            || format_doctor_report(&ipc::run_doctor().unwrap_or(JsonValue::Object(vec![]))),
+            || match ipc::run_doctor() {
+                Ok(v) => format!("OK:{}", format_doctor_report(&v)),
+                Err(e) => format!("ERR:{e}"),
+            },
             |this, cx, out| {
                 this.settings.busy = None;
-                cx.write_to_clipboard(ClipboardItem::new_string(out));
-                this.settings.update_line = "Doctor report copied to clipboard.".to_string();
+                if let Some(report) = out.strip_prefix("OK:") {
+                    cx.write_to_clipboard(ClipboardItem::new_string(report.to_string()));
+                    this.settings.update_line =
+                        "Doctor report copied to clipboard.".to_string();
+                } else if let Some(err) = out.strip_prefix("ERR:") {
+                    this.settings.update_line = format!("Doctor report failed: {err}");
+                } else {
+                    this.settings.update_line = format!("Doctor report failed: {out}");
+                }
             },
         );
     }
 
     /// Cf. `_start_hotkey_capture` + `_on_hotkey_captured`: 5 s capture
-    /// window off the UI thread, then persist `custom_hotkeys` + reload.
+    /// window off the UI thread, then persist `custom_hotkeys` asynchronously.
     fn capture_hotkey_job(cx: &mut Context<CenterApp>, action: String) {
         run_background(
             cx,
             move || {
-                let res =
-                    ipc::capture_hotkey(5000).unwrap_or(JsonValue::Object(vec![]));
-                let captured = res.get_bool("captured") == Some(true);
-                let spec = if captured { res.get("spec").cloned() } else { None };
-                match (captured, spec) {
-                    (true, Some(s)) => format!("CAPTURED {action} {}", s.render()),
-                    _ => format!("TIMEOUT {action}"),
+                let res = match ipc::capture_hotkey(5000) {
+                    Ok(v) => v,
+                    Err(e) => return format!("ERR:{e}"),
+                };
+                if res.get_bool("ok") == Some(true) && res.get_bool("captured") == Some(true) {
+                    if let Some(s) = res.get("spec") {
+                        return format!("CAPTURED {action} {}", s.render());
+                    }
                 }
+                format!("TIMEOUT {action}")
             },
-            |this, _cx, out| {
+            |this, cx, out| {
                 this.settings.busy = None;
+                if let Some(err) = out.strip_prefix("ERR:") {
+                    this.settings.action_error = Some(format!("Hotkey capture failed: {err}"));
+                    return;
+                }
                 if let Some(spec_json) = out.strip_prefix("CAPTURED ") {
                     if let Some(space) = spec_json.find(' ') {
                         let action = &spec_json[..space];
@@ -507,8 +549,11 @@ impl SettingsState {
                             hotkeys.retain(|(k, _)| k != action);
                             hotkeys.push((action.to_string(), spec));
                             let obj = JsonValue::Object(hotkeys);
-                            let _ = ipc::patch_config(&[("custom_hotkeys", obj)]);
-                            this.settings = SettingsState::load();
+                            set_cfg_key(&mut this.settings.config, "custom_hotkeys", obj.clone());
+                            CenterApp::settings_patch_bg(
+                                cx,
+                                vec![("custom_hotkeys".to_string(), obj)],
+                            );
                             return;
                         }
                     }
@@ -547,10 +592,10 @@ impl SettingsState {
     /// Cf. `register_desktop_shortcut` in `constants.py`: KDE kwriteconfig
     /// or GNOME gsettings, best-effort with a human message.
     fn register_shortcut(action: &str, shortcut: &str) -> (bool, String) {
-        let cmd = match action {
-            "open_center" => "gigamate center",
-            "mode_switch" => "gigamate profile next",
-            "backlight_cycle" => "gigamate rgb brightness-cycle",
+        let (cmd, title) = match action {
+            "open_center" => ("gigamate center", "Open GigaMate Center"),
+            "mode_switch" => ("gigamate profile next", "Cycle Power Profile"),
+            "backlight_cycle" => ("gigamate rgb brightness-cycle", "Cycle Keyboard Brightness"),
             _ => return (false, "Unknown hotkey action.".to_string()),
         };
         let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
@@ -560,41 +605,93 @@ impl SettingsState {
             .find_map(|b| which_bin(b));
         if desktop_up.contains("KDE") {
             if let Some(kw) = kwrite {
+                if let Ok(home) = std::env::var("HOME") {
+                    let apps_dir = std::path::PathBuf::from(home)
+                        .join(".local")
+                        .join("share")
+                        .join("applications");
+                    if let Err(e) = std::fs::create_dir_all(&apps_dir) {
+                        return (false, format!("Failed to create applications dir: {e}"));
+                    }
+                    let desktop_path = apps_dir.join(format!("gigamate-{action}.desktop"));
+                    let desktop_body = format!(
+                        "[Desktop Entry]\nType=Application\nName=GigaMate: {title}\nExec={cmd}\nNoDisplay=true\n"
+                    );
+                    if let Err(e) = std::fs::write(&desktop_path, desktop_body) {
+                        return (false, format!("Failed to write .desktop file: {e}"));
+                    }
+                }
+                let service_name = format!("gigamate-{action}.desktop");
+                let launch_val = format!("{shortcut},none,GigaMate: {title}");
                 let r = run_cmd_timeout(
                     &kw,
                     &[
                         "--file",
                         "kglobalshortcutsrc",
                         "--group",
-                        &format!("gigamate-{action}.desktop"),
+                        "services",
+                        "--group",
+                        &service_name,
                         "--key",
                         "_launch",
-                        &format!("{shortcut},none,{cmd}"),
+                        &launch_val,
+                        "--notify",
                     ],
                     Duration::from_secs(15),
                 );
-                return match r {
-                    Some(_) => (true, format!("Registered KDE shortcut {shortcut} for {cmd}")),
-                    None => (false, "kwriteconfig failed.".to_string()),
-                };
+                if r.is_some() {
+                    if let Some(kb) = ["kbuildsycoca6", "kbuildsycoca5"]
+                        .iter()
+                        .find_map(|b| which_bin(b))
+                    {
+                        let _ = run_cmd_timeout(&kb, &[], Duration::from_secs(10));
+                    }
+                    return (
+                        true,
+                        format!("Registered KDE shortcut {shortcut} for {cmd}"),
+                    );
+                }
+                return (false, "kwriteconfig failed.".to_string());
             }
         }
         if desktop_up.contains("GNOME") && which_bin("gsettings").is_some() {
-                let base = "org.gnome.settings-daemon.plugins.media-keys";
-                let path = format!("/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/gigamate-{action}/");
-                let schema = format!("{base}.custom-keybinding:{path}");
-                let entry_name = format!("GigaMate {action}");
-                let steps = [
-                    vec!["set", schema.as_str(), "name", entry_name.as_str()],
-                    vec!["set", schema.as_str(), "command", cmd],
-                    vec!["set", schema.as_str(), "binding", shortcut],
-                ];
-                for args in steps {
-                    if run_cmd_timeout("gsettings", &args, Duration::from_secs(15)).is_none() {
-                        return (false, "gsettings failed.".to_string());
-                    }
+            let base = "org.gnome.settings-daemon.plugins.media-keys";
+            let path = format!(
+                "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/gigamate-{action}/"
+            );
+            let schema = format!("{base}.custom-keybinding:{path}");
+            let entry_name = format!("GigaMate: {title}");
+            let gnome_binding = kde_to_gnome_shortcut(shortcut);
+            let steps = [
+                vec!["set", schema.as_str(), "name", entry_name.as_str()],
+                vec!["set", schema.as_str(), "command", cmd],
+                vec!["set", schema.as_str(), "binding", gnome_binding.as_str()],
+            ];
+            for args in steps {
+                if run_cmd_timeout("gsettings", &args, Duration::from_secs(15)).is_none() {
+                    return (false, "gsettings failed.".to_string());
                 }
-                return (true, format!("Registered GNOME shortcut {shortcut} for {cmd}"));
+            }
+            let existing = run_cmd_timeout(
+                "gsettings",
+                &["get", base, "custom-keybindings"],
+                Duration::from_secs(15),
+            )
+            .unwrap_or_default();
+            let updated_list = append_gsettings_keybinding(&existing, &path);
+            if run_cmd_timeout(
+                "gsettings",
+                &["set", base, "custom-keybindings", &updated_list],
+                Duration::from_secs(15),
+            )
+            .is_none()
+            {
+                return (false, "gsettings custom-keybindings update failed.".to_string());
+            }
+            return (
+                true,
+                format!("Registered GNOME shortcut {gnome_binding} for {cmd}"),
+            );
         }
         (
             false,
@@ -733,6 +830,52 @@ fn which_bin(name: &str) -> Option<String> {
     })
 }
 
+/// Convert KDE shortcut syntax (`Meta+Shift+M`) to GNOME/GTK syntax (`<Super><Shift>m`).
+fn kde_to_gnome_shortcut(shortcut: &str) -> String {
+    let parts: Vec<&str> = shortcut.split('+').map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
+    if parts.is_empty() {
+        return shortcut.to_string();
+    }
+    let mut out = String::new();
+    for &part in &parts[..parts.len() - 1] {
+        match part.to_ascii_lowercase().as_str() {
+            "meta" | "super" => out.push_str("<Super>"),
+            "shift" => out.push_str("<Shift>"),
+            "ctrl" | "control" => out.push_str("<Control>"),
+            "alt" => out.push_str("<Alt>"),
+            _ => {
+                out.push('<');
+                out.push_str(part);
+                out.push('>');
+            }
+        }
+    }
+    let key = parts[parts.len() - 1];
+    out.push_str(&key.to_ascii_lowercase());
+    out
+}
+
+/// Append `path` to a GVariant string-array (`@as []` or `['/a/', '/b/']`) if not already present.
+fn append_gsettings_keybinding(existing: &str, path: &str) -> String {
+    let mut items: Vec<String> = Vec::new();
+    let trimmed = existing.trim();
+    if let (Some(start), Some(end)) = (trimmed.find('['), trimmed.rfind(']')) {
+        if end > start {
+            for raw in trimmed[start + 1..end].split(',') {
+                let s = raw.trim().trim_matches('\'').trim_matches('"');
+                if !s.is_empty() {
+                    items.push(s.to_string());
+                }
+            }
+        }
+    }
+    if !items.iter().any(|s| s == path) {
+        items.push(path.to_string());
+    }
+    let inner: Vec<String> = items.iter().map(|s| format!("'{s}'")).collect();
+    format!("[{}]", inner.join(", "))
+}
+
 /// Cf. `_on_update_check_finished` label logic.
 fn updates_line(v: &JsonValue) -> String {
     if v.get_bool("ok") == Some(false) {
@@ -796,6 +939,67 @@ fn set_cfg_key(obj: &mut JsonValue, key: &str, val: JsonValue) {
 }
 
 impl CenterApp {
+    /// Confirmed dGPU ACPI PG00._ON timeout patch job.
+    pub fn confirm_settings_acpi_pg00_fix(&mut self, cx: &mut Context<Self>) {
+        if self.settings.busy.is_some() {
+            return;
+        }
+        self.settings.busy = Some("acpi_fix".to_string());
+        cx.notify();
+        run_background(
+            cx,
+            || {
+                let (ok, detail) = match ipc::repair_acpi_pg00_fix() {
+                    Ok(res) => {
+                        let ok = res.get_bool("ok") == Some(true);
+                        let detail = res
+                            .get_str("detail")
+                            .or_else(|| res.get_str("error"))
+                            .or_else(|| res.get_str("output"))
+                            .map(|d| d.to_string())
+                            .unwrap_or_default();
+                        (ok, detail)
+                    }
+                    Err(e) => (false, format!("repair.acpi_pg00_fix: {e}")),
+                };
+                let (acpi_line, acpi_tone) =
+                    SettingsState::parse_acpi_pg00_status(ipc::repair_acpi_pg00_status());
+                JsonValue::obj(vec![
+                    ("ok", JsonValue::Bool(ok)),
+                    ("detail", JsonValue::Str(detail)),
+                    ("acpi_line", JsonValue::Str(acpi_line)),
+                    ("acpi_tone", JsonValue::Str(acpi_tone)),
+                ])
+                .render()
+            },
+            |this, _cx, out| {
+                this.settings.busy = None;
+                let parsed = JsonValue::parse(&out).unwrap_or(JsonValue::Object(vec![]));
+                let ok = parsed.get_bool("ok").unwrap_or(false);
+                let detail = parsed.get_str("detail").unwrap_or("").to_string();
+                this.settings.acpi_pg00_line = parsed
+                    .get_str("acpi_line")
+                    .unwrap_or("ACPI status unavailable.")
+                    .to_string();
+                this.settings.acpi_pg00_tone =
+                    parsed.get_str("acpi_tone").unwrap_or("").to_string();
+                this.settings.repair_line = Some(if ok {
+                    if detail.is_empty() {
+                        "Patched SSDT override installed. Perform a full power-off and boot to apply."
+                            .to_string()
+                    } else {
+                        detail
+                    }
+                } else if detail.is_empty() {
+                    "Could not patch SSDT. See docs/TROUBLESHOOTING.md for manual steps."
+                        .to_string()
+                } else {
+                    detail
+                });
+            },
+        );
+    }
+
     /// Patch settings config off the UI thread via `jobs::run_background`.
     fn settings_patch_bg(cx: &mut Context<Self>, entries: Vec<(String, JsonValue)>) {
         run_background(
@@ -910,6 +1114,7 @@ impl CenterApp {
         );
 
         // ── 2. Visible Power Profiles Card ──
+        let enabled_count = profiles.iter().filter(|(p, _)| !disabled.contains(p)).count();
         col = col.child(
             ui::card(&t)
                 .child(section_header("VISIBLE POWER PROFILES"))
@@ -932,6 +1137,7 @@ impl CenterApp {
                             Checkbox::new(("prof-cb", pid as u64))
                                 .label(name.clone())
                                 .checked(shown)
+                                .disabled(enabled_count <= 1 && shown)
                                 .on_click(cx.listener(
                                     move |this, _checked: &bool, _window, cx| {
                                         this.settings.action_error = None;
@@ -949,6 +1155,7 @@ impl CenterApp {
                                             this.settings.disabled.remove(pos);
                                         } else {
                                             this.settings.disabled.push(pid);
+                                            this.settings.disabled.sort_unstable();
                                         }
                                         let arr = JsonValue::Array(
                                             this.settings
@@ -962,11 +1169,52 @@ impl CenterApp {
                                             "disabled_profiles",
                                             arr.clone(),
                                         );
+                                        let active = this
+                                            .settings
+                                            .config
+                                            .get_i64("acpi_profile")
+                                            .unwrap_or(1);
+                                        let fallback_profile = if this
+                                            .settings
+                                            .disabled
+                                            .contains(&active)
+                                        {
+                                            let enabled: Vec<i64> = this
+                                                .settings
+                                                .profiles
+                                                .iter()
+                                                .map(|(p, _)| *p)
+                                                .filter(|p| !this.settings.disabled.contains(p))
+                                                .collect();
+                                            let fb = if enabled.contains(&1) {
+                                                1
+                                            } else {
+                                                enabled.first().copied().unwrap_or(1)
+                                            };
+                                            set_cfg_key(
+                                                &mut this.settings.config,
+                                                "acpi_profile",
+                                                JsonValue::Int(fb),
+                                            );
+                                            Some(fb)
+                                        } else {
+                                            None
+                                        };
                                         cx.notify();
                                         Self::settings_patch_bg(
                                             cx,
                                             vec![("disabled_profiles".to_string(), arr)],
                                         );
+                                        if let Some(fb) = fallback_profile {
+                                            run_background(
+                                                cx,
+                                                move || {
+                                                    let _ = ipc::set_profile(fb);
+                                                    String::new()
+                                                },
+                                                |_, _, _| {},
+                                            );
+                                        }
                                     },
                                 ))
                         })),
@@ -979,27 +1227,64 @@ impl CenterApp {
         col = col.child(
             ui::card(&t)
                 .child(section_header("OVERVIEW TELEMETRY"))
-                .child(crate::widgets::toggle_row(
-                    "telemetry-toggle",
-                    "dGPU temperature & power".to_string(),
-                    "Only while the Overview is open, on AC, and when the dGPU is already awake."
-                        .to_string(),
-                    telemetry_on,
-                    true,
-                    p,
-                    cx,
-                    move |this, on| {
-                        this.settings.action_error = None;
-                        let cur = this
-                            .settings
-                            .cfg_bool("overview_dgpu_telemetry_enabled", false);
-                        if cur != on {
-                            if let Err(e) = this.settings.toggle_telemetry() {
-                                this.settings.action_error = Some(e);
-                            }
-                        }
-                    },
-                )),
+                .child(
+                    div().flex().flex_col().gap_1().child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .justify_between()
+                            .py_1()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .text_size(px(13.0))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(rgb(p.text))
+                                            .child("dGPU temperature & power"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(12.0))
+                                            .text_color(rgb(p.sub))
+                                            .child("Only while the Overview is open, on AC, and when the dGPU is already awake."),
+                                    ),
+                            )
+                            .child(
+                                Switch::new("telemetry-toggle")
+                                    .checked(telemetry_on)
+                                    .on_click(cx.listener(
+                                        move |this, on: &bool, _window, cx| {
+                                            let next = *on;
+                                            this.settings.action_error = None;
+                                            let cur = this.settings.cfg_bool(
+                                                "overview_dgpu_telemetry_enabled",
+                                                false,
+                                            );
+                                            if cur != next {
+                                                set_cfg_key(
+                                                    &mut this.settings.config,
+                                                    "overview_dgpu_telemetry_enabled",
+                                                    JsonValue::Bool(next),
+                                                );
+                                                cx.notify();
+                                                Self::settings_patch_bg(
+                                                    cx,
+                                                    vec![(
+                                                        "overview_dgpu_telemetry_enabled"
+                                                            .to_string(),
+                                                        JsonValue::Bool(next),
+                                                    )],
+                                                );
+                                            }
+                                        },
+                                    )),
+                            ),
+                    ),
+                ),
         );
 
         // ── 4. Input & Desktop Shortcuts Card ──
@@ -1097,11 +1382,30 @@ impl CenterApp {
                                             cx.listener(
                                                 move |this, _e: &ClickEvent, _window, cx| {
                                                     this.settings.action_error = None;
-                                                    let key = format!("hotkey_{act_rst}");
+                                                    let mut hotkeys = match this
+                                                        .settings
+                                                        .config
+                                                        .get("custom_hotkeys")
+                                                    {
+                                                        Some(JsonValue::Object(pairs)) => {
+                                                            pairs.clone()
+                                                        }
+                                                        _ => Vec::new(),
+                                                    };
+                                                    hotkeys.retain(|(k, _)| k != &act_rst);
+                                                    let updated = JsonValue::Object(hotkeys);
+                                                    set_cfg_key(
+                                                        &mut this.settings.config,
+                                                        "custom_hotkeys",
+                                                        updated.clone(),
+                                                    );
                                                     cx.notify();
                                                     Self::settings_patch_bg(
                                                         cx,
-                                                        vec![(key, JsonValue::Null)],
+                                                        vec![(
+                                                            "custom_hotkeys".to_string(),
+                                                            updated,
+                                                        )],
                                                     );
                                                 },
                                             ),
@@ -1208,8 +1512,6 @@ impl CenterApp {
             let acpi_running = busy.as_deref() == Some("acpi_fix");
             let acpi_fix_label = if acpi_running {
                 "Working…"
-            } else if s.acpi_confirm_armed {
-                "Click again to confirm"
             } else {
                 "Fix dGPU ACPI"
             };
@@ -1336,6 +1638,12 @@ impl CenterApp {
                                         run_background(
                                             cx,
                                             || match ipc::repair_status() {
+                                                Ok(v) if v.get_bool("ok") == Some(false) => {
+                                                    format!(
+                                                        "ERR:{}",
+                                                        v.get_str("error").unwrap_or("unknown_error")
+                                                    )
+                                                }
                                                 Ok(v) if v.get_bool("available") == Some(false) => {
                                                     "UNAVAIL".to_string()
                                                 }
@@ -1435,50 +1743,14 @@ impl CenterApp {
                             if this.settings.busy.is_some() {
                                 return;
                             }
-                            if !this.settings.acpi_confirm_armed {
-                                this.settings.acpi_confirm_armed = true;
-                                cx.notify();
-                                return;
-                            }
-                            this.settings.acpi_confirm_armed = false;
-                            this.settings.busy = Some("acpi_fix".to_string());
-                            cx.notify();
-                            run_background(
+                            this.open_confirm_dialog(
+                                crate::overlays::ACPI_PG00_FIX_TITLE,
+                                "ACPI Patch",
+                                Tone::Warning,
+                                crate::overlays::ACPI_PG00_FIX_TEXT,
+                                "Patch & Rebuild",
+                                crate::overlays::ConfirmAction::SettingsAcpiPg00Fix,
                                 cx,
-                                || {
-                                    let res = ipc::repair_acpi_pg00_fix()
-                                        .unwrap_or(JsonValue::Object(vec![]));
-                                    let ok = res.get_bool("ok") == Some(true);
-                                    let detail = res
-                                        .get_str("detail")
-                                        .or_else(|| res.get_str("error"))
-                                        .or_else(|| res.get_str("output"))
-                                        .map(|d| d.to_string())
-                                        .unwrap_or_default();
-                                    format!("{}|{ok}", detail)
-                                },
-                                |this, _cx, out| {
-                                    this.settings.busy = None;
-                                    let (detail, ok) = match out.rfind('|') {
-                                        Some(i) => (
-                                            out[..i].to_string(),
-                                            &out[i + 1..] == "true",
-                                        ),
-                                        None => (out.clone(), false),
-                                    };
-                                    this.settings.refresh_acpi_pg00();
-                                    this.settings.repair_line = Some(if ok {
-                                        if detail.is_empty() {
-                                            "Patched SSDT override installed. Perform a full power-off and boot to apply.".to_string()
-                                        } else {
-                                            detail
-                                        }
-                                    } else if detail.is_empty() {
-                                        "Could not patch SSDT. See docs/TROUBLESHOOTING.md for manual steps.".to_string()
-                                    } else {
-                                        detail
-                                    });
-                                },
                             );
                         }),
                     )),
@@ -1633,7 +1905,6 @@ mod tests {
             update_line: String::new(),
             shortcut_status: String::new(),
             busy: None,
-            acpi_confirm_armed: false,
         }
     }
 

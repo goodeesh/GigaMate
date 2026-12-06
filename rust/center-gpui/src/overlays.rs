@@ -177,6 +177,40 @@ pub struct DesktopAppPickerState {
     pub custom_process: String,
 }
 
+/// Action dispatched when the user confirms `ConfirmDialogState`.
+#[derive(Clone, Debug)]
+pub enum ConfirmAction {
+    GpuGateDisclaimer { target_mode: String },
+    UsbcDisclaimer,
+    AutomationHandoff,
+    SettingsAcpiPg00Fix,
+}
+
+/// Reusable modal confirmation dialog state.
+pub struct ConfirmDialogState {
+    pub open: bool,
+    pub title: String,
+    pub badge: String,
+    pub tone: Tone,
+    pub body: String,
+    pub confirm_label: String,
+    pub action: Option<ConfirmAction>,
+}
+
+impl Default for ConfirmDialogState {
+    fn default() -> Self {
+        Self {
+            open: false,
+            title: String::new(),
+            badge: String::new(),
+            tone: Tone::Warning,
+            body: String::new(),
+            confirm_label: String::new(),
+            action: None,
+        }
+    }
+}
+
 /// State for the dGPU hardware notice disclaimer dialog.
 #[derive(Default)]
 pub struct DisclaimerDialogState {
@@ -194,6 +228,28 @@ dGPU Power Gate cuts the discrete GPU PCIe power rail via auto-discovered ACPI (
 
 Continue with hardware rail gating?";
 
+pub const USBC_DISCLAIMER_TITLE: &str = "Enable USB-C PD Power Budget?";
+pub const USBC_DISCLAIMER_TEXT: &str = "\
+USB-C PD Power Budget overrides NVIDIA's 30 W \"Undersized Power Source\" cap when connected to a >= 90 W USB-C PD charger.
+
+• Safety buffer: GigaMate reserves 15%–25% of the detected charger capacity (default 25%, minimum 15 W) for display, chassis electronics, and VRM conversion losses, and clamps CPU + GPU limits to fit inside the remaining silicon budget.
+• Battery drain guard: If sustained battery drain exceeds 3 W for 5 seconds (or battery drops below 15%), GigaMate automatically trims CPU, then GPU power, and steps back toward 30 W / 20 W.
+• Firmware & charger note: Under sudden combined spikes, some third-party USB-C bricks or cables can trip charger over-current protection. Lower the GPU split or turn this off if your charger resets.";
+
+pub const AUTOMATION_HANDOFF_TITLE: &str = "Deactivate External AC Switchers?";
+pub const AUTOMATION_HANDOFF_TEXT: &str = "\
+GigaMate will ask for administrator permission (pkexec) to pause conflicting AC/battery services (TLP / power-profiles-daemon / tuned) so GigaMate owns AC/battery switching cleanly.
+
+You can restore them anytime from this page.";
+
+pub const ACPI_PG00_FIX_TITLE: &str = "Fix dGPU ACPI Timeout (PG00._ON)";
+pub const ACPI_PG00_FIX_TEXT: &str = "\
+GigaMate will dump your live BIOS SSDT, bound any unbounded PG00._ON / GC6O wait loop to 200 ms, back up any existing ACPI override (.bak), and rebuild your initramfs (if supported).
+
+A full power-off and cold boot is required afterwards to load the patched table.
+
+Continue?";
+
 /// Combined overlay state held on `CenterApp`.
 #[derive(Default)]
 pub struct OverlayState {
@@ -201,6 +257,7 @@ pub struct OverlayState {
     pub gate_confirm: DgpuGateConfirmState,
     pub app_picker: DesktopAppPickerState,
     pub dgpu_disclaimer: DisclaimerDialogState,
+    pub confirm: ConfirmDialogState,
 }
 
 fn modal_scrim(content: Div) -> Div {
@@ -238,8 +295,58 @@ impl CenterApp {
         cx.notify();
     }
 
+    /// Open the reusable modal confirmation dialog.
+    #[allow(clippy::too_many_arguments)]
+    pub fn open_confirm_dialog(
+        &mut self,
+        title: impl Into<String>,
+        badge: impl Into<String>,
+        tone: Tone,
+        body: impl Into<String>,
+        confirm_label: impl Into<String>,
+        action: ConfirmAction,
+        cx: &mut Context<Self>,
+    ) {
+        self.overlays.confirm = ConfirmDialogState {
+            open: true,
+            title: title.into(),
+            badge: badge.into(),
+            tone,
+            body: body.into(),
+            confirm_label: confirm_label.into(),
+            action: Some(action),
+        };
+        cx.notify();
+    }
+
+    /// Open `DgpuGateConfirmDialog` directly from UI pages (e.g. switching to `eco`/`auto` on battery).
+    pub fn open_gate_confirm_dialog(
+        &mut self,
+        holders: Vec<String>,
+        displays: Vec<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let message = if !displays.is_empty() {
+            "An external display is wired directly to the discrete GPU.".to_string()
+        } else if !holders.is_empty() {
+            "Applications are currently using the discrete GPU. Close them before cutting power."
+                .to_string()
+        } else {
+            "Cutting the discrete GPU power rail now while on battery. Confirm to power off the dGPU."
+                .to_string()
+        };
+        self.overlays.gate_confirm = DgpuGateConfirmState {
+            open: true,
+            busy: false,
+            displays,
+            holders,
+            message,
+        };
+        cx.notify();
+    }
+
     /// Render any active global overlay (`TransitionOverlay`, `DgpuGateConfirmDialog`,
-    /// or `DesktopAppPickerDialog`).
+    /// `ConfirmDialogState`, `DisclaimerDialogState`, or `DesktopAppPickerDialog`).
     pub fn render_overlays(
         &self,
         t: &ThemeTokens,
@@ -251,6 +358,9 @@ impl CenterApp {
         if self.overlays.gate_confirm.open {
             return Some(self.render_gate_confirm_dialog(t, cx).into_any_element());
         }
+        if self.overlays.confirm.open {
+            return Some(self.render_confirm_dialog(t, cx).into_any_element());
+        }
         if self.overlays.dgpu_disclaimer.open {
             return Some(self.render_dgpu_disclaimer_dialog(t, cx).into_any_element());
         }
@@ -258,6 +368,81 @@ impl CenterApp {
             return Some(self.render_app_picker_dialog(t, cx).into_any_element());
         }
         None
+    }
+
+    fn render_confirm_dialog(&self, t: &ThemeTokens, cx: &mut Context<Self>) -> Div {
+        let c = &self.overlays.confirm;
+        let mut body = div().flex().flex_col().gap_2();
+        for para in c.body.split("\n\n") {
+            body = body.child(
+                div()
+                    .text_size(px(13.0))
+                    .text_color(rgb(t.text_secondary))
+                    .child(para.to_string()),
+            );
+        }
+
+        let card = ui::card(t)
+            .w(px(520.0))
+            .child(ui::section_title_row(
+                c.title.clone(),
+                ui::status_pill(c.badge.clone(), c.tone, t),
+                t,
+            ))
+            .child(body)
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .justify_end()
+                    .gap_2()
+                    .pt_3()
+                    .border_t_1()
+                    .border_color(rgb(t.outline_variant))
+                    .child(ui::action_button(
+                        "confirm-dialog-cancel",
+                        "Cancel",
+                        ButtonVariant::Secondary,
+                        false,
+                        t,
+                        cx.listener(|this, _, _, cx| {
+                            this.overlays.confirm.open = false;
+                            let action = this.overlays.confirm.action.take();
+                            if matches!(action, Some(ConfirmAction::UsbcDisclaimer)) {
+                                this.gpu.usbc_on = false;
+                            }
+                            cx.notify();
+                        }),
+                    ))
+                    .child(ui::action_button(
+                        "confirm-dialog-accept",
+                        c.confirm_label.clone(),
+                        ButtonVariant::Primary,
+                        false,
+                        t,
+                        cx.listener(|this, _, _, cx| {
+                            this.overlays.confirm.open = false;
+                            let action = this.overlays.confirm.action.take();
+                            match action {
+                                Some(ConfirmAction::GpuGateDisclaimer { target_mode }) => {
+                                    this.confirm_gpu_gate_disclaimer(target_mode, cx);
+                                }
+                                Some(ConfirmAction::UsbcDisclaimer) => {
+                                    this.confirm_usbc_disclaimer(cx);
+                                }
+                                Some(ConfirmAction::AutomationHandoff) => {
+                                    this.confirm_automation_handoff(cx);
+                                }
+                                Some(ConfirmAction::SettingsAcpiPg00Fix) => {
+                                    this.confirm_settings_acpi_pg00_fix(cx);
+                                }
+                                None => cx.notify(),
+                            }
+                        }),
+                    )),
+            );
+
+        modal_scrim(card)
     }
 
     fn render_dgpu_disclaimer_dialog(&self, t: &ThemeTokens, cx: &mut Context<Self>) -> Div {
@@ -474,7 +659,7 @@ impl CenterApp {
         } else {
             "Power Off dGPU"
         };
-        let action_name = if has_holders { "close_and_off" } else { "off" };
+        let action_name = "off";
 
         let mut actions = div()
             .flex()

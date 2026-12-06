@@ -144,8 +144,6 @@ pub struct AutomationState {
     pub action_status: String,
     pub notice: Option<(String, String)>,
     pub busy: Option<String>,
-    pub handoff_armed: bool,
-    pub gate_armed: bool,
     pub load_error: Option<String>,
 }
 
@@ -172,8 +170,6 @@ impl AutomationState {
             action_status: String::new(),
             notice: None,
             busy: None,
-            handoff_armed: false,
-            gate_armed: false,
             load_error: None,
         }
     }
@@ -188,7 +184,6 @@ impl AutomationState {
     /// Cf. `reload_from_config` (+ `showEvent`).
     pub fn refresh(&mut self) {
         let busy = self.busy.clone();
-        let armed = (self.handoff_armed, self.gate_armed);
         let status = self.action_status.clone();
         let notice = self.notice.clone();
         let snap = ipc::rpc("snapshot", Duration::from_secs(5), &[]);
@@ -240,8 +235,6 @@ impl AutomationState {
         self.profiles = Self::discovered_profiles();
         self.apply_config(&self.config.clone());
         self.busy = busy;
-        self.handoff_armed = armed.0;
-        self.gate_armed = armed.1;
         self.action_status = status;
         self.notice = notice;
     }
@@ -985,6 +978,16 @@ fn toggle_row_ctx(
 }
 
 impl CenterApp {
+    /// Confirmed deactivation of conflicting AC/battery power managers.
+    pub fn confirm_automation_handoff(&mut self, cx: &mut Context<Self>) {
+        if self.automation.busy.is_some() {
+            return;
+        }
+        self.automation.busy = Some("deactivate".to_string());
+        cx.notify();
+        AutomationState::deactivate_conflicts_job(cx);
+    }
+
     /// Patch config keys off the UI thread via `jobs::run_background`.
     pub(crate) fn automation_patch_bg(cx: &mut Context<Self>, entries: Vec<(String, JsonValue)>) {
         run_background(
@@ -1369,7 +1372,6 @@ impl CenterApp {
                             .on_click(cx.listener(move |this, _e: &ClickEvent, _window, cx| {
                                 let k = key_str.clone();
                                 this.automation.ac_mode = k.clone();
-                                this.automation.handoff_armed = false;
                                 set_cfg_key(
                                     &mut this.automation.config,
                                     "ac_profile_mode",
@@ -1428,8 +1430,6 @@ impl CenterApp {
                             "btn-deactivate",
                             if busy.as_deref() == Some("deactivate") {
                                 "Working…"
-                            } else if s.handoff_armed {
-                                "Click again to confirm"
                             } else {
                                 "Deactivate Conflicts (Take Over)"
                             },
@@ -1440,15 +1440,15 @@ impl CenterApp {
                                 if this.automation.busy.is_some() {
                                     return;
                                 }
-                                if !this.automation.handoff_armed {
-                                    this.automation.handoff_armed = true;
-                                    cx.notify();
-                                    return;
-                                }
-                                this.automation.handoff_armed = false;
-                                this.automation.busy = Some("deactivate".to_string());
-                                cx.notify();
-                                AutomationState::deactivate_conflicts_job(cx);
+                                this.open_confirm_dialog(
+                                    crate::overlays::AUTOMATION_HANDOFF_TITLE,
+                                    "Confirmation",
+                                    Tone::Warning,
+                                    crate::overlays::AUTOMATION_HANDOFF_TEXT,
+                                    "Deactivate Conflicts",
+                                    crate::overlays::ConfirmAction::AutomationHandoff,
+                                    cx,
+                                );
                             }),
                         ))
                         .child(ui::action_button(

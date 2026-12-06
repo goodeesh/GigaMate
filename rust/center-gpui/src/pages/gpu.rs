@@ -177,8 +177,6 @@ pub struct GpuState {
     pub gate_mode: String,
     pub gate_busy: bool,
     pub gate_status: String,
-    pub gate_armed: bool,
-    pub confirm_armed: bool,
     pub acpi_warn: bool,
     // USB-C card
     pub usbc_visible: bool,
@@ -188,7 +186,6 @@ pub struct GpuState {
     pub usbc_buf: i32,
     pub usbc_charger: String,
     pub usbc_mode_label: String,
-    pub usbc_armed: bool,
     // Tuning cards
     pub uv: i32,
     pub max_cap: i32,
@@ -250,8 +247,6 @@ impl GpuState {
             gate_mode: "optimus".to_string(),
             gate_busy: false,
             gate_status: String::new(),
-            gate_armed: false,
-            confirm_armed: false,
             acpi_warn: false,
             usbc_visible: false,
             usbc_on: false,
@@ -260,7 +255,6 @@ impl GpuState {
             usbc_buf: USBC_DEFAULT_BUF,
             usbc_charger: String::new(),
             usbc_mode_label: "Standby".to_string(),
-            usbc_armed: false,
             uv: 0,
             max_cap: 3000,
             max_enabled: false,
@@ -701,37 +695,9 @@ impl GpuState {
             self.gate_status = format!("Already in {mode} mode.");
             return None;
         }
-        let mut accept_disclaimer = false;
-        if (mode == "eco" || mode == "auto")
-            && !self
-                .config
-                .get_bool("dgpu_gate_disclaimer_accepted")
-                .unwrap_or(false)
-        {
-            if !self.gate_armed {
-                self.gate_armed = true;
-                self.gate_status =
-                    "Hardware rail gating is firmware-dependent. Click again to accept and continue."
-                        .to_string();
-                return None;
-            }
-            accept_disclaimer = true;
-            self.patch_local(&[(
-                "dgpu_gate_disclaimer_accepted".to_string(),
-                JsonValue::Bool(true),
-            )]);
-        }
-        self.gate_armed = false;
-        if mode == "auto" && !self.ac_online && !self.confirm_armed {
-            self.confirm_armed = true;
-            self.gate_status =
-                "Auto on battery cuts the rail now. Click again to confirm.".to_string();
-            return None;
-        }
-        self.confirm_armed = false;
         self.gate_busy = true;
         self.gate_status = format!("Switching dGPU power mode to {mode}…");
-        Some((mode.to_string(), self.gated, accept_disclaimer))
+        Some((mode.to_string(), self.gated, false))
     }
 
     // ── USB-C card ──
@@ -1163,6 +1129,106 @@ impl CenterApp {
         );
     }
 
+    pub fn request_gate_mode(&mut self, mode: &str, cx: &mut Context<Self>) {
+        if self.gpu.gate_busy || !self.gpu.gate_supported {
+            return;
+        }
+        if mode == "eco" && self.gpu.ac_online {
+            self.gpu.gate_status = "ECO needs battery power — unplug AC first.".to_string();
+            cx.notify();
+            return;
+        }
+        if mode == self.gpu.gate_mode {
+            self.gpu.gate_status = format!("Already in {mode} mode.");
+            cx.notify();
+            return;
+        }
+        if (mode == "eco" || mode == "auto")
+            && !self
+                .gpu
+                .config
+                .get_bool("dgpu_gate_disclaimer_accepted")
+                .unwrap_or(false)
+        {
+            self.open_confirm_dialog(
+                crate::overlays::DGPU_DISCLAIMER_TITLE,
+                "Hardware Notice",
+                Tone::Warning,
+                crate::overlays::DGPU_DISCLAIMER_TEXT,
+                "I Understand, Enable",
+                crate::overlays::ConfirmAction::GpuGateDisclaimer {
+                    target_mode: mode.to_string(),
+                },
+                cx,
+            );
+            return;
+        }
+        self.apply_gate_mode_bg(mode.to_string(), false, cx);
+    }
+
+    pub fn confirm_gpu_gate_disclaimer(&mut self, target_mode: String, cx: &mut Context<Self>) {
+        self.gpu.patch_local(&[(
+            "dgpu_gate_disclaimer_accepted".to_string(),
+            JsonValue::Bool(true),
+        )]);
+        self.apply_gate_mode_bg(target_mode, true, cx);
+    }
+
+    fn apply_gate_mode_bg(
+        &mut self,
+        mode: String,
+        accept_disclaimer: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let needs_battery_gate_confirm =
+            (mode == "eco" || mode == "auto") && !self.gpu.ac_online && !self.gpu.gated;
+        let gated_now = self.gpu.gated;
+        self.gpu.gate_busy = true;
+        self.gpu.gate_status = format!("Switching dGPU power mode to {mode}…");
+        cx.notify();
+        run_background(
+            cx,
+            move || {
+                let mut patch = vec![("dgpu_power_mode", JsonValue::Str(mode.clone()))];
+                if accept_disclaimer {
+                    patch.push(("dgpu_gate_disclaimer_accepted", JsonValue::Bool(true)));
+                }
+                let ok = ipc::patch_config(&patch)
+                    .map(|v| v.get_bool("ok") == Some(true))
+                    .unwrap_or(false);
+                if ok {
+                    if mode == "optimus" && gated_now {
+                        let _ = ipc::gpu_gate_on();
+                    } else if mode == "optimus" {
+                        let _ = ipc::gpu_gate_cancel();
+                    }
+                    format!("{mode}|true")
+                } else {
+                    format!("{mode}|false")
+                }
+            },
+            move |this, cx, out| {
+                this.gpu.gate_busy = false;
+                let (mode, ok) = out
+                    .split_once('|')
+                    .map(|(a, b)| (a.to_string(), b == "true"))
+                    .unwrap_or_default();
+                this.gpu.gate_mode = mode;
+                this.gpu.gate_status = if ok {
+                    String::new()
+                } else {
+                    "Gate switch failed.".to_string()
+                };
+                this.gpu.refresh(false);
+                this.sliders_dirty = true;
+                if ok && needs_battery_gate_confirm {
+                    let holders = this.gpu.holders.clone();
+                    this.open_gate_confirm_dialog(holders, Vec::new(), cx);
+                }
+            },
+        );
+    }
+
     pub fn apply_usbc_toggle_bg(&mut self, on: bool, cx: &mut Context<Self>) {
         if on
             && !self
@@ -1171,38 +1237,15 @@ impl CenterApp {
                 .get_bool("usbc_power_budget_disclaimer_accepted")
                 .unwrap_or(false)
         {
-            if !self.gpu.usbc_armed {
-                self.gpu.usbc_armed = true;
-                cx.notify();
-                return;
-            }
-            let patch = vec![
-                (
-                    "usbc_power_budget_disclaimer_accepted".to_string(),
-                    JsonValue::Bool(true),
-                ),
-                (
-                    "usbc_power_budget_enabled".to_string(),
-                    JsonValue::Bool(true),
-                ),
-            ];
-            self.gpu.patch_local(&patch);
-            self.gpu.usbc_on = true;
-            self.gpu.usbc_armed = false;
-            cx.notify();
-            run_background(
+            self.gpu.usbc_on = false;
+            self.open_confirm_dialog(
+                crate::overlays::USBC_DISCLAIMER_TITLE,
+                "Hardware Notice",
+                Tone::Warning,
+                crate::overlays::USBC_DISCLAIMER_TEXT,
+                "I Understand, Enable",
+                crate::overlays::ConfirmAction::UsbcDisclaimer,
                 cx,
-                move || {
-                    let rpc_patch: Vec<(&str, JsonValue)> =
-                        patch.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
-                    let _ = ipc::patch_config(&rpc_patch);
-                    let _ = ipc::usbc_apply();
-                    String::new()
-                },
-                |this, _cx, _out| {
-                    this.gpu.refresh(false);
-                    this.sliders_dirty = true;
-                },
             );
             return;
         }
@@ -1212,7 +1255,6 @@ impl CenterApp {
         )];
         self.gpu.patch_local(&patch);
         self.gpu.usbc_on = on;
-        self.gpu.usbc_armed = false;
         cx.notify();
         run_background(
             cx,
@@ -1225,6 +1267,36 @@ impl CenterApp {
             },
             |this, _cx, _out| {
                 this.gpu.refresh(false);
+            },
+        );
+    }
+
+    pub fn confirm_usbc_disclaimer(&mut self, cx: &mut Context<Self>) {
+        let patch = vec![
+            (
+                "usbc_power_budget_disclaimer_accepted".to_string(),
+                JsonValue::Bool(true),
+            ),
+            (
+                "usbc_power_budget_enabled".to_string(),
+                JsonValue::Bool(true),
+            ),
+        ];
+        self.gpu.patch_local(&patch);
+        self.gpu.usbc_on = true;
+        cx.notify();
+        run_background(
+            cx,
+            move || {
+                let rpc_patch: Vec<(&str, JsonValue)> =
+                    patch.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+                let _ = ipc::patch_config(&rpc_patch);
+                let _ = ipc::usbc_apply();
+                String::new()
+            },
+            |this, _cx, _out| {
+                this.gpu.refresh(false);
+                this.sliders_dirty = true;
             },
         );
     }
@@ -1825,56 +1897,7 @@ impl CenterApp {
                     &t,
                     move |key, _window, app| {
                         let _ = entity_gate.update(app, |this, cx| {
-                            if let Some((mode, gated_now, accept_disclaimer)) =
-                                this.gpu.prepare_gate_mode(key)
-                            {
-                                cx.notify();
-                                run_background(
-                                    cx,
-                                    move || {
-                                        let mut patch = vec![(
-                                            "dgpu_power_mode",
-                                            JsonValue::Str(mode.clone()),
-                                        )];
-                                        if accept_disclaimer {
-                                            patch.push((
-                                                "dgpu_gate_disclaimer_accepted",
-                                                JsonValue::Bool(true),
-                                            ));
-                                        }
-                                        let ok = ipc::patch_config(&patch)
-                                            .map(|v| v.get_bool("ok") == Some(true))
-                                            .unwrap_or(false);
-                                        if ok {
-                                            if mode == "optimus" && gated_now {
-                                                let _ = ipc::gpu_gate_on();
-                                            } else if mode == "optimus" {
-                                                let _ = ipc::gpu_gate_cancel();
-                                            }
-                                            format!("{mode}|true")
-                                        } else {
-                                            format!("{mode}|false")
-                                        }
-                                    },
-                                    |this, _cx, out| {
-                                        this.gpu.gate_busy = false;
-                                        let (mode, ok) = out
-                                            .split_once('|')
-                                            .map(|(a, b)| (a.to_string(), b == "true"))
-                                            .unwrap_or_default();
-                                        this.gpu.gate_mode = mode;
-                                        this.gpu.gate_status = if ok {
-                                            String::new()
-                                        } else {
-                                            "Gate switch failed.".to_string()
-                                        };
-                                        this.gpu.refresh(false);
-                                        this.sliders_dirty = true;
-                                    },
-                                );
-                            } else {
-                                cx.notify();
-                            }
+                            this.request_gate_mode(key, cx);
                         });
                     },
                 ));
@@ -1987,11 +2010,7 @@ impl CenterApp {
                                         .text_size(px(13.0))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(rgb(t.text_primary))
-                                        .child(if s.usbc_armed {
-                                            "Click again to accept USB-C disclaimer"
-                                        } else {
-                                            "Enable USB-C PD Power Budget"
-                                        }),
+                                        .child("Enable USB-C PD Power Budget"),
                                 )
                                 .child(
                                     div()
