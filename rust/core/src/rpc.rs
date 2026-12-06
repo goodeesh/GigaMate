@@ -1097,6 +1097,7 @@ pub(crate) fn handle_rpc(rt: &mut Runtime, cmd: &str, payload: &JsonValue) -> St
                 let _ = config_store::patch_config(patch);
                 rt.reload_config();
                 rt.reconcile_lights_off();
+                rt.reconcile_idle_dim();
                 rt.reconcile_charge_limit(false);
                 rt.sync_ecores();
                 ok_response(vec![])

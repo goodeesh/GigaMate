@@ -563,6 +563,22 @@ impl Runtime {
         self.apply_backlight(action);
     }
 
+    /// Restore an idle-dimmed backlight immediately when `idle_off_enabled` is
+    /// turned off or `idle_keep_on_ac` is turned on while on AC (unless the
+    /// daily lights-off window is currently holding it off).
+    pub(crate) fn reconcile_idle_dim(&mut self) {
+        if !self.backlight.dimmed || self.backlight.lights_off {
+            return;
+        }
+        let idle_enabled = cfg_bool(&self.cfg, "idle_off_enabled", false);
+        let keep_on_ac = cfg_bool(&self.cfg, "idle_keep_on_ac", false);
+        let on_ac = world::ac_online();
+        if !idle_enabled || (keep_on_ac && on_ac) {
+            let action = backlight::on_active(&mut self.backlight, &self.cfg);
+            self.apply_backlight(action);
+        }
+    }
+
     /// `hardware.apply_hardware_settings`: profile, charge cap and keyboard,
     /// with independent error domains (each block is best-effort).
     pub(crate) fn apply_hardware(&mut self, force_keyboard: bool) {
