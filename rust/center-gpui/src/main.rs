@@ -22,7 +22,7 @@ use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    div, prelude::*, px, rgb, size, svg, App, Bounds, ClickEvent, Context, Entity, FontWeight,
+    div, prelude::*, px, rgb, size, App, Bounds, ClickEvent, Context, Entity, FontWeight,
     SharedString, TitlebarOptions, Window, WindowAppearance, WindowBounds, WindowControlArea,
     WindowDecorations, WindowOptions,
 };
@@ -853,7 +853,6 @@ impl CenterApp {
             .child(
                 div()
                     .id("sidebar-logo")
-                    .relative()
                     .flex()
                     .items_center()
                     .justify_center()
@@ -861,31 +860,12 @@ impl CenterApp {
                     .h(px(42.0))
                     .mb(px(8.0))
                     .rounded(px(10.0))
-                    .bg(rgb(0x16161C))
-                    .border_1()
-                    .border_color(rgb(t.outline_variant))
                     .cursor_pointer()
                     .hover(move |s| s.bg(rgb(hover_bg)))
                     .on_click(cx.listener(|this, _e: &ClickEvent, _window, cx| {
                         this.select_page(0, cx);
                     }))
-                    .child(
-                        svg()
-                            .path("icons/brand_g.svg")
-                            .w(px(24.0))
-                            .h(px(24.0))
-                            .text_color(rgb(0xFAFAFA)),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .bottom(px(6.0))
-                            .right(px(6.0))
-                            .w(px(6.0))
-                            .h(px(6.0))
-                            .rounded_full()
-                            .bg(rgb(t.primary)),
-                    ),
+                    .child(gpui::img("gigamate.svg").w(px(42.0)).h(px(42.0))),
             )
             // 6 vertical icon+label nav buttons (58px height).
             .children(NAV_ITEMS.iter().enumerate().map(|(i, (_key, label, icon_path))| {
