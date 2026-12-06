@@ -67,7 +67,7 @@ pub struct CenterApp {
     pub app_picker_search_input: Entity<InputState>,
     pub app_picker_custom_input: Entity<InputState>,
     pub dark: bool,
-    kit_dark: Option<bool>,
+    kit_dark: Option<(bool, Option<i64>)>,
     window_appearance: WindowAppearance,
     pub sliders_dirty: bool,
     syncing_sliders: bool,
@@ -81,7 +81,7 @@ impl CenterApp {
             WindowAppearance::Light | WindowAppearance::VibrantLight
         );
         let mut kit_dark = None;
-        theme::sync_gpui_component_theme(dark, &mut kit_dark, cx);
+        theme::sync_gpui_component_theme(dark, None, &mut kit_dark, cx);
 
         cx.observe_window_appearance(window, |this, window, cx| {
             this.window_appearance = window.appearance();
@@ -472,7 +472,8 @@ impl CenterApp {
             ),
         };
         self.dark = want_dark;
-        theme::sync_gpui_component_theme(want_dark, &mut self.kit_dark, cx);
+        let active_pid = self.dashboard.active.filter(|&pid| pid >= 0);
+        theme::sync_gpui_component_theme(want_dark, active_pid, &mut self.kit_dark, cx);
     }
 
     /// Active Aero Instrument design tokens, tinted by the active ACPI profile.

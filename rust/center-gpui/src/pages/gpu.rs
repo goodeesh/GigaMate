@@ -2145,7 +2145,7 @@ impl CenterApp {
                     div()
                         .text_size(px(18.0))
                         .font_weight(FontWeight::BOLD)
-                        .text_color(rgb(t.primary))
+                        .text_color(rgb(t.text_primary))
                         .child(format!("+{} MHz", s.uv)),
                 )
                 .child(Slider::new(&self.gpu_uv_slider).disabled(!live))

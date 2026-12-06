@@ -266,50 +266,83 @@ fn blend(base: u32, target: u32, t: f32) -> u32 {
     (mix(16) << 16) | (mix(8) << 8) | mix(0)
 }
 
-/// Synchronize `gpui_component::Theme` only when the effective dark/light mode
-/// actually changes. Call from event handlers / appearance observers, never
-/// inside `Render::render`.
-pub fn sync_gpui_component_theme(dark: bool, last_dark: &mut Option<bool>, cx: &mut App) {
-    if *last_dark == Some(dark) {
+/// Synchronize `gpui_component::Theme` whenever dark/light mode or active
+/// profile accent changes. Call from event handlers / appearance observers,
+/// never inside `Render::render`.
+pub fn sync_gpui_component_theme(
+    dark: bool,
+    profile_id: Option<i64>,
+    last_key: &mut Option<(bool, Option<i64>)>,
+    cx: &mut App,
+) {
+    let key = (dark, profile_id);
+    if *last_key == Some(key) {
         return;
     }
-    gpui_component::Theme::change(
-        if dark {
-            gpui_component::ThemeMode::Dark
-        } else {
-            gpui_component::ThemeMode::Light
-        },
-        None,
-        cx,
-    );
-    let t = ThemeTokens::for_mode(dark);
+    if last_key.map(|(d, _)| d) != Some(dark) {
+        gpui_component::Theme::change(
+            if dark {
+                gpui_component::ThemeMode::Dark
+            } else {
+                gpui_component::ThemeMode::Light
+            },
+            None,
+            cx,
+        );
+    }
+    let t = ThemeTokens::for_mode(dark).with_profile_accent(profile_id);
     let hsla = |hex: u32| -> gpui::Hsla { gpui::rgb(hex).into() };
-    let c = &mut gpui_component::Theme::global_mut(cx).colors;
-    c.primary = hsla(t.primary);
-    c.primary_hover = hsla(t.accent_cta_hover);
-    c.primary_active = hsla(t.accent_cta_pressed);
-    c.primary_foreground = hsla(t.on_primary);
-    c.button_primary = hsla(t.accent_cta);
-    c.button_primary_hover = hsla(t.accent_cta_hover);
-    c.button_primary_active = hsla(t.accent_cta_pressed);
-    c.button_primary_foreground = hsla(t.on_accent_cta);
-    c.slider_bar = hsla(t.primary);
-    c.slider_thumb = hsla(t.primary);
-    c.switch = hsla(t.surface_container_highest);
-    c.switch_thumb = hsla(0xFFFFFF);
-    c.accent = hsla(t.primary_container);
-    c.accent_foreground = hsla(t.on_primary_container);
-    c.ring = hsla(t.primary);
-    c.border = hsla(t.outline_variant);
-    c.input = hsla(t.outline);
-    c.secondary = hsla(t.surface_container_high);
-    c.secondary_hover = hsla(t.surface_container_highest);
-    c.secondary_foreground = hsla(t.text_primary);
-    c.background = hsla(t.surface);
-    c.foreground = hsla(t.text_primary);
-    c.muted = hsla(t.surface_container_high);
-    c.muted_foreground = hsla(t.text_muted);
-    *last_dark = Some(dark);
+    let theme = gpui_component::Theme::global_mut(cx);
+    macro_rules! apply_palette {
+        ($c:expr) => {
+            $c.primary = hsla(t.primary);
+            $c.primary_hover = hsla(t.accent_cta_hover);
+            $c.primary_active = hsla(t.accent_cta_pressed);
+            $c.primary_foreground = hsla(t.on_primary);
+            $c.button_primary = hsla(t.accent_cta);
+            $c.button_primary_hover = hsla(t.accent_cta_hover);
+            $c.button_primary_active = hsla(t.accent_cta_pressed);
+            $c.button_primary_foreground = hsla(t.on_accent_cta);
+            $c.slider_bar = hsla(t.primary);
+            $c.slider_thumb = hsla(t.primary);
+            $c.switch = hsla(t.surface_container_highest);
+            $c.switch_thumb = hsla(0xFFFFFF);
+            $c.accent = hsla(t.primary_container);
+            $c.accent_foreground = hsla(t.on_primary_container);
+            $c.ring = hsla(t.primary);
+            $c.border = hsla(t.outline_variant);
+            $c.input = hsla(t.outline);
+            $c.secondary = hsla(t.surface_container_high);
+            $c.secondary_hover = hsla(t.surface_container_highest);
+            $c.secondary_foreground = hsla(t.text_primary);
+            $c.background = hsla(t.surface);
+            $c.foreground = hsla(t.text_primary);
+            $c.muted = hsla(t.surface_container_high);
+            $c.muted_foreground = hsla(t.text_muted);
+        };
+    }
+    apply_palette!(theme.colors);
+    theme.tokens.primary = hsla(t.primary).into();
+    theme.tokens.primary_hover = hsla(t.accent_cta_hover).into();
+    theme.tokens.primary_active = hsla(t.accent_cta_pressed).into();
+    theme.tokens.primary_foreground = hsla(t.on_primary).into();
+    theme.tokens.slider_bar = hsla(t.primary).into();
+    theme.tokens.slider_thumb = hsla(t.primary).into();
+    theme.tokens.switch = hsla(t.surface_container_highest).into();
+    theme.tokens.switch_thumb = hsla(0xFFFFFF).into();
+    theme.tokens.accent = hsla(t.primary_container).into();
+    theme.tokens.accent_foreground = hsla(t.on_primary_container).into();
+    theme.tokens.ring = hsla(t.primary).into();
+    theme.tokens.border = hsla(t.outline_variant).into();
+    theme.tokens.input = hsla(t.outline).into();
+    theme.tokens.secondary = hsla(t.surface_container_high).into();
+    theme.tokens.secondary_hover = hsla(t.surface_container_highest).into();
+    theme.tokens.secondary_foreground = hsla(t.text_primary).into();
+    theme.tokens.background = hsla(t.surface).into();
+    theme.tokens.foreground = hsla(t.text_primary).into();
+    theme.tokens.muted = hsla(t.surface_container_high).into();
+    theme.tokens.muted_foreground = hsla(t.text_muted).into();
+    *last_key = Some(key);
 }
 
 /// Legacy flat palette kept for source compatibility with existing page views
