@@ -562,28 +562,47 @@ impl SettingsState {
         Ok(())
     }
 
-    fn binding_label(&self, action: &str, _default_key: &str) -> String {
+    fn desktop_shortcuts_for(&self, action: &str) -> Vec<String> {
+        let mut out = Vec::new();
         if let Some(JsonValue::Object(pairs)) = self.config.get("desktop_shortcuts") {
             for (k, v) in pairs {
                 if k == action {
-                    if let JsonValue::Str(combo) = v {
-                        if !combo.trim().is_empty() {
-                            return format!("Shortcut: {combo}");
+                    match v {
+                        JsonValue::Array(items) => {
+                            for item in items {
+                                if let JsonValue::Str(s) = item {
+                                    let trimmed = s.trim();
+                                    if !trimmed.is_empty() {
+                                        out.push(trimmed.to_string());
+                                    }
+                                }
+                            }
                         }
+                        JsonValue::Str(s) => {
+                            let trimmed = s.trim();
+                            if !trimmed.is_empty() {
+                                out.push(trimmed.to_string());
+                            }
+                        }
+                        _ => {}
                     }
                 }
             }
         }
+        out
+    }
+
+    fn binding_label(&self, action: &str, _default_key: &str) -> String {
         if let Some(JsonValue::Object(pairs)) = self.config.get("custom_hotkeys") {
             for (k, v) in pairs {
                 if k == action {
                     if let Some(name) = v.get_str("key_name") {
-                        return format!("Custom: {name}");
+                        return format!("Laptop key: Custom: {name}");
                     }
                 }
             }
         }
-        "Default (laptop hardware key)".to_string()
+        "Laptop key: Default (hardware)".to_string()
     }
 
     /// The 5 diagnostic chips, cf. `_populate_diag_chips`.
@@ -826,7 +845,7 @@ impl CenterApp {
     }
 
     /// Save the recorded desktop shortcut into `config["desktop_shortcuts"]`
-    /// and register it with KDE Plasma / GNOME off the UI thread.
+    /// and register all active shortcuts for the action with KDE Plasma / GNOME.
     pub fn save_and_register_shortcut(&mut self, cx: &mut Context<Self>) {
         let Some(combo) = self.overlays.shortcut_recorder.recorded.clone() else {
             return;
@@ -837,12 +856,20 @@ impl CenterApp {
 
         self.overlays.shortcut_recorder.open = false;
 
+        let mut combos = self.settings.desktop_shortcuts_for(&action);
+        if !combos.contains(&combo) {
+            combos.push(combo.clone());
+        }
+
         let mut desktop_sc = match self.settings.config.get("desktop_shortcuts") {
             Some(JsonValue::Object(pairs)) => pairs.clone(),
             _ => Vec::new(),
         };
         desktop_sc.retain(|(k, _)| k != &action);
-        desktop_sc.push((action.clone(), JsonValue::Str(combo.clone())));
+        desktop_sc.push((
+            action.clone(),
+            JsonValue::Array(combos.iter().cloned().map(JsonValue::Str).collect()),
+        ));
         let updated = JsonValue::Object(desktop_sc);
         set_cfg_key(&mut self.settings.config, "desktop_shortcuts", updated.clone());
         self.settings.shortcut_status = format!("Registering {combo} for {title}…");
@@ -852,7 +879,50 @@ impl CenterApp {
 
         run_background(
             cx,
-            move || register_desktop_shortcut(&action, &title, &cmd, &combo),
+            move || register_desktop_shortcuts_list(&action, &title, &cmd, &combos),
+            |this, _cx, msg| {
+                this.settings.shortcut_status = msg;
+            },
+        );
+    }
+
+    /// Remove a single desktop shortcut combo from `config["desktop_shortcuts"]`
+    /// and re-register the remaining shortcuts (or unregister if empty).
+    pub fn remove_desktop_shortcut(
+        &mut self,
+        action: &str,
+        title: &str,
+        cmd: &str,
+        combo: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let mut combos = self.settings.desktop_shortcuts_for(action);
+        combos.retain(|c| c != combo);
+
+        let mut desktop_sc = match self.settings.config.get("desktop_shortcuts") {
+            Some(JsonValue::Object(pairs)) => pairs.clone(),
+            _ => Vec::new(),
+        };
+        desktop_sc.retain(|(k, _)| k != action);
+        if !combos.is_empty() {
+            desktop_sc.push((
+                action.to_string(),
+                JsonValue::Array(combos.iter().cloned().map(JsonValue::Str).collect()),
+            ));
+        }
+        let updated = JsonValue::Object(desktop_sc);
+        set_cfg_key(&mut self.settings.config, "desktop_shortcuts", updated.clone());
+        self.settings.shortcut_status = format!("Removing {combo} for {title}…");
+        cx.notify();
+
+        Self::settings_patch_bg(cx, vec![("desktop_shortcuts".to_string(), updated)]);
+
+        let action = action.to_string();
+        let title = title.to_string();
+        let cmd = cmd.to_string();
+        run_background(
+            cx,
+            move || register_desktop_shortcuts_list(&action, &title, &cmd, &combos),
             |this, _cx, msg| {
                 this.settings.shortcut_status = msg;
             },
@@ -1131,9 +1201,11 @@ impl CenterApp {
             for (i, (action, title, default_key)) in SHORTCUT_ACTIONS.iter().enumerate() {
                 let action = action.to_string();
                 let binding = s.binding_label(&action, default_key);
+                let active_shortcuts = s.desktop_shortcuts_for(&action);
                 let act_rec = action.clone();
                 let act_rst = action.clone();
                 let title_rec = (*title).to_string();
+                let title_rst = (*title).to_string();
                 let cmd = match action.as_str() {
                     "open_center" => "gigamate center",
                     "mode_switch" => "gigamate profile next",
@@ -1142,6 +1214,7 @@ impl CenterApp {
                 }
                 .to_string();
                 let cmd_rec = cmd.clone();
+                let cmd_rst = cmd.clone();
 
                 body = body.child(
                     div()
@@ -1185,7 +1258,7 @@ impl CenterApp {
                                         .gap_2()
                                         .child(ui::action_button(
                                             ("rec", i),
-                                            "Record Shortcut",
+                                            "Add Shortcut",
                                             ButtonVariant::Secondary,
                                             busy.is_some(),
                                             &t,
@@ -1267,11 +1340,78 @@ impl CenterApp {
                                                             ),
                                                         ],
                                                     );
+                                                    let act_unreg = act_rst.clone();
+                                                    let title_unreg = title_rst.clone();
+                                                    let cmd_unreg = cmd_rst.clone();
+                                                    run_background(
+                                                        cx,
+                                                        move || {
+                                                            register_desktop_shortcuts_list(
+                                                                &act_unreg,
+                                                                &title_unreg,
+                                                                &cmd_unreg,
+                                                                &[],
+                                                            )
+                                                        },
+                                                        |this, _cx, msg| {
+                                                            this.settings.shortcut_status = msg;
+                                                        },
+                                                    );
                                                 },
                                             ),
                                         )),
                                 ),
                         )
+                        .when(!active_shortcuts.is_empty(), |d| {
+                            let mut row = div().flex().flex_row().flex_wrap().gap_1();
+                            for (j, combo) in active_shortcuts.iter().enumerate() {
+                                let act_rm = action.clone();
+                                let title_rm = (*title).to_string();
+                                let cmd_rm = cmd.clone();
+                                let combo_rm = combo.clone();
+                                row = row.child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap_1()
+                                        .px(px(8.0))
+                                        .py(px(3.0))
+                                        .rounded(px(6.0))
+                                        .bg(rgb(t.surface_container))
+                                        .border_1()
+                                        .border_color(rgb(t.outline_variant))
+                                        .child(
+                                            ui::mono()
+                                                .text_size(px(11.0))
+                                                .text_color(rgb(t.text_primary))
+                                                .child(combo.clone()),
+                                        )
+                                        .child(
+                                            div()
+                                                .id(("rm_sc", i * 100 + j))
+                                                .cursor_pointer()
+                                                .px(px(3.0))
+                                                .text_size(px(12.0))
+                                                .text_color(rgb(t.text_secondary))
+                                                .hover(|s| s.text_color(rgb(t.text_primary)))
+                                                .child("×")
+                                                .on_click(cx.listener(
+                                                    move |this, _e: &ClickEvent, _window, cx| {
+                                                        this.remove_desktop_shortcut(
+                                                            &act_rm,
+                                                            &title_rm,
+                                                            &cmd_rm,
+                                                            &combo_rm,
+                                                            cx,
+                                                        );
+                                                    },
+                                                )),
+                                        ),
+                                );
+                            }
+                            d.child(row)
+                        })
                         .child(
                             div()
                                 .flex()
@@ -1753,8 +1893,13 @@ fn kde_to_gnome_accel(combo: &str) -> String {
     out
 }
 
-/// Register a desktop shortcut with KDE Plasma 6/5 or GNOME.
-fn register_desktop_shortcut(action: &str, title: &str, cmd: &str, combo: &str) -> String {
+/// Register (or unregister if empty) a list of desktop shortcuts with KDE Plasma 6/5 or GNOME.
+fn register_desktop_shortcuts_list(
+    action: &str,
+    title: &str,
+    cmd: &str,
+    combos: &[String],
+) -> String {
     use std::path::PathBuf;
     use std::process::Command;
 
@@ -1782,23 +1927,48 @@ fn register_desktop_shortcut(action: &str, title: &str, cmd: &str, combo: &str) 
     if let Some((kw, kbs)) = kde_write {
         if desktop.contains("KDE") || !desktop.contains("GNOME") {
             let home = std::env::var("HOME").unwrap_or_default();
+            let desktop_file = format!("gigamate-{action}.desktop");
+
+            if combos.is_empty() {
+                let _ = Command::new("busctl")
+                    .args([
+                        "--user",
+                        "call",
+                        "org.kde.kglobalaccel",
+                        "/kglobalaccel",
+                        "org.kde.KGlobalAccel",
+                        "unregister",
+                        "ss",
+                        &desktop_file,
+                        "_launch",
+                    ])
+                    .status();
+                if !home.is_empty() {
+                    let desktop_path = PathBuf::from(&home)
+                        .join(".local/share/applications")
+                        .join(&desktop_file);
+                    let _ = std::fs::remove_file(&desktop_path);
+                }
+                return format!("Cleared shortcuts for {title}");
+            }
+
+            let joined = combos.join("\t");
             if home.is_empty() {
-                return format!("Saved {combo} for {title} (HOME not set)");
+                return format!("Saved {joined} for {title} (HOME not set)");
             }
             let apps_dir = PathBuf::from(&home).join(".local/share/applications");
             if let Err(e) = std::fs::create_dir_all(&apps_dir) {
-                return format!("Saved {combo}, but failed to create applications dir: {e}");
+                return format!("Saved {joined}, but failed to create applications dir: {e}");
             }
-            let desktop_file = format!("gigamate-{action}.desktop");
             let desktop_path = apps_dir.join(&desktop_file);
             let contents = format!(
                 "[Desktop Entry]\nType=Application\nName=GigaMate: {title}\nExec={cmd}\nNoDisplay=true\nStartupNotify=false\nX-KDE-GlobalAccel-CommandShortcut=true\n"
             );
             if let Err(e) = std::fs::write(&desktop_path, contents) {
-                return format!("Saved {combo}, but failed to write {desktop_file}: {e}");
+                return format!("Saved {joined}, but failed to write {desktop_file}: {e}");
             }
 
-            let val = format!("{combo},none,GigaMate: {title}");
+            let val = format!("{joined},none,GigaMate: {title}");
             let status = Command::new(kw)
                 .args([
                     "--file",
@@ -1817,7 +1987,11 @@ fn register_desktop_shortcut(action: &str, title: &str, cmd: &str, combo: &str) 
             let _ = Command::new(kbs).status();
 
             // Activate immediately in Plasma 6 / KWin Wayland's in-memory kglobalaccel.
-            if let Some(qt_key) = combo_to_qt_keycode(combo) {
+            let qt_keys: Vec<String> = combos
+                .iter()
+                .filter_map(|c| combo_to_qt_keycode(c).map(|k| k.to_string()))
+                .collect();
+            if !qt_keys.is_empty() {
                 let friendly = format!("GigaMate: {title}");
                 let _ = Command::new("busctl")
                     .args([
@@ -1848,35 +2022,41 @@ fn register_desktop_shortcut(action: &str, title: &str, cmd: &str, combo: &str) 
                         title,
                     ])
                     .status();
-                let key_str = qt_key.to_string();
-                let _ = Command::new("busctl")
-                    .args([
-                        "--user",
-                        "call",
-                        "org.kde.kglobalaccel",
-                        "/kglobalaccel",
-                        "org.kde.KGlobalAccel",
-                        "setShortcut",
-                        "asaiu",
-                        "4",
-                        &desktop_file,
-                        "_launch",
-                        &friendly,
-                        title,
-                        "1",
-                        &key_str,
-                        "3", // SetPresent (1) | NoAutoloading (2)
-                    ])
-                    .status();
+                let len_str = qt_keys.len().to_string();
+                let mut args = vec![
+                    "--user",
+                    "call",
+                    "org.kde.kglobalaccel",
+                    "/kglobalaccel",
+                    "org.kde.KGlobalAccel",
+                    "setShortcut",
+                    "asaiu",
+                    "4",
+                    &desktop_file,
+                    "_launch",
+                    &friendly,
+                    title,
+                    &len_str,
+                ];
+                for k in &qt_keys {
+                    args.push(k.as_str());
+                }
+                args.push("3"); // SetPresent (1) | NoAutoloading (2)
+                let _ = Command::new("busctl").args(&args).status();
             }
 
+            let summary = combos.join(", ");
             return match status {
-                Ok(s) if s.success() => format!("Registered {combo} for {title}"),
-                Ok(s) => format!("Saved {combo}, but {kw} exited with {s}"),
-                Err(e) => format!("Saved {combo}, but failed to run {kw}: {e}"),
+                Ok(s) if s.success() => format!("Registered {summary} for {title}"),
+                Ok(s) => format!("Saved {summary}, but {kw} exited with {s}"),
+                Err(e) => format!("Saved {summary}, but failed to run {kw}: {e}"),
             };
         }
     }
+
+    let Some(combo) = combos.first() else {
+        return format!("Cleared shortcuts for {title}");
+    };
 
     // GNOME
     if has_tool("gsettings") {
@@ -2009,7 +2189,7 @@ mod tests {
         let s = bare_state();
         assert_eq!(
             s.binding_label("open_center", "Meta+G"),
-            "Default (laptop hardware key)"
+            "Laptop key: Default (hardware)"
         );
     }
 }
