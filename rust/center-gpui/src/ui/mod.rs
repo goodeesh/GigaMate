@@ -27,6 +27,10 @@ pub fn mono() -> Div {
 /// Aero Instrument card surface: `surface_container`, 1px `outline_variant`,
 /// 14px radius, 16px padding.
 pub fn card(t: &ThemeTokens) -> Div {
+    let card_bg = Hsla {
+        a: if t.dark { 0.82 } else { 0.86 },
+        ..Hsla::from(rgb(t.surface_container))
+    };
     div()
         .flex()
         .flex_col()
@@ -35,7 +39,7 @@ pub fn card(t: &ThemeTokens) -> Div {
         .gap_3()
         .p(px(16.0))
         .rounded(px(14.0))
-        .bg(rgb(t.surface_container))
+        .bg(card_bg)
         .border_1()
         .border_color(rgb(t.outline_variant))
 }
@@ -108,6 +112,10 @@ pub fn sub_group(active: bool, t: &ThemeTokens) -> Div {
 /// Card / section title heading rendered as a full-bleed elevated header band
 /// inside `ui::card` (16px card padding, 14px radius -> 13px inner top radius).
 pub fn section_title(title: impl Into<SharedString>, t: &ThemeTokens) -> Div {
+    let header_bg = Hsla {
+        a: if t.dark { 0.72 } else { 0.78 },
+        ..Hsla::from(rgb(t.surface_container_high))
+    };
     div()
         .flex()
         .flex_row()
@@ -119,7 +127,7 @@ pub fn section_title(title: impl Into<SharedString>, t: &ThemeTokens) -> Div {
         .px(px(16.0))
         .py(px(11.0))
         .rounded_t(px(13.0))
-        .bg(rgb(t.surface_container_high))
+        .bg(header_bg)
         .border_b_1()
         .border_color(rgb(t.outline_variant))
         .child(
@@ -145,6 +153,10 @@ pub fn section_title_row(
     trailing: impl IntoElement,
     t: &ThemeTokens,
 ) -> Div {
+    let header_bg = Hsla {
+        a: if t.dark { 0.72 } else { 0.78 },
+        ..Hsla::from(rgb(t.surface_container_high))
+    };
     div()
         .flex()
         .flex_row()
@@ -157,7 +169,7 @@ pub fn section_title_row(
         .px(px(16.0))
         .py(px(11.0))
         .rounded_t(px(13.0))
-        .bg(rgb(t.surface_container_high))
+        .bg(header_bg)
         .border_b_1()
         .border_color(rgb(t.outline_variant))
         .child(

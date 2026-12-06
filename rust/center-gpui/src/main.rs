@@ -1236,7 +1236,7 @@ impl CenterApp {
         let top_tint: gpui::Hsla = rgb(t.primary).into();
         let base_bg: gpui::Hsla = rgb(t.surface).into();
         let ambient_top = gpui::Hsla {
-            a: if t.dark { 0.07 } else { 0.05 },
+            a: if t.dark { 0.09 } else { 0.07 },
             ..top_tint
         };
         div()
@@ -1249,7 +1249,7 @@ impl CenterApp {
             .bg(gpui::linear_gradient(
                 180.0,
                 gpui::linear_color_stop(ambient_top, 0.0),
-                gpui::linear_color_stop(base_bg, 0.55),
+                gpui::linear_color_stop(base_bg, 0.70),
             ))
             .child(content)
     }
