@@ -1530,7 +1530,7 @@ impl CenterApp {
                         )
                         .child(
                             div()
-                                .w(px(200.0))
+                                .w(px(148.0))
                                 .child(Select::new(&self.auto_ac_profile_select)),
                         ),
                 )
@@ -1550,7 +1550,7 @@ impl CenterApp {
                         )
                         .child(
                             div()
-                                .w(px(200.0))
+                                .w(px(148.0))
                                 .child(Select::new(&self.auto_bat_profile_select)),
                         ),
                 );
@@ -1766,7 +1766,7 @@ impl CenterApp {
                             .gap_2()
                             .child(
                                 div()
-                                    .w(px(200.0))
+                                    .w(px(148.0))
                                     .child(Select::new(&self.auto_game_profile_select)),
                             )
                             .child(ui::action_button(
@@ -1887,7 +1887,7 @@ impl CenterApp {
                     )
                     .child(
                         div()
-                            .w(px(200.0))
+                            .w(px(148.0))
                             .child(Select::new(&self.auto_idle_timeout_select)),
                     ),
                 self.is_section_highlighted("idle_sleep"),

@@ -1452,7 +1452,7 @@ impl CenterApp {
                     )
                     .child(
                         div()
-                            .w(px(200.0))
+                            .w(px(148.0))
                             .child(Select::new(&self.gpu_cpu_profile_select)),
                     );
 
