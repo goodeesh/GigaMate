@@ -108,6 +108,48 @@ pub fn section_title(title: impl Into<SharedString>, t: &ThemeTokens) -> Div {
         )
 }
 
+/// Full-width card header with accent bar, title, right-aligned trailing element,
+/// and a single edge-to-edge bottom divider.
+pub fn section_title_row(
+    title: impl Into<SharedString>,
+    trailing: impl IntoElement,
+    t: &ThemeTokens,
+) -> Div {
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap_3()
+        .w_full()
+        .pb(px(10.0))
+        .mb(px(2.0))
+        .border_b_1()
+        .border_color(rgb(t.outline_variant))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .w(px(3.0))
+                        .h(px(14.0))
+                        .rounded(px(999.0))
+                        .bg(rgb(t.primary)),
+                )
+                .child(
+                    div()
+                        .text_size(px(14.5))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(rgb(t.text_primary))
+                        .child(title.into()),
+                ),
+        )
+        .child(trailing)
+}
+
 /// Page title + subtitle header block.
 pub fn page_header(
     title: impl Into<SharedString>,

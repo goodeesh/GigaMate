@@ -785,16 +785,6 @@ fn format_doctor_report(res: &JsonValue) -> String {
     lines.join("\n")
 }
 
-fn kv_row(label: String, value: String, p: crate::Palette) -> impl IntoElement {
-    div()
-        .flex()
-        .flex_row()
-        .justify_between()
-        .py_1()
-        .child(div().text_color(rgb(p.sub)).child(label))
-        .child(div().text_color(rgb(p.text)).child(value))
-}
-
 fn set_cfg_key(obj: &mut JsonValue, key: &str, val: JsonValue) {
     if let JsonValue::Object(entries) = obj {
         if let Some((_, v)) = entries.iter_mut().find(|(k, _)| k == key) {
@@ -1216,101 +1206,146 @@ impl CenterApp {
             };
 
             let mut body = ui::card(&t)
+                .child(ui::section_title_row(
+                    "BACKGROUND DAEMON & DRIVER",
+                    ui::status_pill(
+                        if s.service_ok {
+                            "gigamate.service · Active"
+                        } else {
+                            "gigamate.service · Inactive"
+                        },
+                        if s.service_ok {
+                            Tone::Success
+                        } else {
+                            Tone::Error
+                        },
+                        &t,
+                    ),
+                    &t,
+                ))
                 .child(
                     div()
                         .flex()
                         .flex_row()
                         .items_center()
                         .justify_between()
-                        .child(section_header("BACKGROUND DAEMON & DRIVER"))
-                        .child(ui::status_pill(
-                            if s.service_ok {
-                                "gigamate.service · Active"
-                            } else {
-                                "gigamate.service · Inactive"
-                            },
-                            if s.service_ok {
-                                Tone::Success
-                            } else {
-                                Tone::Error
-                            },
-                            &t,
-                        )),
-                )
-                .child(kv_row("Daemon".into(), s.service_line.clone(), p))
-                .child(kv_row(
-                    "Core".into(),
-                    self.core_status.clone().to_string(),
-                    p,
-                ))
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .gap_2()
-                        .child(ui::action_button(
-                            "btn-restart",
-                            if restart_running {
-                                "Restarting…"
-                            } else {
-                                "Restart Daemon"
-                            },
-                            ButtonVariant::Secondary,
-                            busy.is_some(),
-                            &t,
-                            cx.listener(move |this, _e: &ClickEvent, _window, cx| {
-                                if this.settings.busy.is_some() {
-                                    return;
-                                }
-                                this.settings.busy = Some("restart".to_string());
-                                this.settings.action_error = None;
-                                cx.notify();
-                                SettingsState::restart_service_job(cx);
-                            }),
-                        ))
-                        .child(ui::action_button(
-                            "btn-repair",
-                            if repair_running {
-                                "Repairing…"
-                            } else {
-                                "Repair Driver"
-                            },
-                            ButtonVariant::Secondary,
-                            busy.is_some(),
-                            &t,
-                            cx.listener(move |this, _e: &ClickEvent, _window, cx| {
-                                if this.settings.busy.is_some() {
-                                    return;
-                                }
-                                this.settings.busy = Some("repair".to_string());
-                                this.settings.repair_line = None;
-                                cx.notify();
-                                run_background(
-                                    cx,
-                                    || match ipc::repair_status() {
-                                        Ok(v) if v.get_bool("available") == Some(false) => {
-                                            "UNAVAIL".to_string()
-                                        }
-                                        Err(e) => format!("ERR:{e}"),
-                                        _ => "OK".to_string(),
+                        .gap_4()
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap_6()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(2.0))
+                                        .child(
+                                            div()
+                                                .text_size(px(11.0))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(rgb(t.text_muted))
+                                                .child("DAEMON"),
+                                        )
+                                        .child(
+                                            ui::mono()
+                                                .text_size(px(13.0))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(rgb(t.text_primary))
+                                                .child(s.service_line.clone()),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(2.0))
+                                        .child(
+                                            div()
+                                                .text_size(px(11.0))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(rgb(t.text_muted))
+                                                .child("CORE"),
+                                        )
+                                        .child(
+                                            ui::mono()
+                                                .text_size(px(13.0))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(rgb(t.text_primary))
+                                                .child(self.core_status.clone().to_string()),
+                                        ),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .gap_2()
+                                .child(ui::action_button(
+                                    "btn-restart",
+                                    if restart_running {
+                                        "Restarting…"
+                                    } else {
+                                        "Restart Daemon"
                                     },
-                                    |this, cx, out| {
-                                        if out == "UNAVAIL" {
-                                            this.settings.busy = None;
-                                            this.settings.repair_line = Some(
-                                                "Repair helper not installed. In a terminal: sudo dkms install gigamate_acpi/<version> -k $(uname -r) --force && sudo modprobe gigamate_acpi".to_string(),
-                                            );
-                                        } else if let Some(e) = out.strip_prefix("ERR:") {
-                                            this.settings.busy = None;
-                                            this.settings.repair_line =
-                                                Some(format!("repair.status: {e}"));
-                                        } else {
-                                            SettingsState::repair_driver(cx);
+                                    ButtonVariant::Secondary,
+                                    busy.is_some(),
+                                    &t,
+                                    cx.listener(move |this, _e: &ClickEvent, _window, cx| {
+                                        if this.settings.busy.is_some() {
+                                            return;
                                         }
+                                        this.settings.busy = Some("restart".to_string());
+                                        this.settings.action_error = None;
+                                        cx.notify();
+                                        SettingsState::restart_service_job(cx);
+                                    }),
+                                ))
+                                .child(ui::action_button(
+                                    "btn-repair",
+                                    if repair_running {
+                                        "Repairing…"
+                                    } else {
+                                        "Repair Driver"
                                     },
-                                );
-                            }),
-                        )),
+                                    ButtonVariant::Secondary,
+                                    busy.is_some(),
+                                    &t,
+                                    cx.listener(move |this, _e: &ClickEvent, _window, cx| {
+                                        if this.settings.busy.is_some() {
+                                            return;
+                                        }
+                                        this.settings.busy = Some("repair".to_string());
+                                        this.settings.repair_line = None;
+                                        cx.notify();
+                                        run_background(
+                                            cx,
+                                            || match ipc::repair_status() {
+                                                Ok(v) if v.get_bool("available") == Some(false) => {
+                                                    "UNAVAIL".to_string()
+                                                }
+                                                Err(e) => format!("ERR:{e}"),
+                                                _ => "OK".to_string(),
+                                            },
+                                            |this, cx, out| {
+                                                if out == "UNAVAIL" {
+                                                    this.settings.busy = None;
+                                                    this.settings.repair_line = Some(
+                                                        "Repair helper not installed. In a terminal: sudo dkms install gigamate_acpi/<version> -k $(uname -r) --force && sudo modprobe gigamate_acpi".to_string(),
+                                                    );
+                                                } else if let Some(e) = out.strip_prefix("ERR:") {
+                                                    this.settings.busy = None;
+                                                    this.settings.repair_line =
+                                                        Some(format!("repair.status: {e}"));
+                                                } else {
+                                                    SettingsState::repair_driver(cx);
+                                                }
+                                            },
+                                        );
+                                    }),
+                                )),
+                        ),
                 );
 
             if s.repair_broken {
@@ -1442,50 +1477,51 @@ impl CenterApp {
         // ── 6. Hardware Diagnostics & Updates Card ──
         col = col.child(
             ui::card(&t)
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .child(section_header("HARDWARE DIAGNOSTICS & UPDATES"))
-                        .child(ui::action_button(
-                            "btn-doctor",
-                            if s.busy.as_deref() == Some("doctor") {
-                                "Running…"
-                            } else {
-                                "Copy Doctor Report"
-                            },
-                            ButtonVariant::Secondary,
-                            s.busy.is_some(),
-                            &t,
-                            cx.listener(move |this, _e: &ClickEvent, _window, cx| {
-                                if this.settings.busy.is_some() {
-                                    return;
-                                }
-                                this.settings.busy = Some("doctor".to_string());
-                                this.settings.update_line = "Running diagnostics…".to_string();
-                                cx.notify();
-                                SettingsState::copy_doctor_job(cx);
-                            }),
-                        )),
-                )
+                .child(ui::section_title_row(
+                    "HARDWARE DIAGNOSTICS & UPDATES",
+                    ui::action_button(
+                        "btn-doctor",
+                        if s.busy.as_deref() == Some("doctor") {
+                            "Running…"
+                        } else {
+                            "Copy Doctor Report"
+                        },
+                        ButtonVariant::Secondary,
+                        s.busy.is_some(),
+                        &t,
+                        cx.listener(move |this, _e: &ClickEvent, _window, cx| {
+                            if this.settings.busy.is_some() {
+                                return;
+                            }
+                            this.settings.busy = Some("doctor".to_string());
+                            this.settings.update_line = "Running diagnostics…".to_string();
+                            cx.notify();
+                            SettingsState::copy_doctor_job(cx);
+                        }),
+                    ),
+                    &t,
+                ))
                 .child(
                     div().flex().flex_row().flex_wrap().gap_2().children(
                         chips.iter().map(|(title, val, sub)| {
+                            let clean_sub = sub
+                                .trim()
+                                .trim_start_matches('(')
+                                .trim_end_matches(')')
+                                .to_string();
                             ui::metric_tile(&t)
-                                .min_w(px(170.0))
+                                .min_w(px(160.0))
                                 .flex_1()
                                 .child(
                                     div()
-                                        .text_size(px(11.0))
+                                        .text_size(px(10.5))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(rgb(t.text_muted))
-                                        .child(title.clone()),
+                                        .child(title.to_uppercase()),
                                 )
                                 .child(
-                                    div()
-                                        .text_size(px(13.0))
+                                    ui::mono()
+                                        .text_size(px(12.5))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(rgb(t.text_primary))
                                         .child(val.clone()),
@@ -1494,7 +1530,7 @@ impl CenterApp {
                                     div()
                                         .text_size(px(11.5))
                                         .text_color(rgb(t.text_secondary))
-                                        .child(sub.clone()),
+                                        .child(clean_sub),
                                 )
                         }),
                     ),
