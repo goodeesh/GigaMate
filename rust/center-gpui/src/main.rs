@@ -69,6 +69,8 @@ pub struct CenterApp {
     pub dark: bool,
     kit_dark: Option<bool>,
     window_appearance: WindowAppearance,
+    pub sliders_dirty: bool,
+    syncing_sliders: bool,
 }
 
 impl CenterApp {
@@ -96,6 +98,9 @@ impl CenterApp {
                 .default_value(80.0)
         });
         cx.subscribe(&battery_limit_slider, |this, _slider, event: &SliderEvent, cx| {
+            if this.syncing_sliders {
+                return;
+            }
             let extract = |val: SliderValue| -> i32 {
                 let raw = match val {
                     SliderValue::Single(v) | SliderValue::Range(_, v) => v,
@@ -123,6 +128,9 @@ impl CenterApp {
                 .default_value(100.0)
         });
         cx.subscribe(&rgb_brightness_slider, |this, _slider, event: &SliderEvent, cx| {
+            if this.syncing_sliders {
+                return;
+            }
             let extract = |val: SliderValue| -> i32 {
                 let raw = match val {
                     SliderValue::Single(v) | SliderValue::Range(_, v) => v,
@@ -145,6 +153,9 @@ impl CenterApp {
             InputState::new(window, cx).placeholder("#ffffff")
         });
         cx.subscribe(&rgb_hex_input, |this, input, event: &InputEvent, cx| {
+            if this.syncing_sliders {
+                return;
+            }
             if matches!(event, InputEvent::Change | InputEvent::PressEnter { .. }) {
                 let raw = input.read(cx).value().to_string();
                 if let Some(norm) = pages::rgb::sanitize_hex(&raw) {
@@ -160,6 +171,9 @@ impl CenterApp {
             SliderState::new().min(5.0).max(80.0).step(1.0).default_value(45.0)
         });
         cx.subscribe(&cpu_unified_slider, |this, _slider, event: &SliderEvent, cx| {
+            if this.syncing_sliders {
+                return;
+            }
             let raw = match *event {
                 SliderEvent::Change(SliderValue::Single(v))
                 | SliderEvent::Change(SliderValue::Range(_, v))
@@ -175,6 +189,9 @@ impl CenterApp {
             SliderState::new().min(5.0).max(80.0).step(1.0).default_value(45.0)
         });
         cx.subscribe(&cpu_stapm_slider, |this, _slider, event: &SliderEvent, cx| {
+            if this.syncing_sliders {
+                return;
+            }
             let raw = match *event {
                 SliderEvent::Change(SliderValue::Single(v))
                 | SliderEvent::Change(SliderValue::Range(_, v))
@@ -190,6 +207,9 @@ impl CenterApp {
             SliderState::new().min(5.0).max(80.0).step(1.0).default_value(45.0)
         });
         cx.subscribe(&cpu_slow_slider, |this, _slider, event: &SliderEvent, cx| {
+            if this.syncing_sliders {
+                return;
+            }
             let raw = match *event {
                 SliderEvent::Change(SliderValue::Single(v))
                 | SliderEvent::Change(SliderValue::Range(_, v))
@@ -205,6 +225,9 @@ impl CenterApp {
             SliderState::new().min(5.0).max(80.0).step(1.0).default_value(45.0)
         });
         cx.subscribe(&cpu_fast_slider, |this, _slider, event: &SliderEvent, cx| {
+            if this.syncing_sliders {
+                return;
+            }
             let raw = match *event {
                 SliderEvent::Change(SliderValue::Single(v))
                 | SliderEvent::Change(SliderValue::Range(_, v))
@@ -217,21 +240,26 @@ impl CenterApp {
         .detach();
 
         let usbc_split_slider = cx.new(|_| {
-            SliderState::new().min(20.0).max(100.0).step(1.0).default_value(50.0)
+            SliderState::new().min(0.0).max(100.0).step(1.0).default_value(0.0)
         });
         cx.subscribe(&usbc_split_slider, |this, _slider, event: &SliderEvent, cx| {
-            let extract = |val: SliderValue| -> i32 {
+            if this.syncing_sliders {
+                return;
+            }
+            let extract = |val: SliderValue| -> f32 {
                 match val {
-                    SliderValue::Single(v) | SliderValue::Range(_, v) => v.round() as i32,
+                    SliderValue::Single(v) | SliderValue::Range(_, v) => v,
                 }
             };
             match *event {
                 SliderEvent::Change(val) => {
-                    this.gpu.set_usbc_split_preview(extract(val));
+                    let watts = this.gpu.usbc_slider_pct_to_watts(extract(val));
+                    this.gpu.set_usbc_split_preview(watts);
                     cx.notify();
                 }
                 SliderEvent::Release(val) => {
-                    this.gpu.set_usbc_split_preview(extract(val));
+                    let watts = this.gpu.usbc_slider_pct_to_watts(extract(val));
+                    this.gpu.set_usbc_split_preview(watts);
                     this.apply_usbc_sliders_bg(cx);
                 }
             }
@@ -242,6 +270,9 @@ impl CenterApp {
             SliderState::new().min(15.0).max(25.0).step(1.0).default_value(25.0)
         });
         cx.subscribe(&usbc_buf_slider, |this, _slider, event: &SliderEvent, cx| {
+            if this.syncing_sliders {
+                return;
+            }
             let extract = |val: SliderValue| -> i32 {
                 match val {
                     SliderValue::Single(v) | SliderValue::Range(_, v) => v.round() as i32,
@@ -250,10 +281,12 @@ impl CenterApp {
             match *event {
                 SliderEvent::Change(val) => {
                     this.gpu.set_usbc_buf_preview(extract(val));
+                    this.sliders_dirty = true;
                     cx.notify();
                 }
                 SliderEvent::Release(val) => {
                     this.gpu.set_usbc_buf_preview(extract(val));
+                    this.sliders_dirty = true;
                     this.apply_usbc_sliders_bg(cx);
                 }
             }
@@ -264,6 +297,9 @@ impl CenterApp {
             SliderState::new().min(0.0).max(255.0).step(5.0).default_value(0.0)
         });
         cx.subscribe(&gpu_uv_slider, |this, _slider, event: &SliderEvent, cx| {
+            if this.syncing_sliders {
+                return;
+            }
             let raw = match *event {
                 SliderEvent::Change(SliderValue::Single(v))
                 | SliderEvent::Change(SliderValue::Range(_, v))
@@ -279,6 +315,9 @@ impl CenterApp {
             SliderState::new().min(1200.0).max(3000.0).step(25.0).default_value(3000.0)
         });
         cx.subscribe(&gpu_max_slider, |this, _slider, event: &SliderEvent, cx| {
+            if this.syncing_sliders {
+                return;
+            }
             let raw = match *event {
                 SliderEvent::Change(SliderValue::Single(v))
                 | SliderEvent::Change(SliderValue::Range(_, v))
@@ -294,6 +333,9 @@ impl CenterApp {
             SliderState::new().min(-1000.0).max(2000.0).step(25.0).default_value(0.0)
         });
         cx.subscribe(&gpu_mem_slider, |this, _slider, event: &SliderEvent, cx| {
+            if this.syncing_sliders {
+                return;
+            }
             let raw = match *event {
                 SliderEvent::Change(SliderValue::Single(v))
                 | SliderEvent::Change(SliderValue::Range(_, v))
@@ -367,6 +409,8 @@ impl CenterApp {
             dark,
             kit_dark,
             window_appearance: appearance,
+            sliders_dirty: false,
+            syncing_sliders: false,
         };
 
         Self::hydrate_startup(cx);
@@ -376,6 +420,8 @@ impl CenterApp {
 
     /// Synchronize GPU/CPU slider entities with `self.gpu` state.
     pub fn sync_gpu_sliders(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let prev = self.syncing_sliders;
+        self.syncing_sliders = true;
         let g = &self.gpu;
         let (u, st, sl, fa) = (
             g.cpu_unified as f32,
@@ -383,7 +429,7 @@ impl CenterApp {
             g.cpu_slow as f32,
             g.cpu_fast as f32,
         );
-        let (us, ub) = (g.usbc_split as f32, g.usbc_buf as f32);
+        let (us, ub) = (g.usbc_split_to_slider_pct(), g.usbc_buf as f32);
         let (uv, mx, mm) = (g.uv as f32, g.max_cap as f32, g.mem as f32);
         self.cpu_unified_slider.update(cx, |s, cx| s.set_value(u, window, cx));
         self.cpu_stapm_slider.update(cx, |s, cx| s.set_value(st, window, cx));
@@ -394,6 +440,24 @@ impl CenterApp {
         self.gpu_uv_slider.update(cx, |s, cx| s.set_value(uv, window, cx));
         self.gpu_max_slider.update(cx, |s, cx| s.set_value(mx, window, cx));
         self.gpu_mem_slider.update(cx, |s, cx| s.set_value(mm, window, cx));
+        self.syncing_sliders = prev;
+    }
+
+    /// Synchronize all slider/input entities across Battery, RGB, and CPU & GPU
+    /// pages with their loaded state. Called only when `sliders_dirty` is set.
+    fn sync_all_sliders(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.syncing_sliders = true;
+        let bat_val = self.battery.slider_val.clamp(40, 100) as f32;
+        self.battery_limit_slider
+            .update(cx, |s, cx| s.set_value(bat_val, window, cx));
+        let rgb_pct = pages::rgb::effective_pct(&self.rgb.config).clamp(5, 100) as f32;
+        self.rgb_brightness_slider
+            .update(cx, |s, cx| s.set_value(rgb_pct, window, cx));
+        let rgb_hex = pages::rgb::effective_hex(&self.rgb.config);
+        self.rgb_hex_input
+            .update(cx, |inp, cx| inp.set_value(rgb_hex, window, cx));
+        self.sync_gpu_sliders(window, cx);
+        self.syncing_sliders = false;
     }
 
     /// Resolve effective dark/light mode from user preference + desktop
@@ -427,8 +491,14 @@ impl CenterApp {
         self.selected = index.min(NAV_ITEMS.len() - 1);
         match self.selected {
             0 => self.dashboard.refresh(true),
-            1 => self.gpu.refresh(false),
-            2 => self.battery.refresh(),
+            1 => {
+                self.gpu.refresh(false);
+                self.sliders_dirty = true;
+            }
+            2 => {
+                self.battery.refresh();
+                self.sliders_dirty = true;
+            }
             _ => {}
         }
         self.sync_theme(cx);
@@ -517,6 +587,7 @@ impl CenterApp {
                 this.battery = loaded.4;
                 this.rgb = loaded.5;
                 this.automation = loaded.6;
+                this.sliders_dirty = true;
                 this.sync_theme(cx);
                 cx.notify();
             });
@@ -868,6 +939,10 @@ impl CenterApp {
 
 impl Render for CenterApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.sliders_dirty {
+            self.sliders_dirty = false;
+            self.sync_all_sliders(window, cx);
+        }
         let t = self.tokens();
         div()
             .relative()

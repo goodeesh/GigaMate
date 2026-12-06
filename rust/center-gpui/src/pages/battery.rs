@@ -494,6 +494,7 @@ impl CenterApp {
                             .cloned()
                             .unwrap_or(JsonValue::Object(vec![]));
                         this.battery.apply(&cfg, &bat);
+                        this.sliders_dirty = true;
                         cx.notify();
                     }
                 }

@@ -169,6 +169,7 @@ pub struct GpuState {
     pub cpu_msg: String,
     pub cpu_err: bool,
     pub cpu_usbc_clamp: Option<i32>,
+    pub snap_ecores_preferred: Option<bool>,
     pub ecores_manual: bool,
     // Gate card
     pub gate_supported: bool,
@@ -242,6 +243,7 @@ impl GpuState {
             cpu_msg: "Changes apply only when you press Apply.".to_string(),
             cpu_err: false,
             cpu_usbc_clamp: None,
+            snap_ecores_preferred: None,
             ecores_manual: false,
             gate_supported: false,
             gate_mode: "optimus".to_string(),
@@ -362,6 +364,7 @@ impl GpuState {
             })
             .unwrap_or(false);
         self.cpu_usbc_clamp = cpu_power.get_i64("usbc_clamp_w").map(|v| v as i32);
+        self.snap_ecores_preferred = cpu_power.get_bool("ecores_preferred");
 
         self.present = dgpu.get_bool("present").unwrap_or(false)
             || self.caps.get_bool("has_dgpu").unwrap_or(false);
@@ -492,7 +495,11 @@ impl GpuState {
     }
 
     fn cpu_settings_for(&self, pid: i64) -> (bool, bool, i32, i32, i32, i32) {
-        let entry = match self.config.get("cpu_power_profiles") {
+        let entry = match self
+            .config
+            .get("cpu_power_profiles")
+            .or_else(|| self.config.get("cpu_ppt_profiles"))
+        {
             Some(JsonValue::Object(pairs)) => pairs
                 .iter()
                 .find(|(k, _)| k == &pid.to_string())
@@ -555,8 +562,8 @@ impl GpuState {
             self.cpu_err = false;
         }
         self.ecores_manual = self
-            .config
-            .get_bool("prefer_ecores_manual")
+            .snap_ecores_preferred
+            .or_else(|| self.config.get_bool("prefer_ecores_manual"))
             .unwrap_or(false);
     }
 
@@ -740,6 +747,25 @@ impl GpuState {
         };
     }
 
+    pub fn usbc_split_to_slider_pct(&self) -> f32 {
+        let lo = self.usbc_env.gpu_min;
+        let hi = self.usbc_env.gpu_max.max(lo);
+        if hi <= lo {
+            return 0.0;
+        }
+        (((self.usbc_split - lo) as f32 / (hi - lo) as f32) * 100.0).clamp(0.0, 100.0)
+    }
+
+    pub fn usbc_slider_pct_to_watts(&self, pct: f32) -> i32 {
+        let lo = self.usbc_env.gpu_min;
+        let hi = self.usbc_env.gpu_max.max(lo);
+        if hi <= lo {
+            return lo;
+        }
+        let t = (pct / 100.0).clamp(0.0, 1.0);
+        (lo as f32 + t * (hi - lo) as f32).round() as i32
+    }
+
     pub fn set_usbc_split_preview(&mut self, val: i32) {
         let lo = self.usbc_env.gpu_min;
         let hi = self.usbc_env.gpu_max.max(lo);
@@ -760,6 +786,10 @@ impl GpuState {
         self.usbc_env.buffer_w = env.buffer_w;
         self.usbc_env.buffer_pct = self.usbc_buf;
         self.usbc_env.silicon_w = env.silicon_w;
+        self.usbc_env.gpu_max = env.gpu_max;
+        let lo = self.usbc_env.gpu_min;
+        let hi = self.usbc_env.gpu_max.max(lo);
+        self.usbc_split = self.usbc_split.clamp(lo, hi);
     }
 
     // ── Tuning cards ──
@@ -1048,6 +1078,7 @@ impl CenterApp {
 
     pub fn apply_ecores_bg(&mut self, next: bool, cx: &mut Context<Self>) {
         self.gpu.ecores_manual = next;
+        self.gpu.snap_ecores_preferred = Some(next);
         self.gpu.patch_local(&[(
             "prefer_ecores_manual".to_string(),
             JsonValue::Bool(next),
@@ -1101,6 +1132,7 @@ impl CenterApp {
                 },
                 |this, _cx, _out| {
                     this.gpu.refresh(false);
+                    this.sliders_dirty = true;
                 },
             );
             return;
@@ -1196,6 +1228,7 @@ impl CenterApp {
             |this, _cx, _out| {
                 this.gpu.tuning_busy = false;
                 this.gpu.refresh(false);
+                this.sliders_dirty = true;
             },
         );
     }
@@ -1254,6 +1287,7 @@ impl CenterApp {
             |this, _cx, _out| {
                 this.gpu.tuning_busy = false;
                 this.gpu.refresh(false);
+                this.sliders_dirty = true;
             },
         );
     }
@@ -1330,10 +1364,18 @@ impl CenterApp {
                     .justify_between()
                     .child(
                         div()
-                            .text_size(px(14.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(t.text_primary))
-                            .child("CPU POWER & EFFICIENCY"),
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .child(ui::icon("icons/bolt.svg", 16.0, t.primary))
+                            .child(
+                                div()
+                                    .text_size(px(14.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(t.text_primary))
+                                    .child("CPU POWER & EFFICIENCY"),
+                            ),
                     )
                     .when(s.cpu_dirty, |d| {
                         d.child(ui::status_pill("Unapplied", Tone::Warning, &t))
@@ -1405,8 +1447,10 @@ impl CenterApp {
                         |this, on| {
                             this.gpu.set_cpu_toggle("enabled", on);
                         },
-                    ))
-                    .child(
+                    ));
+
+                if s.cpu_enabled && !s.cpu_advanced {
+                    cpu = cpu.child(
                         div()
                             .flex()
                             .flex_col()
@@ -1425,34 +1469,31 @@ impl CenterApp {
                                     )
                                     .child(ui::status_pill(
                                         format!("{} W", s.cpu_unified),
-                                        if s.cpu_enabled {
-                                            Tone::Info
-                                        } else {
-                                            Tone::Neutral
-                                        },
+                                        Tone::Info,
                                         &t,
                                     )),
                             )
                             .child(
-                                Slider::new(&self.cpu_unified_slider)
-                                    .disabled(!s.cpu_enabled || s.cpu_busy),
+                                Slider::new(&self.cpu_unified_slider).disabled(s.cpu_busy),
                             ),
-                    )
-                    .child(widgets::toggle_row(
-                        "cpu-adv-sw",
-                        "Advanced (STAPM / Slow PPT / Fast PPT)".to_string(),
-                        "Expose the full monotonic SMU power ladder (Fast >= Slow >= STAPM)."
-                            .to_string(),
-                        s.cpu_advanced,
-                        s.cpu_enabled && !s.cpu_busy,
-                        p,
-                        cx,
-                        |this, on| {
-                            this.gpu.set_cpu_toggle("advanced", on);
-                        },
-                    ));
+                    );
+                }
 
-                if s.cpu_advanced {
+                cpu = cpu.child(widgets::toggle_row(
+                    "cpu-adv-sw",
+                    "Advanced (STAPM / Slow PPT / Fast PPT)".to_string(),
+                    "Expose the full monotonic SMU power ladder (Fast >= Slow >= STAPM)."
+                        .to_string(),
+                    s.cpu_advanced,
+                    s.cpu_enabled && !s.cpu_busy,
+                    p,
+                    cx,
+                    |this, on| {
+                        this.gpu.set_cpu_toggle("advanced", on);
+                    },
+                ));
+
+                if s.cpu_enabled && s.cpu_advanced {
                     cpu = cpu.child(
                         div()
                             .flex()
@@ -1671,10 +1712,31 @@ impl CenterApp {
         // ── 2. DISCRETE GPU (Power Gate) Card ──
         if s.gate_supported {
             let entity_gate = entity.clone();
-            let active_gate = if s.gate_mode == "eco" {
+            let active_gate = if s.gated || s.gate_mode == "eco" {
                 "eco"
             } else {
                 "optimus"
+            };
+            let power_src = if s.ac_online { "AC" } else { "Battery" };
+            let rail_pill = if s.gated {
+                format!("Rail: OFF (~0 W) · {power_src}")
+            } else {
+                format!("Rail: ON · {power_src}")
+            };
+            let bdf_pill = if s.bdf.is_empty() {
+                None
+            } else if s.gated {
+                Some(if s.vendor_nvidia {
+                    format!("NVIDIA · {} removed (~0 W)", s.bdf)
+                } else {
+                    format!("{} removed (~0 W)", s.bdf)
+                })
+            } else {
+                Some(if s.vendor_nvidia {
+                    format!("NVIDIA · {}", s.bdf)
+                } else {
+                    s.bdf.clone()
+                })
             };
             let mut gate = ui::card(&t)
                 .child(
@@ -1687,33 +1749,49 @@ impl CenterApp {
                         .gap_2()
                         .child(
                             div()
-                                .text_size(px(14.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(t.text_primary))
-                                .child("DISCRETE GPU (POWER GATE)"),
-                        )
-                        .child(
-                            div()
                                 .flex()
                                 .flex_row()
                                 .items_center()
+                                .flex_wrap()
                                 .gap_2()
-                                .when(!s.bdf.is_empty(), |d| {
-                                    d.child(ui::status_pill(s.bdf.clone(), Tone::Neutral, &t))
+                                .child(
+                                    div()
+                                        .text_size(px(14.0))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(t.text_primary))
+                                        .child("DISCRETE GPU"),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(13.5))
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(rgb(if s.gated {
+                                            t.gated.fg
+                                        } else {
+                                            t.success.fg
+                                        }))
+                                        .child(if s.gated {
+                                            "Off (gated)"
+                                        } else {
+                                            "On (Optimus)"
+                                        }),
+                                )
+                                .when_some(bdf_pill, |d, pill| {
+                                    d.child(ui::status_pill(pill, Tone::Neutral, &t))
                                 })
-                                .child(ui::status_pill("Auto-discovered ACPI", Tone::Info, &t))
-                                .child(ui::status_pill(
-                                    if s.gated { "Rail: OFF" } else { "Rail: ON" },
-                                    if s.gated {
-                                        Tone::Gated
-                                    } else {
-                                        Tone::Success
-                                    },
-                                    &t,
-                                )),
-                        ),
+                                .child(ui::status_pill("Auto-discovered ACPI", Tone::Warning, &t)),
+                        )
+                        .child(ui::status_pill(
+                            rail_pill,
+                            if s.gated {
+                                Tone::Gated
+                            } else {
+                                Tone::Success
+                            },
+                            &t,
+                        )),
                 )
-                .child(ui::segmented_bar(
+                .child(ui::segmented_bar_full(
                     "gpu-gate-seg",
                     &GATE_MODE_OPTIONS,
                     active_gate,
@@ -1764,6 +1842,7 @@ impl CenterApp {
                                             "Gate switch failed.".to_string()
                                         };
                                         this.gpu.refresh(false);
+                                        this.sliders_dirty = true;
                                     },
                                 );
                             } else {

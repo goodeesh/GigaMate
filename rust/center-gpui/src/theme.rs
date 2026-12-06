@@ -282,6 +282,33 @@ pub fn sync_gpui_component_theme(dark: bool, last_dark: &mut Option<bool>, cx: &
         None,
         cx,
     );
+    let t = ThemeTokens::for_mode(dark);
+    let hsla = |hex: u32| -> gpui::Hsla { gpui::rgb(hex).into() };
+    let c = &mut gpui_component::Theme::global_mut(cx).colors;
+    c.primary = hsla(t.primary);
+    c.primary_hover = hsla(t.accent_cta_hover);
+    c.primary_active = hsla(t.accent_cta_pressed);
+    c.primary_foreground = hsla(t.on_primary);
+    c.button_primary = hsla(t.accent_cta);
+    c.button_primary_hover = hsla(t.accent_cta_hover);
+    c.button_primary_active = hsla(t.accent_cta_pressed);
+    c.button_primary_foreground = hsla(t.on_accent_cta);
+    c.slider_bar = hsla(t.primary);
+    c.slider_thumb = hsla(t.primary);
+    c.switch = hsla(t.surface_container_highest);
+    c.switch_thumb = hsla(0xFFFFFF);
+    c.accent = hsla(t.primary_container);
+    c.accent_foreground = hsla(t.on_primary_container);
+    c.ring = hsla(t.primary);
+    c.border = hsla(t.outline_variant);
+    c.input = hsla(t.outline);
+    c.secondary = hsla(t.surface_container_high);
+    c.secondary_hover = hsla(t.surface_container_highest);
+    c.secondary_foreground = hsla(t.text_primary);
+    c.background = hsla(t.surface);
+    c.foreground = hsla(t.text_primary);
+    c.muted = hsla(t.surface_container_high);
+    c.muted_foreground = hsla(t.text_muted);
     *last_dark = Some(dark);
 }
 

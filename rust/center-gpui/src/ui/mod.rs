@@ -345,3 +345,78 @@ where
     }
     bar
 }
+
+/// Full-width horizontal segmented selector bar with equal `flex_1` segments.
+pub fn segmented_bar_full<F>(
+    id_prefix: &'static str,
+    options: &[(&'static str, &'static str)],
+    active_key: &str,
+    t: &ThemeTokens,
+    on_select: F,
+) -> Div
+where
+    F: Fn(&'static str, &mut Window, &mut App) + Clone + 'static,
+{
+    let mut bar = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .w_full()
+        .gap(px(4.0))
+        .p(px(3.0))
+        .rounded(px(10.0))
+        .bg(rgb(t.surface_container_high))
+        .border_1()
+        .border_color(rgb(t.outline_variant));
+
+    for (idx, &(key, label)) in options.iter().enumerate() {
+        let selected = key == active_key;
+        let bg = if selected {
+            t.primary_container
+        } else {
+            t.surface_container_high
+        };
+        let hover_bg = if selected {
+            t.primary_hover
+        } else {
+            t.surface_container_highest
+        };
+        let border = if selected {
+            t.primary
+        } else {
+            t.surface_container_high
+        };
+        let fg = if selected {
+            t.on_primary_container
+        } else {
+            t.text_secondary
+        };
+        let cb = on_select.clone();
+        bar = bar.child(
+            div()
+                .id((id_prefix, idx))
+                .flex_1()
+                .flex()
+                .items_center()
+                .justify_center()
+                .px(px(12.0))
+                .py(px(6.0))
+                .rounded(px(8.0))
+                .bg(rgb(bg))
+                .border_1()
+                .border_color(rgb(border))
+                .text_size(px(12.0))
+                .font_weight(if selected {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::MEDIUM
+                })
+                .text_color(rgb(fg))
+                .cursor_pointer()
+                .hover(move |s| s.bg(rgb(hover_bg)))
+                .on_click(move |_ev, window, cx| cb(key, window, cx))
+                .child(label),
+        );
+    }
+    bar
+}
