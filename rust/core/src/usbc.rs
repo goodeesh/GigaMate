@@ -831,15 +831,15 @@ impl Usbc {
                     .aux_fail_at
                     .map(|t| now - t < 60.0)
                     .unwrap_or(false);
-                let need_apply = (!self.applied && !aux_in_backoff)
-                    || applied_tuple
-                        != (Some(eff_gpu_w), Some(eff_cpu_w), Some(eff_aux))
-                        && !aux_in_backoff
-                    || profile_changed
-                    || dyn_drift
-                    || ctgp_drift
-                    || profile_drift
-                    || reassert_due;
+                let need_apply = !aux_in_backoff
+                    && (!self.applied
+                        || applied_tuple
+                            != (Some(eff_gpu_w), Some(eff_cpu_w), Some(eff_aux))
+                        || profile_changed
+                        || dyn_drift
+                        || ctgp_drift
+                        || profile_drift
+                        || reassert_due);
 
                 if need_apply {
                     if self.stock_profile.is_none() {
