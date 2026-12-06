@@ -1886,8 +1886,10 @@ impl CenterApp {
         let keep_ac = s.config.get_bool("idle_keep_on_ac").unwrap_or(false);
         let internal_only = s.config.get_bool("idle_internal_only").unwrap_or(false);
         let lights_on = s.config.get_bool("lights_off_enabled").unwrap_or(false);
+        let lights_toggle_enabled = idle_on && keep_ac;
+        let quiet_enabled = idle_on && keep_ac && lights_on;
 
-        let mut ic = ui::card(&t)
+        let ic = ui::card(&t)
             .child(section_header("ON INACTIVITY — Keyboard Idle Sleep"))
             .child(ui::highlight_row(
                 "hl-idle-sleep",
@@ -1913,25 +1915,6 @@ impl CenterApp {
                 &t,
             ))
             .child(toggle_row_ctx(
-                "idle-keep-ac",
-                "Keep backlight on while plugged into AC".to_string(),
-                "Only sleep the keyboard backlight when running on battery.".to_string(),
-                keep_ac,
-                idle_on,
-                p,
-                cx,
-                move |this, on, cx| {
-                    if !this.automation.config.get_bool("idle_off_enabled").unwrap_or(false) {
-                        return;
-                    }
-                    set_cfg_key(&mut this.automation.config, "idle_keep_on_ac", JsonValue::Bool(on));
-                    Self::automation_patch_bg(
-                        cx,
-                        vec![("idle_keep_on_ac".to_string(), JsonValue::Bool(on))],
-                    );
-                },
-            ))
-            .child(toggle_row_ctx(
                 "idle-internal",
                 "Built-in keyboard & touchpad only".to_string(),
                 "Ignore external USB/Bluetooth keyboards and mice so the backlight stays off while docked.".to_string(),
@@ -1955,96 +1938,133 @@ impl CenterApp {
                 },
             ))
             .child(toggle_row_ctx(
-                "lights-off",
-                "Daily lights-off window".to_string(),
-                "Dark at night while the laptop is unattended — the counterpart of the keep-on-AC rule. The backlight goes off after 4 min without input; touching the keyboard or touchpad lights it back up instantly, and a manual colour or brightness change wins until the window ends.".to_string(),
-                lights_on,
-                true,
+                "idle-keep-ac",
+                "Keep backlight on while plugged into AC".to_string(),
+                "Only sleep the keyboard backlight when running on battery.".to_string(),
+                keep_ac,
+                idle_on,
                 p,
                 cx,
                 move |this, on, cx| {
-                    set_cfg_key(
-                        &mut this.automation.config,
-                        "lights_off_enabled",
-                        JsonValue::Bool(on),
-                    );
+                    if !this.automation.config.get_bool("idle_off_enabled").unwrap_or(false) {
+                        return;
+                    }
+                    set_cfg_key(&mut this.automation.config, "idle_keep_on_ac", JsonValue::Bool(on));
                     Self::automation_patch_bg(
                         cx,
-                        vec![("lights_off_enabled".to_string(), JsonValue::Bool(on))],
+                        vec![("idle_keep_on_ac".to_string(), JsonValue::Bool(on))],
                     );
                 },
-            ));
-
-        ic = ic.child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap_3()
-                .child(
-                    div()
-                        .text_size(px(13.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(if lights_on { t.text_primary } else { t.text_muted }))
-                        .child("Quiet hours window"),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap_4()
-                        .child(
-                            div()
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .text_size(px(12.0))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(rgb(if lights_on {
-                                            t.text_secondary
-                                        } else {
-                                            t.text_muted
-                                        }))
-                                        .child("From"),
-                                )
-                                .child(
-                                    ui::mono().w(px(84.0)).child(
-                                        Select::new(&self.lights_off_start_select)
-                                            .disabled(!lights_on),
+            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .ml_4()
+                    .pl_3()
+                    .border_l_2()
+                    .border_color(rgb(t.outline_variant))
+                    .child(toggle_row_ctx(
+                        "lights-off",
+                        "Daily lights-off window".to_string(),
+                        "Override keep-on-AC during night hours — uses your idle timeout to turn the backlight off while unattended, and wakes instantly on input.".to_string(),
+                        lights_on,
+                        lights_toggle_enabled,
+                        p,
+                        cx,
+                        move |this, on, cx| {
+                            if !this.automation.config.get_bool("idle_off_enabled").unwrap_or(false)
+                                || !this.automation.config.get_bool("idle_keep_on_ac").unwrap_or(false)
+                            {
+                                return;
+                            }
+                            set_cfg_key(
+                                &mut this.automation.config,
+                                "lights_off_enabled",
+                                JsonValue::Bool(on),
+                            );
+                            Self::automation_patch_bg(
+                                cx,
+                                vec![("lights_off_enabled".to_string(), JsonValue::Bool(on))],
+                            );
+                        },
+                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .text_size(px(13.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(if quiet_enabled {
+                                        t.text_primary
+                                    } else {
+                                        t.text_muted
+                                    }))
+                                    .child("Quiet hours window"),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_4()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap_2()
+                                            .child(
+                                                div()
+                                                    .text_size(px(12.0))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(rgb(if quiet_enabled {
+                                                        t.text_secondary
+                                                    } else {
+                                                        t.text_muted
+                                                    }))
+                                                    .child("From"),
+                                            )
+                                            .child(
+                                                ui::mono().w(px(84.0)).child(
+                                                    Select::new(&self.lights_off_start_select)
+                                                        .disabled(!quiet_enabled),
+                                                ),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap_2()
+                                            .child(
+                                                div()
+                                                    .text_size(px(12.0))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(rgb(if quiet_enabled {
+                                                        t.text_secondary
+                                                    } else {
+                                                        t.text_muted
+                                                    }))
+                                                    .child("Until"),
+                                            )
+                                            .child(
+                                                ui::mono().w(px(84.0)).child(
+                                                    Select::new(&self.lights_off_end_select)
+                                                        .disabled(!quiet_enabled),
+                                                ),
+                                            ),
                                     ),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .text_size(px(12.0))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(rgb(if lights_on {
-                                            t.text_secondary
-                                        } else {
-                                            t.text_muted
-                                        }))
-                                        .child("Until"),
-                                )
-                                .child(
-                                    ui::mono().w(px(84.0)).child(
-                                        Select::new(&self.lights_off_end_select)
-                                            .disabled(!lights_on),
-                                    ),
-                                ),
-                        ),
-                ),
-        );
+                            ),
+                    ),
+            );
         col = col.child(ic);
 
         // ── Card 5: ON BOOT & SCHEDULE ──

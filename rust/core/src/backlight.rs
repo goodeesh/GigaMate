@@ -136,9 +136,14 @@ fn parse_hhmm(value: &str) -> Option<u32> {
 
 /// Whether `local_minute` falls in the daily lights-off window. End is
 /// exclusive, overnight windows wrap through midnight, and equal times disable
-/// the window.
+/// the window. Only active when `idle_off_enabled`, `idle_keep_on_ac`, and
+/// `lights_off_enabled` are all enabled.
 pub fn lights_off_active(cfg: &JsonValue, local_minute: u32) -> bool {
-    if !cfg.get_bool("lights_off_enabled").unwrap_or(false) || local_minute >= 1440 {
+    if !cfg.get_bool("idle_off_enabled").unwrap_or(false)
+        || !cfg.get_bool("idle_keep_on_ac").unwrap_or(false)
+        || !cfg.get_bool("lights_off_enabled").unwrap_or(false)
+        || local_minute >= 1440
+    {
         return false;
     }
     let Some(start) = parse_hhmm(cfg.get_str("lights_off_start").unwrap_or("23:00")) else {
@@ -157,24 +162,20 @@ pub fn lights_off_active(cfg: &JsonValue, local_minute: u32) -> bool {
     }
 }
 
-/// Idle threshold for the lights-off window (`lights_off_idle_minutes`,
-/// minutes). Default 4: the schedule is an unattended-lights-off rule, not a
-/// kill-switch, so it only forces the panel dark once the session has been
-/// idle that long and leaves it lit while the owner is using the machine.
-/// An explicit `0` opts back into the legacy immediate force-off for the
-/// whole window.
+/// Idle threshold for the lights-off window, using the user's configured
+/// `idle_timeout_sec` (default 60s, clamped to 1..=3600s).
 pub fn lights_off_idle_ms(cfg: &JsonValue) -> i64 {
-    cfg.get_i64("lights_off_idle_minutes")
-        .unwrap_or(DEFAULT_LIGHTS_OFF_IDLE_MIN)
-        .clamp(0, 240) as i64
-        * 60_000
+    cfg.get_i64("idle_timeout_sec")
+        .unwrap_or(60)
+        .clamp(1, 3600)
+        * 1000
 }
-
-pub const DEFAULT_LIGHTS_OFF_IDLE_MIN: i64 = 4;
 
 /// Whether the window is idle-gated (and therefore needs the input monitor).
 pub fn lights_off_idle_gated(cfg: &JsonValue) -> bool {
-    cfg.get_bool("lights_off_enabled").unwrap_or(false) && lights_off_idle_ms(cfg) > 0
+    cfg.get_bool("idle_off_enabled").unwrap_or(false)
+        && cfg.get_bool("idle_keep_on_ac").unwrap_or(false)
+        && cfg.get_bool("lights_off_enabled").unwrap_or(false)
 }
 
 /// Force the panel dark while the daily window is active and restore the saved
