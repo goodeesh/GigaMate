@@ -1693,6 +1693,52 @@ impl CenterApp {
 
 /// Convert a KDE-style shortcut (e.g. `Ctrl+Shift+G`) to GNOME `gsettings` format
 /// (e.g. `<Control><Shift>g`).
+/// Convert a combo like `"Ctrl+Shift+G"` into a Qt `QKeySequence` integer keycode
+/// for `org.kde.KGlobalAccel.setShortcut`.
+fn combo_to_qt_keycode(combo: &str) -> Option<i32> {
+    let mut mods: i32 = 0;
+    let mut key_code: Option<i32> = None;
+    for part in combo.split('+') {
+        let p = part.trim();
+        match p.to_ascii_lowercase().as_str() {
+            "ctrl" | "control" => mods |= 0x0400_0000,
+            "shift" => mods |= 0x0200_0000,
+            "alt" => mods |= 0x0800_0000,
+            "meta" | "super" => mods |= 0x1000_0000,
+            other => {
+                key_code = Some(match other {
+                    "space" => 0x20,
+                    "tab" => 0x0100_0001,
+                    "enter" | "return" => 0x0100_0004,
+                    "backspace" => 0x0100_0003,
+                    "delete" => 0x0100_0007,
+                    "home" => 0x0100_0010,
+                    "end" => 0x0100_0011,
+                    "pageup" => 0x0100_0016,
+                    "pagedown" => 0x0100_0017,
+                    "left" => 0x0100_0012,
+                    "up" => 0x0100_0013,
+                    "right" => 0x0100_0014,
+                    "down" => 0x0100_0015,
+                    s if s.starts_with('f') && s[1..].parse::<i32>().is_ok() => {
+                        let n = s[1..].parse::<i32>().ok()?;
+                        if (1..=12).contains(&n) {
+                            0x0100_0030 + (n - 1)
+                        } else {
+                            return None;
+                        }
+                    }
+                    s if s.chars().count() == 1 => {
+                        s.chars().next()?.to_ascii_uppercase() as i32
+                    }
+                    _ => return None,
+                });
+            }
+        }
+    }
+    key_code.map(|k| mods | k)
+}
+
 fn kde_to_gnome_accel(combo: &str) -> String {
     let mut out = String::new();
     for part in combo.split('+') {
@@ -1769,6 +1815,47 @@ fn register_desktop_shortcut(action: &str, title: &str, cmd: &str, combo: &str) 
                 .status();
 
             let _ = Command::new(kbs).status();
+
+            // Activate immediately in Plasma 6 / KWin Wayland's in-memory kglobalaccel.
+            if let Some(qt_key) = combo_to_qt_keycode(combo) {
+                let friendly = format!("GigaMate: {title}");
+                let _ = Command::new("busctl")
+                    .args([
+                        "--user",
+                        "call",
+                        "org.kde.kglobalaccel",
+                        "/kglobalaccel",
+                        "org.kde.KGlobalAccel",
+                        "doRegister",
+                        "as",
+                        "4",
+                        &desktop_file,
+                        "_launch",
+                        &friendly,
+                        title,
+                    ])
+                    .status();
+                let key_str = qt_key.to_string();
+                let _ = Command::new("busctl")
+                    .args([
+                        "--user",
+                        "call",
+                        "org.kde.kglobalaccel",
+                        "/kglobalaccel",
+                        "org.kde.KGlobalAccel",
+                        "setShortcut",
+                        "asaiu",
+                        "4",
+                        &desktop_file,
+                        "_launch",
+                        &friendly,
+                        title,
+                        "1",
+                        &key_str,
+                        "4", // SetPresent | NoAutoloading
+                    ])
+                    .status();
+            }
 
             return match status {
                 Ok(s) if s.success() => format!("Registered {combo} for {title}"),
