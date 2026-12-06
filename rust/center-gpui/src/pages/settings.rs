@@ -475,21 +475,6 @@ impl SettingsState {
         );
     }
 
-    /// Cf. `_on_check_updates_clicked` + `_on_update_check_finished`.
-    fn check_updates_job(cx: &mut Context<CenterApp>) {
-        run_background(
-            cx,
-            || match ipc::updates_status() {
-                Ok(v) => updates_line(&v),
-                Err(e) => format!("Update check failed: {e}"),
-            },
-            |this, _cx, out| {
-                this.settings.busy = None;
-                this.settings.update_line = out;
-            },
-        );
-    }
-
     /// Cf. `_on_copy_doctor_clicked`: 15 s `doctor.run` in background,
     /// then copy the formatted report to the clipboard.
     fn copy_doctor_job(cx: &mut Context<CenterApp>) {
@@ -587,117 +572,6 @@ impl SettingsState {
             }
         }
         format!("Default: {default_key}")
-    }
-
-    /// Cf. `register_desktop_shortcut` in `constants.py`: KDE kwriteconfig
-    /// or GNOME gsettings, best-effort with a human message.
-    fn register_shortcut(action: &str, shortcut: &str) -> (bool, String) {
-        let (cmd, title) = match action {
-            "open_center" => ("gigamate center", "Open GigaMate Center"),
-            "mode_switch" => ("gigamate profile next", "Cycle Power Profile"),
-            "backlight_cycle" => ("gigamate rgb brightness-cycle", "Cycle Keyboard Brightness"),
-            _ => return (false, "Unknown hotkey action.".to_string()),
-        };
-        let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
-        let desktop_up = desktop.to_uppercase();
-        let kwrite = ["kwriteconfig6", "kwriteconfig5"]
-            .iter()
-            .find_map(|b| which_bin(b));
-        if desktop_up.contains("KDE") {
-            if let Some(kw) = kwrite {
-                if let Ok(home) = std::env::var("HOME") {
-                    let apps_dir = std::path::PathBuf::from(home)
-                        .join(".local")
-                        .join("share")
-                        .join("applications");
-                    if let Err(e) = std::fs::create_dir_all(&apps_dir) {
-                        return (false, format!("Failed to create applications dir: {e}"));
-                    }
-                    let desktop_path = apps_dir.join(format!("gigamate-{action}.desktop"));
-                    let desktop_body = format!(
-                        "[Desktop Entry]\nType=Application\nName=GigaMate: {title}\nExec={cmd}\nNoDisplay=true\n"
-                    );
-                    if let Err(e) = std::fs::write(&desktop_path, desktop_body) {
-                        return (false, format!("Failed to write .desktop file: {e}"));
-                    }
-                }
-                let service_name = format!("gigamate-{action}.desktop");
-                let launch_val = format!("{shortcut},none,GigaMate: {title}");
-                let r = run_cmd_timeout(
-                    &kw,
-                    &[
-                        "--file",
-                        "kglobalshortcutsrc",
-                        "--group",
-                        "services",
-                        "--group",
-                        &service_name,
-                        "--key",
-                        "_launch",
-                        &launch_val,
-                        "--notify",
-                    ],
-                    Duration::from_secs(15),
-                );
-                if r.is_some() {
-                    if let Some(kb) = ["kbuildsycoca6", "kbuildsycoca5"]
-                        .iter()
-                        .find_map(|b| which_bin(b))
-                    {
-                        let _ = run_cmd_timeout(&kb, &[], Duration::from_secs(10));
-                    }
-                    return (
-                        true,
-                        format!("Registered KDE shortcut {shortcut} for {cmd}"),
-                    );
-                }
-                return (false, "kwriteconfig failed.".to_string());
-            }
-        }
-        if desktop_up.contains("GNOME") && which_bin("gsettings").is_some() {
-            let base = "org.gnome.settings-daemon.plugins.media-keys";
-            let path = format!(
-                "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/gigamate-{action}/"
-            );
-            let schema = format!("{base}.custom-keybinding:{path}");
-            let entry_name = format!("GigaMate: {title}");
-            let gnome_binding = kde_to_gnome_shortcut(shortcut);
-            let steps = [
-                vec!["set", schema.as_str(), "name", entry_name.as_str()],
-                vec!["set", schema.as_str(), "command", cmd],
-                vec!["set", schema.as_str(), "binding", gnome_binding.as_str()],
-            ];
-            for args in steps {
-                if run_cmd_timeout("gsettings", &args, Duration::from_secs(15)).is_none() {
-                    return (false, "gsettings failed.".to_string());
-                }
-            }
-            let existing = run_cmd_timeout(
-                "gsettings",
-                &["get", base, "custom-keybindings"],
-                Duration::from_secs(15),
-            )
-            .unwrap_or_default();
-            let updated_list = append_gsettings_keybinding(&existing, &path);
-            if run_cmd_timeout(
-                "gsettings",
-                &["set", base, "custom-keybindings", &updated_list],
-                Duration::from_secs(15),
-            )
-            .is_none()
-            {
-                return (false, "gsettings custom-keybindings update failed.".to_string());
-            }
-            return (
-                true,
-                format!("Registered GNOME shortcut {gnome_binding} for {cmd}"),
-            );
-        }
-        (
-            false,
-            "Copy the command above and bind it in your desktop environment's Shortcuts settings."
-                .to_string(),
-        )
     }
 
     /// The 5 diagnostic chips, cf. `_populate_diag_chips`.
@@ -815,89 +689,6 @@ fn run_cmd_timeout(program: &str, args: &[&str], timeout: Duration) -> Option<St
     } else {
         None
     }
-}
-
-fn which_bin(name: &str) -> Option<String> {
-    std::env::var_os("PATH").and_then(|paths| {
-        std::env::split_paths(&paths).find_map(|dir| {
-            let p = dir.join(name);
-            if p.is_file() {
-                Some(p.to_string_lossy().to_string())
-            } else {
-                None
-            }
-        })
-    })
-}
-
-/// Convert KDE shortcut syntax (`Meta+Shift+M`) to GNOME/GTK syntax (`<Super><Shift>m`).
-fn kde_to_gnome_shortcut(shortcut: &str) -> String {
-    let parts: Vec<&str> = shortcut.split('+').map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
-    if parts.is_empty() {
-        return shortcut.to_string();
-    }
-    let mut out = String::new();
-    for &part in &parts[..parts.len() - 1] {
-        match part.to_ascii_lowercase().as_str() {
-            "meta" | "super" => out.push_str("<Super>"),
-            "shift" => out.push_str("<Shift>"),
-            "ctrl" | "control" => out.push_str("<Control>"),
-            "alt" => out.push_str("<Alt>"),
-            _ => {
-                out.push('<');
-                out.push_str(part);
-                out.push('>');
-            }
-        }
-    }
-    let key = parts[parts.len() - 1];
-    out.push_str(&key.to_ascii_lowercase());
-    out
-}
-
-/// Append `path` to a GVariant string-array (`@as []` or `['/a/', '/b/']`) if not already present.
-fn append_gsettings_keybinding(existing: &str, path: &str) -> String {
-    let mut items: Vec<String> = Vec::new();
-    let trimmed = existing.trim();
-    if let (Some(start), Some(end)) = (trimmed.find('['), trimmed.rfind(']')) {
-        if end > start {
-            for raw in trimmed[start + 1..end].split(',') {
-                let s = raw.trim().trim_matches('\'').trim_matches('"');
-                if !s.is_empty() {
-                    items.push(s.to_string());
-                }
-            }
-        }
-    }
-    if !items.iter().any(|s| s == path) {
-        items.push(path.to_string());
-    }
-    let inner: Vec<String> = items.iter().map(|s| format!("'{s}'")).collect();
-    format!("[{}]", inner.join(", "))
-}
-
-/// Cf. `_on_update_check_finished` label logic.
-fn updates_line(v: &JsonValue) -> String {
-    if v.get_bool("ok") == Some(false) {
-        return format!(
-            "Update check failed: {}",
-            v.get_str("error").unwrap_or("daemon offline")
-        );
-    }
-    if v.get_bool("reachable") == Some(false) {
-        return "Offline — could not check for updates.".to_string();
-    }
-    if let Some(err) = v.get_str("error") {
-        return format!("Update check failed: {err}");
-    }
-    if v.get_bool("update_available") == Some(true) {
-        let latest = v
-            .get_str("latest_version")
-            .or_else(|| v.get_str("latest"))
-            .unwrap_or("new version");
-        return format!("Update available: {latest}");
-    }
-    format!("Up to date (v{})", env!("CARGO_PKG_VERSION"))
 }
 
 /// Cf. `_format_doctor_report`: render structured `doctor.run` JSON.
@@ -1047,7 +838,7 @@ impl CenterApp {
             .overflow_y_scroll()
             .child(ui::page_header(
                 "Settings",
-                "Appearance, visible profiles, shortcuts, background daemon, diagnostics & updates",
+                "Appearance, visible profiles, shortcuts, background daemon & diagnostics",
                 &t,
             ));
 
@@ -1304,8 +1095,6 @@ impl CenterApp {
                     _ => "",
                 }
                 .to_string();
-                let act_reg = action.clone();
-                let dk = default_key.to_string();
 
                 body = body.child(
                     div()
@@ -1350,9 +1139,9 @@ impl CenterApp {
                                         .child(ui::action_button(
                                             ("rec", i),
                                             if capturing {
-                                                "Press key…"
+                                                "Press laptop Fn/HW key…"
                                             } else {
-                                                "Record Hardware Key"
+                                                "Record Shortcut"
                                             },
                                             ButtonVariant::Secondary,
                                             busy.is_some(),
@@ -1460,32 +1249,6 @@ impl CenterApp {
                                                     this.settings.shortcut_status =
                                                         format!("Copied: {cmd}");
                                                     cx.notify();
-                                                },
-                                            ),
-                                        ))
-                                        .child(ui::action_button(
-                                            ("reg", i),
-                                            format!("Register ({dk})"),
-                                            ButtonVariant::Secondary,
-                                            false,
-                                            &t,
-                                            cx.listener(
-                                                move |_this, _e: &ClickEvent, _window, cx| {
-                                                    let act = act_reg.clone();
-                                                    let key_str = dk.clone();
-                                                    run_background(
-                                                        cx,
-                                                        move || {
-                                                            let (_, msg) =
-                                                                SettingsState::register_shortcut(
-                                                                    &act, &key_str,
-                                                                );
-                                                            msg
-                                                        },
-                                                        |this, _cx, msg| {
-                                                            this.settings.shortcut_status = msg;
-                                                        },
-                                                    );
                                                 },
                                             ),
                                         )),
@@ -1760,11 +1523,30 @@ impl CenterApp {
             col = col.child(body);
         }
 
-        // ── 6. Hardware Diagnostics & Updates Card ──
+        // ── 6. Hardware Diagnostics Card ──
+        let mut diag_footer = div()
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .child(
+                div()
+                    .text_size(px(13.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(t.text_primary))
+                    .child(format!("GigaMate v{}", env!("CARGO_PKG_VERSION"))),
+            );
+        if !s.update_line.is_empty() {
+            diag_footer = diag_footer.child(
+                div()
+                    .text_size(px(12.0))
+                    .text_color(rgb(t.text_secondary))
+                    .child(s.update_line.clone()),
+            );
+        }
         col = col.child(
             ui::card(&t)
                 .child(ui::section_title_row(
-                    "HARDWARE DIAGNOSTICS & UPDATES",
+                    "HARDWARE DIAGNOSTICS",
                     ui::action_button(
                         "btn-doctor",
                         if s.busy.as_deref() == Some("doctor") {
@@ -1830,49 +1612,7 @@ impl CenterApp {
                         .pt_3()
                         .border_t_1()
                         .border_color(rgb(t.outline_variant))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap(px(2.0))
-                                .child(
-                                    div()
-                                        .text_size(px(13.0))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(rgb(t.text_primary))
-                                        .child(format!("GigaMate v{}", env!("CARGO_PKG_VERSION"))),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(12.0))
-                                        .text_color(rgb(t.text_secondary))
-                                        .child(if s.update_line.is_empty() {
-                                            "Not checked yet".to_string()
-                                        } else {
-                                            s.update_line.clone()
-                                        }),
-                                ),
-                        )
-                        .child(ui::action_button(
-                            "btn-updates",
-                            if s.busy.as_deref() == Some("updates") {
-                                "Checking…"
-                            } else {
-                                "Check for Updates"
-                            },
-                            ButtonVariant::Primary,
-                            s.busy.is_some(),
-                            &t,
-                            cx.listener(move |this, _e: &ClickEvent, _window, cx| {
-                                if this.settings.busy.is_some() {
-                                    return;
-                                }
-                                this.settings.busy = Some("updates".to_string());
-                                this.settings.update_line = "Checking for updates…".to_string();
-                                cx.notify();
-                                SettingsState::check_updates_job(cx);
-                            }),
-                        )),
+                        .child(diag_footer),
                 ),
         );
 
@@ -1941,16 +1681,6 @@ mod tests {
 
         let err = JsonValue::parse(r#"{"ok": false, "error": "daemon offline"}"#).unwrap();
         assert!(format_doctor_report(&err).contains("daemon offline"));
-    }
-
-    #[test]
-    fn updates_line_shapes() {
-        let v = JsonValue::parse(r#"{"ok": true, "update_available": true, "latest_version": "6.0.4"}"#).unwrap();
-        assert_eq!(updates_line(&v), "Update available: 6.0.4");
-        let v = JsonValue::parse(r#"{"ok": true, "reachable": false}"#).unwrap();
-        assert!(updates_line(&v).contains("Offline"));
-        let v = JsonValue::parse(r#"{"ok": false, "error": "timeout"}"#).unwrap();
-        assert!(updates_line(&v).contains("timeout"));
     }
 
     #[test]

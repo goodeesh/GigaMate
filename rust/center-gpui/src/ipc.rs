@@ -112,11 +112,7 @@ pub fn repair_acpi_pg00_fix() -> Result<JsonValue, String> {
     rpc("repair.acpi_pg00_fix", Duration::from_secs(185), &[])
 }
 
-/// `updates.status` (5 s) and `doctor.run` (15 s), cf. `ipc_client`.
-pub fn updates_status() -> Result<JsonValue, String> {
-    rpc("updates.status", Duration::from_secs(5), &[])
-}
-
+/// `doctor.run` (15 s), cf. `ipc_client`.
 pub fn run_doctor() -> Result<JsonValue, String> {
     rpc("doctor.run", Duration::from_secs(15), &[])
 }
