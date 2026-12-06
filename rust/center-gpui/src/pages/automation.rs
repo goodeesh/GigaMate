@@ -986,7 +986,7 @@ fn toggle_row_ctx(
 
 impl CenterApp {
     /// Patch config keys off the UI thread via `jobs::run_background`.
-    fn automation_patch_bg(cx: &mut Context<Self>, entries: Vec<(String, JsonValue)>) {
+    pub(crate) fn automation_patch_bg(cx: &mut Context<Self>, entries: Vec<(String, JsonValue)>) {
         run_background(
             cx,
             move || {
@@ -2049,12 +2049,6 @@ impl CenterApp {
             ));
 
         if s.bms_supported {
-            let active_cal = match s.cal_interval {
-                14 => "14",
-                60 => "60",
-                _ => "30",
-            };
-            let entity = cx.entity().clone();
             bc = bc
                 .child(ui::highlight_row(
                     "hl-calibration",
@@ -2082,30 +2076,25 @@ impl CenterApp {
                     &t,
                 ))
                 .child(
-                    div().flex().flex_row().items_center().justify_between().child(
-                        ui::segmented_bar(
-                            "cal-interval",
-                            &[("14", "14d"), ("30", "30d"), ("60", "60d")],
-                            active_cal,
-                            &t,
-                            move |key, _window, cx| {
-                                let days: i64 = key.parse().unwrap_or(30);
-                                let _ = entity.update(cx, |this, cx| {
-                                    this.automation.cal_interval = days;
-                                    cx.notify();
-                                    Self::automation_patch_bg(
-                                        cx,
-                                        vec![("charge_calibration_interval_days".to_string(), JsonValue::Int(days))],
-                                    );
-                                });
-                            },
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .w(px(150.0))
+                                .child(
+                                    Select::new(&self.auto_cal_interval_select)
+                                        .disabled(!cal_auto),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.0))
+                                .text_color(rgb(t.text_muted))
+                                .child(s.last_full_line.clone()),
                         ),
-                    ).child(
-                        div()
-                            .text_size(px(12.0))
-                            .text_color(rgb(t.text_muted))
-                            .child(s.last_full_line.clone()),
-                    ),
                 );
         }
         col = col.child(bc);

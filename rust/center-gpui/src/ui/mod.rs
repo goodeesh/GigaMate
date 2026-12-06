@@ -47,7 +47,7 @@ pub fn highlight_row(
     t: &ThemeTokens,
 ) -> impl IntoElement {
     let base_row = div()
-        .w_full()
+        .mx(px(-9.0))
         .rounded(px(10.0))
         .px(px(8.0))
         .py(px(6.0))

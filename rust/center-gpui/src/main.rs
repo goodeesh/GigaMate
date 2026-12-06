@@ -74,6 +74,7 @@ pub struct CenterApp {
     pub auto_bat_profile_select: Entity<SelectState<Vec<String>>>,
     pub auto_game_profile_select: Entity<SelectState<Vec<String>>>,
     pub auto_idle_timeout_select: Entity<SelectState<Vec<String>>>,
+    pub auto_cal_interval_select: Entity<SelectState<Vec<String>>>,
     pub dark: bool,
     kit_dark: Option<(bool, Option<i64>)>,
     window_appearance: WindowAppearance,
@@ -518,6 +519,44 @@ impl CenterApp {
         )
         .detach();
 
+        let auto_cal_interval_select = cx.new(|cx| {
+            SelectState::new(
+                vec![
+                    "14 days".to_string(),
+                    "30 days".to_string(),
+                    "60 days".to_string(),
+                ],
+                None,
+                window,
+                cx,
+            )
+        });
+        cx.subscribe(
+            &auto_cal_interval_select,
+            |this, _sel, event: &SelectEvent<Vec<String>>, cx| {
+                if this.syncing_sliders {
+                    return;
+                }
+                if let SelectEvent::Confirm(Some(val)) = event {
+                    let days: i64 = match val.as_str() {
+                        "14 days" => 14,
+                        "60 days" => 60,
+                        _ => 30,
+                    };
+                    this.automation.cal_interval = days;
+                    cx.notify();
+                    Self::automation_patch_bg(
+                        cx,
+                        vec![(
+                            "charge_calibration_interval_days".to_string(),
+                            gigamate_common::json::JsonValue::Int(days),
+                        )],
+                    );
+                }
+            },
+        )
+        .detach();
+
         let app = Self {
             selected: 0,
             pending_section: None,
@@ -551,6 +590,7 @@ impl CenterApp {
             auto_bat_profile_select,
             auto_game_profile_select,
             auto_idle_timeout_select,
+            auto_cal_interval_select,
             dark,
             kit_dark,
             window_appearance: appearance,
@@ -656,6 +696,14 @@ impl CenterApp {
         let idle_val = self.automation.current_idle_label();
         self.auto_idle_timeout_select
             .update(cx, |sel, cx| sel.set_selected_value(&idle_val, window, cx));
+
+        let cal_val = match self.automation.cal_interval {
+            14 => "14 days".to_string(),
+            60 => "60 days".to_string(),
+            _ => "30 days".to_string(),
+        };
+        self.auto_cal_interval_select
+            .update(cx, |sel, cx| sel.set_selected_value(&cal_val, window, cx));
 
         self.sync_gpu_sliders(window, cx);
         self.syncing_sliders = false;
