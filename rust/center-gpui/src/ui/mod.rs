@@ -1,0 +1,325 @@
+//! Reusable Aero Instrument UI primitives built on GPUI.
+#![allow(dead_code)]
+
+use gpui::{
+    div, prelude::*, px, rgb, svg, App, ClickEvent, Div, ElementId, FontWeight, SharedString,
+    Stateful, Svg, Window,
+};
+
+use crate::theme::{ThemeTokens, Tone};
+
+/// Render an embedded monochrome SVG icon tinted with `color`.
+pub fn icon(path: &'static str, size_px: f32, color: u32) -> Svg {
+    svg()
+        .path(path)
+        .w(px(size_px))
+        .h(px(size_px))
+        .text_color(rgb(color))
+}
+
+/// Aero Instrument card surface: `surface_container`, 1px `outline_variant`,
+/// 14px radius, 16px padding.
+pub fn card(t: &ThemeTokens) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap_3()
+        .p(px(16.0))
+        .rounded(px(14.0))
+        .bg(rgb(t.surface_container))
+        .border_1()
+        .border_color(rgb(t.outline_variant))
+}
+
+/// Page title + subtitle header block.
+pub fn page_header(
+    title: impl Into<SharedString>,
+    subtitle: impl Into<SharedString>,
+    t: &ThemeTokens,
+) -> Div {
+    let sub: SharedString = subtitle.into();
+    let mut header = div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(
+            div()
+                .text_size(px(22.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(t.text_primary))
+                .child(title.into()),
+        );
+    if !sub.is_empty() {
+        header = header.child(
+            div()
+                .text_size(px(13.0))
+                .text_color(rgb(t.text_secondary))
+                .child(sub),
+        );
+    }
+    header
+}
+
+/// Rounded semantic status pill (`999px` radius, semantic fg/container/border).
+pub fn status_pill(text: impl Into<SharedString>, tone: Tone, t: &ThemeTokens) -> Div {
+    let c = t.tone(tone);
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .px(px(10.0))
+        .py(px(3.0))
+        .rounded(px(999.0))
+        .bg(rgb(c.container))
+        .border_1()
+        .border_color(rgb(c.border))
+        .text_size(px(11.5))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(rgb(c.fg))
+        .child(text.into())
+}
+
+/// Semantic callout banner with title, body, and left-aligned icon.
+pub fn banner(
+    title: impl Into<SharedString>,
+    body: impl Into<SharedString>,
+    tone: Tone,
+    t: &ThemeTokens,
+) -> Div {
+    let c = t.tone(tone);
+    let icon_path = match tone {
+        Tone::Success => "icons/check.svg",
+        Tone::Warning | Tone::Error => "icons/warning.svg",
+        Tone::Gated => "icons/lock.svg",
+        Tone::Info | Tone::Neutral => "icons/info.svg",
+    };
+    let body_str: SharedString = body.into();
+    let mut content = div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .flex_1()
+        .child(
+            div()
+                .text_size(px(13.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(c.fg))
+                .child(title.into()),
+        );
+    if !body_str.is_empty() {
+        content = content.child(
+            div()
+                .text_size(px(12.5))
+                .text_color(rgb(t.text_secondary))
+                .child(body_str),
+        );
+    }
+    div()
+        .flex()
+        .flex_row()
+        .items_start()
+        .gap_3()
+        .px(px(14.0))
+        .py(px(12.0))
+        .rounded(px(11.0))
+        .bg(rgb(c.container))
+        .border_1()
+        .border_color(rgb(c.border))
+        .child(div().pt(px(2.0)).child(icon(icon_path, 16.0, c.fg)))
+        .child(content)
+}
+
+/// Recessed telemetry / metric tile (`surface_container_high`, 11px radius).
+pub fn metric_tile(t: &ThemeTokens) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .p(px(12.0))
+        .rounded(px(11.0))
+        .bg(rgb(t.surface_container_high))
+        .border_1()
+        .border_color(rgb(t.outline_variant))
+}
+
+/// Clickable deep-link pill with hover state and pointer cursor.
+pub fn link_pill(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    t: &ThemeTokens,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let hover_bg = t.surface_container_highest;
+    let hover_border = t.outline;
+    div()
+        .id(id)
+        .flex()
+        .flex_row()
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .px(px(10.0))
+        .py(px(4.0))
+        .rounded(px(999.0))
+        .bg(rgb(t.surface_container_high))
+        .border_1()
+        .border_color(rgb(t.outline_variant))
+        .text_size(px(12.0))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(rgb(t.text_secondary))
+        .cursor_pointer()
+        .hover(move |s| s.bg(rgb(hover_bg)).border_color(rgb(hover_border)))
+        .on_click(on_click)
+        .child(label.into())
+        .child(icon("icons/arrow_up_right.svg", 13.0, t.text_muted))
+}
+
+/// Visual style variant for `action_button`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ButtonVariant {
+    Primary,
+    Secondary,
+    Danger,
+}
+
+/// Tactile action button with hover, active, disabled states and pointer cursor.
+pub fn action_button(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    variant: ButtonVariant,
+    disabled: bool,
+    t: &ThemeTokens,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let (bg, hover_bg, active_bg, border, fg) = if disabled {
+        (
+            t.surface_disabled,
+            t.surface_disabled,
+            t.surface_disabled,
+            t.outline_variant,
+            t.text_disabled,
+        )
+    } else {
+        match variant {
+            ButtonVariant::Primary => (
+                t.accent_cta,
+                t.accent_cta_hover,
+                t.accent_cta_pressed,
+                t.accent_cta,
+                t.on_accent_cta,
+            ),
+            ButtonVariant::Secondary => (
+                t.surface_container_high,
+                t.surface_container_highest,
+                t.surface_container,
+                t.outline,
+                t.text_primary,
+            ),
+            ButtonVariant::Danger => (
+                t.danger_cta,
+                t.danger_cta_hover,
+                t.danger_cta,
+                t.danger_cta,
+                0xFFFFFF,
+            ),
+        }
+    };
+
+    let mut btn = div()
+        .id(id)
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .gap_2()
+        .px(px(14.0))
+        .py(px(7.0))
+        .rounded(px(10.0))
+        .bg(rgb(bg))
+        .border_1()
+        .border_color(rgb(border))
+        .text_size(px(12.5))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(rgb(fg));
+
+    if !disabled {
+        btn = btn
+            .cursor_pointer()
+            .hover(move |s| s.bg(rgb(hover_bg)))
+            .active(move |s| s.bg(rgb(active_bg)))
+            .on_click(on_click);
+    }
+    btn.child(label.into())
+}
+
+/// Horizontal segmented selector bar (e.g. theme mode, profile, or preset).
+pub fn segmented_bar<F>(
+    id_prefix: &'static str,
+    options: &[(&'static str, &'static str)],
+    active_key: &str,
+    t: &ThemeTokens,
+    on_select: F,
+) -> Div
+where
+    F: Fn(&'static str, &mut Window, &mut App) + Clone + 'static,
+{
+    let mut bar = div()
+        .flex()
+        .flex_row()
+        .flex_row()
+        .items_center()
+        .gap(px(4.0))
+        .p(px(3.0))
+        .rounded(px(10.0))
+        .bg(rgb(t.surface_container_high))
+        .border_1()
+        .border_color(rgb(t.outline_variant));
+
+    for (idx, &(key, label)) in options.iter().enumerate() {
+        let selected = key == active_key;
+        let bg = if selected {
+            t.primary_container
+        } else {
+            t.surface_container_high
+        };
+        let hover_bg = if selected {
+            t.primary_hover
+        } else {
+            t.surface_container_highest
+        };
+        let border = if selected {
+            t.primary
+        } else {
+            t.surface_container_high
+        };
+        let fg = if selected {
+            t.on_primary_container
+        } else {
+            t.text_secondary
+        };
+        let cb = on_select.clone();
+        bar = bar.child(
+            div()
+                .id((id_prefix, idx))
+                .px(px(12.0))
+                .py(px(5.0))
+                .rounded(px(8.0))
+                .bg(rgb(bg))
+                .border_1()
+                .border_color(rgb(border))
+                .text_size(px(12.0))
+                .font_weight(if selected {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::MEDIUM
+                })
+                .text_color(rgb(fg))
+                .cursor_pointer()
+                .hover(move |s| s.bg(rgb(hover_bg)))
+                .on_click(move |_ev, window, cx| cb(key, window, cx))
+                .child(label),
+        );
+    }
+    bar
+}
