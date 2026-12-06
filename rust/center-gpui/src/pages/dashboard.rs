@@ -905,7 +905,7 @@ impl CenterApp {
                 &t,
             ));
 
-        if s.offline {
+        if s.offline && !self.hydrating {
             let (title, body) = s.warn.clone().unwrap_or((
                 "GigaMate Daemon Offline".to_string(),
                 "Unable to reach gigamate-core.".to_string(),

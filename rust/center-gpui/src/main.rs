@@ -81,6 +81,7 @@ pub struct CenterApp {
     window_appearance: WindowAppearance,
     pub sliders_dirty: bool,
     syncing_sliders: bool,
+    pub hydrating: bool,
 }
 
 impl CenterApp {
@@ -598,6 +599,7 @@ impl CenterApp {
             window_appearance: appearance,
             sliders_dirty: false,
             syncing_sliders: false,
+            hydrating: true,
         };
 
         Self::hydrate_startup(cx);
@@ -839,6 +841,7 @@ impl CenterApp {
                 this.battery = loaded.4;
                 this.rgb = loaded.5;
                 this.automation = loaded.6;
+                this.hydrating = false;
                 this.sliders_dirty = true;
                 this.sync_theme(cx);
                 cx.notify();
@@ -1285,7 +1288,8 @@ fn main() {
             if let Some(rx) = activate_rx {
                 spawn_window_activator(rx, window_handle, cx);
             }
-            // Keep the single-instance guard alive for the process lifetime.
-            let _keep_alive = &instance;
+            // Keep the single-instance guard alive for the process lifetime
+            // (the `run` setup closure returns once the event loop starts).
+            std::mem::forget(instance);
         });
 }
