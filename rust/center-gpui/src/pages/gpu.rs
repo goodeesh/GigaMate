@@ -582,8 +582,12 @@ impl GpuState {
             self.caps.get_bool("hybrid_cpu_supported").unwrap_or(false) || self.snap_hybrid;
         self.cpu_profile_list();
         let active = self.config.get_i64("acpi_profile").unwrap_or(1);
-        if self.cpu_profiles.iter().any(|(p, _)| *p == active) {
-            self.cpu_pid = active;
+        if !self.cpu_profiles.iter().any(|(p, _)| *p == self.cpu_pid) {
+            if self.cpu_profiles.iter().any(|(p, _)| *p == active) {
+                self.cpu_pid = active;
+            } else if let Some(&(first, _)) = self.cpu_profiles.first() {
+                self.cpu_pid = first;
+            }
         }
         let (en, adv, uni, stapm, slow, fast) = self.cpu_settings_for(self.cpu_pid);
         let (min_w, max_w) = self.cpu_bounds();
@@ -2242,7 +2246,7 @@ impl CenterApp {
                         .text_color(rgb(t.text_primary))
                         .child(format!("{:+} MHz", s.mem)),
                 )
-                .child(if s.mem_supported {
+                .child(if s.mem_supported || !live {
                     div()
                         .child(Slider::new(&self.gpu_mem_slider).disabled(!live))
                 } else {
