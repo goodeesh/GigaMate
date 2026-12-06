@@ -208,24 +208,14 @@ impl ThemeTokens {
         }
     }
 
-    /// Tint surfaces/outlines and derive accent/container/hover tones from an
-    /// explicit accent color.
+    /// Derive accent/container/hover tones from an explicit accent color while
+    /// keeping neutral surfaces and borders untouched.
     pub fn with_accent_color(mut self, accent: Option<u32>) -> Self {
         let Some(raw) = accent else {
             return self;
         };
         let luma = relative_luma(raw);
         if self.dark {
-            self.surface = blend(self.surface, raw, 0.03);
-            self.surface_container_low = blend(self.surface_container_low, raw, 0.05);
-            self.surface_container = blend(self.surface_container, raw, 0.06);
-            self.surface_container_high = blend(self.surface_container_high, raw, 0.08);
-            self.surface_container_highest = blend(self.surface_container_highest, raw, 0.10);
-            self.surface_disabled = blend(self.surface_disabled, raw, 0.03);
-            self.outline = blend(self.outline, raw, 0.14);
-            self.outline_variant = blend(self.outline_variant, raw, 0.12);
-            self.divider = blend(self.divider, raw, 0.12);
-
             let eff = if luma < 0.15 {
                 blend(raw, 0xFFFFFF, 0.35)
             } else {
@@ -246,16 +236,6 @@ impl ThemeTokens {
             self.on_primary = on_cta;
             self.on_accent_cta = on_cta;
         } else {
-            self.surface = blend(self.surface, raw, 0.04);
-            self.surface_container_low = blend(self.surface_container_low, raw, 0.06);
-            self.surface_container = blend(self.surface_container, raw, 0.02);
-            self.surface_container_high = blend(self.surface_container_high, raw, 0.08);
-            self.surface_container_highest = blend(self.surface_container_highest, raw, 0.11);
-            self.surface_disabled = blend(self.surface_disabled, raw, 0.03);
-            self.outline = blend(self.outline, raw, 0.16);
-            self.outline_variant = blend(self.outline_variant, raw, 0.12);
-            self.divider = blend(self.divider, raw, 0.12);
-
             let deep = if luma > 0.85 {
                 blend(raw, 0x000000, 0.52)
             } else if luma > 0.65 {
