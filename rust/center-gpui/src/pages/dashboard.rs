@@ -1647,12 +1647,10 @@ impl CenterApp {
         let subtle_hover_border = t.outline;
 
         // 1. DISCRETE GPU
-        let gpu_fg = if s.gpu_status.starts_with("Asleep") {
-            t.primary
-        } else if s.gpu_status.starts_with("Off") || s.gpu_status.starts_with("Not Present") {
+        let gpu_fg = if s.gpu_status.starts_with("Off") || s.gpu_status.starts_with("Not Present") {
             t.text_secondary
         } else {
-            t.warning.fg
+            t.primary
         };
         quick_row = quick_row.child(
             ui::card(&t)
