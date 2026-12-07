@@ -44,43 +44,7 @@ mkdir -p "$APP" "$DKMS"
 # App tree (<out-dir>/app)
 # ---------------------------------------------------------------------------
 
-# 1. Python package tree (immune to Python 3.x minor upgrades)
-mkdir -p "$APP/usr/lib/gigamate/py"
-cp -a "$REPO_ROOT/src/gigamate" "$APP/usr/lib/gigamate/py/"
-find "$APP/usr/lib/gigamate/py" -type d -name '__pycache__' -exec rm -rf {} +
-find "$APP/usr/lib/gigamate/py" -type f \( -name '*.pyc' -o -name '*.pyo' \) -delete
-find "$APP/usr/lib/gigamate/py" -type d -exec chmod 0755 {} +
-find "$APP/usr/lib/gigamate/py" -type f -exec chmod 0644 {} +
-
-# 2. Executable Python launchers in /usr/bin/
-write_launcher() {
-    local name="$1"
-    local module="$2"
-    local func="$3"
-    local target="$APP/usr/bin/$name"
-    mkdir -p "$(dirname "$target")"
-    cat > "$target" <<EOF
-#!/usr/bin/python3
-import os
-import sys
-
-sys.path.insert(0, "/usr/lib/gigamate/py")
-_rel_py = os.path.abspath(
-    os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib", "gigamate", "py")
-)
-if _rel_py != "/usr/lib/gigamate/py" and os.path.isdir(_rel_py):
-    sys.path.insert(0, _rel_py)
-
-from ${module} import ${func}
-
-raise SystemExit(${func}())
-EOF
-    chmod 0755 "$target"
-}
-
-write_launcher "gigamate-center" "gigamate.ui" "run_gui"
-
-# 3. Rust CLI, unified core daemon, and privileged helpers
+# 1. Rust CLI, GPUI Center, unified core daemon, and privileged helpers
 # Build online by default so a cold checkout can fetch crates; set
 # CARGO_OFFLINE=1 to force a fully offline (pre-populated) build.
 RUST_TARGET="$(mktemp -d)"
@@ -95,6 +59,7 @@ for helper in gigamate-dgpu-gate gigamate-dgpu-nvml gigamate-repair gigamate-tel
     install -Dm0755 "$RUST_TARGET/release/$helper" "$APP/usr/lib/gigamate/$helper"
 done
 install -Dm0755 "$RUST_TARGET/release/gigamate" "$APP/usr/bin/gigamate"
+install -Dm0755 "$RUST_TARGET/release/gigamate-center" "$APP/usr/bin/gigamate-center"
 install -Dm0755 "$RUST_TARGET/release/gigamate-core" "$APP/usr/bin/gigamate-core"
 
 # 4. Systemd user unit (unified gigamate-core daemon)
@@ -104,11 +69,13 @@ sed 's|^ExecStart=.*|ExecStart=/usr/bin/gigamate-core|' \
     > "$APP/usr/lib/systemd/user/gigamate.service"
 chmod 0644 "$APP/usr/lib/systemd/user/gigamate.service"
 
-# 5. Systemd user preset & system shutdown unit
+# 5. Systemd user preset & system shutdown/sleep units
 install -Dm0644 "$REPO_ROOT/data/90-gigamate.preset" \
     "$APP/usr/lib/systemd/user-preset/90-gigamate.preset"
 install -Dm0644 "$REPO_ROOT/data/gigamate-dgpu-shutdown.service" \
     "$APP/usr/lib/systemd/system/gigamate-dgpu-shutdown.service"
+install -Dm0644 "$REPO_ROOT/data/gigamate-dgpu-sleep.service" \
+    "$APP/usr/lib/systemd/system/gigamate-dgpu-sleep.service"
 
 # 6. Udev rules
 for rule in 70-gigamate.rules 99-gigamate-dgpu-ac.rules 99-gigamate-smartshift.rules; do
