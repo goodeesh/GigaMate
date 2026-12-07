@@ -82,6 +82,7 @@ pub struct CenterApp {
     pub sliders_dirty: bool,
     syncing_sliders: bool,
     pub hydrating: bool,
+    pub page_scrolls: [ui::SmoothScroll; 6],
 }
 
 impl CenterApp {
@@ -600,6 +601,7 @@ impl CenterApp {
             sliders_dirty: false,
             syncing_sliders: false,
             hydrating: true,
+            page_scrolls: std::array::from_fn(|_| ui::SmoothScroll::new()),
         };
 
         Self::hydrate_startup(cx);
@@ -1346,6 +1348,20 @@ fn parse_gate_confirm_args() -> GateConfirmArgs {
 }
 
 fn main() {
+    for arg in std::env::args().skip(1) {
+        if arg == "--version" || arg == "-V" {
+            println!("gigamate-center {}", env!("CARGO_PKG_VERSION"));
+            return;
+        }
+        if arg == "--help" || arg == "-h" {
+            println!(
+                "gigamate-center {}\n\nUsage: gigamate-center [OPTIONS]\n\nOptions:\n  --gate-confirm             Open dGPU power-gate confirmation dialog\n  --trigger <NAME>           Gate trigger source\n  --target-mode <MODE>       Target power mode\n  --prev-mode <MODE>         Previous power mode\n  -h, --help                 Print help\n  -V, --version              Print version",
+                env!("CARGO_PKG_VERSION")
+            );
+            return;
+        }
+    }
+
     let gate_args = parse_gate_confirm_args();
     if gate_args.enabled {
         overlays::run_gate_confirm_window(
