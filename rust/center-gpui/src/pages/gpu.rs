@@ -1465,13 +1465,10 @@ impl CenterApp {
         let mut col = div()
             .flex()
             .flex_col()
-            .flex_1()
             .w_full()
             .min_w(px(0.0))
             .gap_4()
             .p_6()
-            .id("gpu-scroll")
-            .overflow_y_scroll()
             .child(header_row);
 
         if let Some(e) = s.load_error.clone() {
@@ -2338,7 +2335,7 @@ impl CenterApp {
             );
         }
 
-        col
+        self.page_scrolls[1].wrap("gpu-scroll", col)
     }
 }
 

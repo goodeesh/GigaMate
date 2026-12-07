@@ -344,6 +344,7 @@ Continue?";
 /// Combined overlay state held on `CenterApp`.
 #[derive(Default)]
 pub struct OverlayState {
+    pub app_picker_scroll: ui::SmoothScroll,
     pub transition: TransitionOverlayState,
     pub gate_confirm: DgpuGateConfirmState,
     pub app_picker: DesktopAppPickerState,
@@ -945,13 +946,11 @@ impl CenterApp {
             ))
             .child(Input::new(&self.app_picker_search_input))
             .child(
-                div()
-                    .id("app-picker-scroll")
-                    .flex_1()
+                self.overlays
+                    .app_picker_scroll
+                    .wrap("app-picker-scroll", list)
                     .min_h(px(180.0))
-                    .max_h(px(320.0))
-                    .overflow_y_scroll()
-                    .child(list),
+                    .max_h(px(320.0)),
             )
             .child(
                 div()

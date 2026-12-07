@@ -41,27 +41,15 @@ def test_stage_fhs_layout_and_permissions(tmp_path: Path) -> None:
     assert not (app / "etc").exists()
     assert not (dkms / "etc").exists()
 
-    # Python package staged under /usr/lib/gigamate/py/gigamate/ without bytecode
-    py_pkg = app / "usr" / "lib" / "gigamate" / "py" / "gigamate"
-    assert (py_pkg / "__init__.py").is_file()
-    assert (py_pkg / "__main__.py").is_file()
-    assert (py_pkg / "ui" / "__init__.py").is_file()
-    assert list(py_pkg.rglob("__pycache__")) == []
-    assert list(py_pkg.rglob("*.pyc")) == []
-    assert list(py_pkg.rglob("*.pyo")) == []
-
-    # No install-method marker is staged anymore.
+    # No Python package tree or install-method marker is staged.
+    assert not (app / "usr" / "lib" / "gigamate" / "py").exists()
     assert not (app / "usr" / "lib" / "gigamate" / "install-method").exists()
 
-    # The Center launcher stays Python; the CLI is the Rust binary.
-    launcher = app / "usr" / "bin" / "gigamate-center"
-    assert launcher.is_file(), "Missing launcher gigamate-center"
-    assert _mode(launcher) == 0o755
-    text = launcher.read_text(encoding="utf-8")
-    assert text.startswith("#!/usr/bin/python3\n")
-    assert "/usr/lib/gigamate/py" in text
-    assert "from gigamate.ui import run_gui" in text
-    assert "raise SystemExit(run_gui())" in text
+    # The Center is now a native GPUI ELF binary.
+    center_bin = app / "usr" / "bin" / "gigamate-center"
+    assert center_bin.is_file(), "Missing binary gigamate-center"
+    assert _mode(center_bin) == 0o755
+    assert center_bin.read_bytes()[:4] == b"\x7fELF"
 
     # 3 privileged helpers in /usr/lib/gigamate/
     for helper in ("gigamate-dgpu-gate", "gigamate-dgpu-nvml", "gigamate-repair"):

@@ -945,13 +945,10 @@ impl CenterApp {
         let mut col = div()
             .flex()
             .flex_col()
-            .flex_1()
             .w_full()
             .min_w(px(0.0))
             .gap_4()
             .p_6()
-            .id("settings-scroll")
-            .overflow_y_scroll()
             .child(ui::page_header(
                 "Settings",
                 "Appearance, visible profiles, shortcuts, background daemon & diagnostics",
@@ -1827,7 +1824,7 @@ impl CenterApp {
                 ),
         );
 
-        col
+        self.page_scrolls[5].wrap("settings-scroll", col)
     }
 }
 

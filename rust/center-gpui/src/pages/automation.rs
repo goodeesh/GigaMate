@@ -1217,13 +1217,10 @@ impl CenterApp {
         let mut col = div()
             .flex()
             .flex_col()
-            .flex_1()
             .w_full()
             .min_w(px(0.0))
             .gap_4()
             .p_6()
-            .id("automation-scroll")
-            .overflow_y_scroll()
             .child(ui::page_header(
                 "Automation Hub",
                 "Unified trigger → action rules for power, lighting, idle & boot",
@@ -2204,7 +2201,7 @@ impl CenterApp {
         }
         col = col.child(bc);
 
-        col
+        self.page_scrolls[4].wrap("automation-scroll", col)
     }
 }
 

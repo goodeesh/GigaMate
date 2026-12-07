@@ -894,13 +894,10 @@ impl CenterApp {
         let mut col = div()
             .flex()
             .flex_col()
-            .flex_1()
             .w_full()
             .min_w(px(0.0))
             .gap_4()
             .p_6()
-            .id("dashboard-scroll")
-            .overflow_y_scroll()
             .child(ui::page_header(
                 "Overview",
                 "Hardware profiles, live thermals & quick controls",
@@ -913,7 +910,7 @@ impl CenterApp {
                 "Unable to reach gigamate-core.".to_string(),
             ));
             col = col.child(ui::banner(title, body, Tone::Error, &t));
-            return col;
+            return self.page_scrolls[0].wrap("dashboard-scroll", col);
         }
 
         // ── Power Profile Card ──
@@ -1611,7 +1608,7 @@ impl CenterApp {
             col = col.child(budget_row);
         }
 
-        col
+        self.page_scrolls[0].wrap("dashboard-scroll", col)
     }
 }
 

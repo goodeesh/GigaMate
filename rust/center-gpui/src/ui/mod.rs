@@ -8,6 +8,9 @@ use gpui::{
     FontWeight, Hsla, SharedString, Stateful, Svg, Window,
 };
 
+pub mod smooth_scroll;
+pub use smooth_scroll::SmoothScroll;
+
 use crate::theme::{ThemeTokens, Tone};
 
 /// Render an embedded monochrome SVG icon tinted with `color`.
