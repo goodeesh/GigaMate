@@ -54,3 +54,9 @@ pkexec /usr/lib/gigamate/gigamate-repair acpi-pg00-fix
   You should see `ACPI: Table Upgrade: override [SSDT-OptRf2-Opt2Tabl]` and zero `AE_AML_LOOP_TIMEOUT` / `0xbadf4100` errors.
 - **Rollback**:
   - If GigaMate replaced an existing override, restore the `.bak` file (e.g. `sudo mv /etc/initcpio/acpi_override/ssdt9-fix.aml.bak /etc/initcpio/acpi_override/ssdt9-fix.aml`) or remove `/etc/initcpio/acpi_override/gigamate-pg00-fix.aml`, then rebuild initramfs (`sudo limine-mkinitcpio` or `sudo mkinitcpio -P`).
+
+---
+
+## Suspend / Wake with a Gated dGPU (`gigamate-dgpu-sleep.service`)
+
+If your laptop enters `s2idle` / `nvidia-suspend` while the dGPU is gated off, `data/gigamate-dgpu-sleep.service` automatically restores the gated dGPU onto the PCI bus before suspend so sleep/wake completes cleanly without `nvidia-suspend` or firmware hangs. Ensure the system unit is enabled (`systemctl is-enabled gigamate-dgpu-sleep.service`).

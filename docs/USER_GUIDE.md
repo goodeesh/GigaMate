@@ -1,6 +1,6 @@
 # GigaMate 6.0.1 — User Guide
 
-This guide walks through every page and capability of **GigaMate Center**, the **System Tray**, and key **CLI** workflows in GigaMate 6.0.1. GigaMate Center is a thin PyQt6 client; `gigamate-core` owns the hardware and serves it over JSON-RPC.
+This guide walks through every page and capability of **GigaMate Center**, the **System Tray**, and key **CLI** workflows in GigaMate. **GigaMate Center** (`gigamate-center`, `rust/center-gpui`) is a native Rust GPUI desktop app (featuring an ambient profile-colored top gradient, translucent card headers, smooth scrolling, and a native `--gate-confirm` modal); `gigamate-core` owns the hardware and serves it over JSON-RPC.
 
 ---
 
@@ -26,7 +26,7 @@ This guide walks through every page and capability of **GigaMate Center**, the *
 ### Hardware Power Gate (`Optimus` vs `ECO` / `Auto`)
 
 - **dGPU On · Optimus (Safe Default):** Keeps the dGPU enumerated on PCI while Linux runtime PM (`D3cold`) puts it to sleep whenever idle.
-- **dGPU Off · Battery Only (~0 W):** Immediately opens the **dGPU Power Gate confirmation dialog** showing any apps/services holding `/dev/nvidia*` or blocking external dGPU displays, then detaches the PCI functions and cuts the ACPI power rail.
+- **dGPU Off · Battery Only (~0 W):** Immediately opens the native **dGPU Power Gate confirmation modal** (`--gate-confirm`) with live dGPU holder listing, graceful `SIGTERM` app closing, and a D3cold wait before cutting the ACPI power rail (plus a silent D3cold wait on battery resume when no apps hold the dGPU). On sleep, `gigamate-dgpu-sleep.service` automatically restores a gated dGPU before `s2idle` / `nvidia-suspend` so sleep/wake works cleanly.
   - Available on **battery power only** (locked on AC to prevent accidentally cutting your GPU while plugged in).
   - Switching back to **Optimus** (or plugging in AC in **Auto** mode) restores ACPI power, verifies full PCIe link width (e.g. `PCIe 4.0 x8`), re-probes drivers, and restarts `nvidia-powerd` for full Dynamic Boost.
 

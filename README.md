@@ -2,7 +2,7 @@
 
 **Zero-profile automatic hardware discovery and control center for modern Gigabyte & AORUS laptops on Linux.**
 
-GigaMate 6.0.0 discovers your laptop's ACPI power profiles, per-profile Watt limits, 24-bit HID LampArray keyboard lighting, discrete GPU power gate, hardware hotkeys, and battery charge thresholds directly from live firmware and Linux sysfs at startup — **with zero static laptop JSON files, zero manual calibration wizards, zero `pyusb` driver detaching, and a completed Rust backend (`gigamate-core` + `gigamate` CLI + `pkexec` helpers) behind a thin PyQt6 control center (no GTK3 or AppIndicator3 dependencies)**.
+GigaMate 6.0.0 discovers your laptop's ACPI power profiles, per-profile Watt limits, 24-bit HID LampArray keyboard lighting, discrete GPU power gate, hardware hotkeys, and battery charge thresholds directly from live firmware and Linux sysfs at startup — **with zero static laptop JSON files, zero manual calibration wizards, zero `pyusb` driver detaching, and a 100% native Rust stack (`gigamate-core` daemon + `gigamate` CLI + `gigamate-center` GPUI desktop app + 4 `pkexec` helpers; no Python, Qt, GTK3, or AppIndicator3 dependencies)**.
 
 ---
 
@@ -83,19 +83,20 @@ GigaMate Center automatically follows your desktop's **Dark & Light color scheme
 - **Opt-in Overview live telemetry:** a read-only `gigamate-telemetry` helper streams measured CPU package power (RAPL) and dGPU temperature/power (NVML) into the Overview — **off by default**, and the dGPU half is gated to: Overview open, not minimized (5 s lease), AC, and the dGPU already awake (sysfs `runtime_status` is checked before every NVML call, so a sleeping dGPU is never woken). The tray never reads dGPU telemetry.
 - **Non-blocking helper timeout:** If `gigamate-dgpu-gate` ever hangs in a kernel syscall behind `pkexec`, `gigamate-core` now uses a bounded reap poll on timeout instead of blocking forever in `wait()`, so the UI transition overlay always clears cleanly.
 - **ACPI rail `_STA` verification on gate-off:** `gigamate-dgpu-gate` now verifies that `PG00._STA` (or `_PSC`) actually transitions to OFF after cutting the rail (retrying `_OFF` once if needed). If the rail stays powered on, it rescans PCI and reports `rail_still_on` instead of falsely marking the dGPU as gated off while it silently draws ~15 W.
-- **Post-suspend/resume rail re-verification:** On wake from sleep (`PrepareForSleep` resume), `gigamate-core` runs `gigamate-dgpu-gate reapply-off` whenever the dGPU is gated off, automatically re-cutting the rail if firmware re-powered `PG00` across suspend.
+- **Post-suspend/resume rail re-verification & sleep service:** `data/gigamate-dgpu-sleep.service` restores a gated dGPU before `s2idle` / `nvidia-suspend` so sleep/wake works cleanly, and on wake from sleep (`PrepareForSleep` resume), `gigamate-core` runs `gigamate-dgpu-gate reapply-off` whenever the dGPU is gated off, automatically re-cutting the rail if firmware re-powered `PG00` across suspend.
+- **dGPU Power Gate improvements:** Live dGPU holder listing, graceful `SIGTERM` app close, and D3cold wait before cutting the ACPI power rail (plus silent D3cold wait on battery resume when no apps hold the dGPU), backed by the native `--gate-confirm` GPUI modal.
 
 ## What's New in 6.0.0
 
-- **Rust backend port complete:** `gigamate-core` is now the single owner of hardware and policy — ACPI/firmware discovery, power profiles, keyboard backlight, AC/battery automation, battery care and calibration, USB-C PD budgeting, the dGPU gate and NVML tuning, idle handling, hotkeys, OSD via KDE/D-Bus, and a StatusNotifierItem tray via `ksni`. It serves JSON-RPC over `$XDG_RUNTIME_DIR/gigamate-core.sock`; GigaMate Center is a thin PyQt6 JSON-RPC client with zero direct hardware imports.
-- **All-native executables:** `gigamate` (CLI), `gigamate-core` (daemon), and the privileged `pkexec` helpers `gigamate-dgpu-gate`, `gigamate-dgpu-nvml`, and `gigamate-repair` are Rust binaries. `gigamate_acpi` remains the live C DKMS kernel module (v6.0.0).
+- **100% native Rust stack:** `gigamate-core` is the single owner of hardware and policy — ACPI/firmware discovery, power profiles, keyboard backlight, AC/battery automation, battery care and calibration, USB-C PD budgeting, the dGPU gate and NVML tuning, idle handling, hotkeys, OSD via KDE/D-Bus, and a StatusNotifierItem tray via `ksni`. It serves JSON-RPC over `$XDG_RUNTIME_DIR/gigamate-core.sock`; GigaMate Center (`gigamate-center` in `rust/center-gpui`) is a native Rust GPUI desktop app (using Vulkan/Wayland/X11) with an ambient profile-colored top gradient, translucent card headers, smooth scroll, and a native `--gate-confirm` modal.
+- **All-native executables:** `gigamate` (CLI), `gigamate-core` (daemon), `gigamate-center` (GPUI desktop app), and the 4 privileged `pkexec` helpers (`gigamate-dgpu-gate`, `gigamate-dgpu-nvml`, `gigamate-repair`, `gigamate-telemetry`) are Rust binaries. `gigamate_acpi` remains the live C DKMS kernel module (v6.0.0).
 - **`install.sh` retired:** the legacy script installer is no longer supported. Use a native package or the verified release source tarball; `uninstall.sh` is retained for one release for legacy script installs, and the pinned `v4.5.3` installer remains only as the rollback path for pre-LampArray / non-WMBD hardware.
 - **`x86_64` native packages:** prebuilt `apt`, `dnf`, `zypper`, and `pacman` packages target `x86_64` (`amd64` for `.deb`, `x86_64` for Fedora/openSUSE RPM and Arch) and are built on a **Debian 12 (glibc 2.36) baseline** for deb/rpm and on `archlinux:base-devel` for Arch. `gigamate-dkms` remains architecture-independent (`all` / `noarch` / `any`).
-- **One `VERSION` file:** `6.0.0` is sourced from the root `VERSION` file and kept in sync across `src/gigamate/__init__.py`, `rust/Cargo.toml`, `src/gigamate_acpi/dkms.conf`, and `src/gigamate_acpi/gigamate_acpi.c`.
+- **One `VERSION` file:** `6.0.0` is sourced from the root `VERSION` file and kept in sync across `rust/Cargo.toml`, `src/gigamate_acpi/dkms.conf`, and `src/gigamate_acpi/gigamate_acpi.c`.
 
 ## What's New in 5.2.x
 
-- **Rust core daemon (`gigamate-core`):** the always-on backend now lives in a single Rust process that owns AC/battery automation, idle backlight, hardware hotkeys, dGPU rail policy and NVML tuning, battery calibration, USB-C PD budgeting, the IPC socket, and a StatusNotifierItem tray (via `ksni`). GigaMate Center remains a PyQt6 client.
+- **Rust core daemon (`gigamate-core`):** the always-on backend now lives in a single Rust process that owns AC/battery automation, idle backlight, hardware hotkeys, dGPU rail policy and NVML tuning, battery calibration, USB-C PD budgeting, the IPC socket, and a StatusNotifierItem tray (via `ksni`).
 - **Native CLI and helpers:** `gigamate`, `gigamate-dgpu-gate`, `gigamate-dgpu-nvml`, and `gigamate-repair` are Rust binaries; `gigamate state dump` exposes desired, observed, and gate state as JSON.
 - **Parity and reliability fixes:** the USB-C budget no longer takes over the fan profile, charge-cap enforcement only runs while enabled, resume/AC-return re-asserts correctly, and profile cycling matches the previous behavior.
 
@@ -178,7 +179,7 @@ sudo rpm --import https://goodeesh.github.io/GigaMate/repo/gigamate.asc && sudo 
 
 ### Option 2 — Source tarball (distros without native packages)
 
-Use this path on **Void Linux, Gentoo, NixOS, aarch64**, or any distribution without a native GigaMate package. Install the build dependencies for your distro first: Python 3.10+ with PyQt6, a Rust toolchain, `dkms`, your kernel headers, and the usual C build tools. Then download a tagged release, verify its published checksum, and stage the install trees:
+Use this path on **Void Linux, Gentoo, NixOS, aarch64**, or any distribution without a native GigaMate package. Install the build dependencies for your distro first: a Rust toolchain, `dkms`, your kernel headers, C build tools, and the GPUI build dependencies (`pkg-config`, `libdbus-1-dev`, `libudev-dev`, `libxcb1-dev`, `libxkbcommon-dev`, `libxkbcommon-x11-dev`, `libfontconfig1-dev`, `libfreetype-dev`, `libwayland-dev` on Debian/Ubuntu, or `pkgconf`, `libxcb`, `libxkbcommon`, `libxkbcommon-x11`, `fontconfig`, `freetype2`, `wayland` on Arch; runtime requires `libvulkan1` / `vulkan-icd-loader`). Then download a tagged release, verify its published checksum, and stage the install trees:
 
 ```sh
 VERSION=6.0.3
@@ -220,7 +221,7 @@ systemctl --user enable --now gigamate.service
 Upgrading (by installing a native `v6.0.0` package over your existing setup, or by rebuilding from the source tarball) preserves `~/.config/gigamate/config.json` (your colour, brightness, charge threshold, GPU offsets, and idle settings) and leaves your old `~/.config/gigamate/profiles/` folder untouched on disk in case you ever decide to roll back.
 
 **What changes automatically during the upgrade:**
-1. The always-on backend is the Rust `gigamate-core` daemon (single owner of automation, profiles, backlight, dGPU policy, and the SNI tray), with a thin PyQt6 GigaMate Center as its JSON-RPC client (native installs clean up legacy script-installer user/system files).
+1. The always-on backend is the Rust `gigamate-core` daemon (single owner of automation, profiles, backlight, dGPU policy, and the SNI tray), with the native Rust GPUI `gigamate-center` as its JSON-RPC client (native installs clean up legacy script-installer user/system files).
 2. `gigamate_acpi` rebuilds via DKMS for every installed kernel (running kernel first) and prunes stale unreferenced DKMS versions.
 3. If the daemon detects a **pre-LampArray keyboard** or a **non-`WMBD(0xED)` BIOS**, it prints a compatibility notice with the exact `v4.5.3` rollback command.
 

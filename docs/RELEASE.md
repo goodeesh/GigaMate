@@ -94,7 +94,6 @@ This executes `build-packages` and `verify-packages` (running `./packaging/test-
 
 1. **Bump the version** everywhere the single-root-`VERSION` scheme requires:
    - [`VERSION`](../VERSION) — the source of truth.
-   - [`src/gigamate/__init__.py`](../src/gigamate/__init__.py) — `__version__ = "X.Y.Z"`.
    - [`rust/Cargo.toml`](../rust/Cargo.toml) — `[workspace.package] version` (and the regenerated `rust/Cargo.lock`).
    - [`src/gigamate_acpi/dkms.conf`](../src/gigamate_acpi/dkms.conf) — `PACKAGE_VERSION="X.Y.Z"`.
    - [`src/gigamate_acpi/gigamate_acpi.c`](../src/gigamate_acpi/gigamate_acpi.c) — `#define DRIVER_VERSION "X.Y.Z"`.
@@ -102,12 +101,13 @@ This executes `build-packages` and `verify-packages` (running `./packaging/test-
    [`tests/test_acpi_module_source.py`](../tests/test_acpi_module_source.py) reads the root `VERSION` file and **fails if any of those copies drift**, so the release cannot ship half-bumped. Update release notes and `README.md` / `docs/` version references as needed.
 2. **Run local tests** to confirm a clean tree:
    ```sh
-   QT_QPA_PLATFORM=offscreen python -m pytest tests/ -q
    cargo test --manifest-path rust/Cargo.toml --workspace
+   cargo clippy --manifest-path rust/Cargo.toml --workspace --all-targets -- -D warnings
+   python3 -m pytest tests/ -q
    ```
 3. **Commit, tag, and push:**
    ```sh
-   git add VERSION src/gigamate/__init__.py rust/Cargo.toml rust/Cargo.lock \
+   git add VERSION rust/Cargo.toml rust/Cargo.lock \
      src/gigamate_acpi/dkms.conf src/gigamate_acpi/gigamate_acpi.c
    git commit -m "chore(release): bump version to vX.Y.Z"
    git tag -a vX.Y.Z -m "GigaMate vX.Y.Z"

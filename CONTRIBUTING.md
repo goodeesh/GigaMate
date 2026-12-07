@@ -2,7 +2,7 @@
 
 Thank you for helping improve GigaMate!
 
-GigaMate 6.0.0 uses **zero-profile automatic hardware discovery** — there are no static laptop model JSON files (`profile_data/*.json`), no `gigamate calibrate` wizard, and no `"experimental"` profile locks. The Rust backend port is complete: `gigamate-core` is the single owner of hardware and automation, `gigamate` plus the `pkexec` helpers are Rust binaries, and GigaMate Center is a thin PyQt6 JSON-RPC client. Contributions focus on automatic hardware discovery, the `gigamate_acpi` kernel driver, safe dGPU power gating, the Aero Instrument UI, the Rust core daemon & SNI tray, and tests.
+GigaMate uses **zero-profile automatic hardware discovery** — there are no static laptop model JSON files (`profile_data/*.json`), no `gigamate calibrate` wizard, and no `"experimental"` profile locks. GigaMate is now 100% native Rust: `gigamate-core` (daemon + tray + OSD), `gigamate` (CLI), `gigamate-center` (`rust/center-gpui`, native GPUI desktop app using Vulkan/Wayland/X11), and 4 privileged helpers (`gigamate-dgpu-gate`, `gigamate-dgpu-nvml`, `gigamate-repair`, `gigamate-telemetry`). Contributions focus on automatic hardware discovery, the `gigamate_acpi` kernel driver, safe dGPU power gating, the native GPUI GigaMate Center, the Rust core daemon & SNI tray, and tests.
 
 ---
 
@@ -22,25 +22,22 @@ When opening an issue for hardware detection, power profiles, RGB, dGPU power-ga
 
 ## Development Setup & Running Tests
 
-1. Clone the repository, install a Rust toolchain, and create a virtual environment (giving access to system PyQt6/evdev if installed natively, or installing from PyPI):
+1. Clone the repository, install a Rust toolchain, and install the GPUI build dependencies (Debian/Ubuntu: `pkg-config libdbus-1-dev libudev-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libfontconfig1-dev libfreetype-dev libwayland-dev`; Arch: `pkgconf libxcb libxkbcommon libxkbcommon-x11 fontconfig freetype2 wayland`; runtime requires `libvulkan1` / `vulkan-icd-loader`):
    ```sh
    git clone https://github.com/goodeesh/GigaMate.git
    cd GigaMate
-   python -m venv --system-site-packages .venv
-   source .venv/bin/activate
-   pip install -e .
-   pip install pytest
    ```
-2. Run the full headless Python test suite (including kernel module compilation check if headers for `$(uname -r)` are installed) and the Rust workspace tests:
+2. Run the Rust workspace tests, clippy, and the packaging/ACPI source tests (including kernel module compilation check if headers for `$(uname -r)` are installed):
    ```sh
-   QT_QPA_PLATFORM=offscreen pytest -q
    cargo test --manifest-path rust/Cargo.toml --workspace
+   cargo clippy --manifest-path rust/Cargo.toml --workspace --all-targets -- -D warnings
+   python3 -m pytest tests/ -q
    ```
 3. Validate the retained uninstall script:
    ```sh
    bash -n uninstall.sh
    ```
-4. Keep changes focused and ensure both test suites pass with zero failures before opening a pull request. The version is sourced from the root `VERSION` file and enforced across `src/gigamate/__init__.py`, `rust/Cargo.toml`, `src/gigamate_acpi/dkms.conf`, and `src/gigamate_acpi/gigamate_acpi.c` by `tests/test_acpi_module_source.py`; bump all of them together.
+4. Keep changes focused and ensure all test suites pass with zero failures before opening a pull request. The version is sourced from the root `VERSION` file and enforced across `rust/Cargo.toml`, `src/gigamate_acpi/dkms.conf`, and `src/gigamate_acpi/gigamate_acpi.c` by `tests/test_acpi_module_source.py`; bump all of them together.
 
 ---
 

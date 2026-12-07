@@ -11,8 +11,8 @@ same config file. This is the fact every bug in §3 grows from.
 | Actor | Process | Polls | Writes hardware? | Writes config? |
 |---|---|---|---|---|
 | Core daemon | `gigamate.service` (`gigamate-core`, Rust) | 5 s AC / 15 s battery / 2 s USB-C / 2 s dGPU | yes (ACPI profiles, backlight, battery care, USB-C budget, dGPU gate & NVML tuning, hotkeys, OSD) | yes |
-| GigaMate Center | separate PyQt6 JSON-RPC client (`gigamate center`) | 1 s config-mtime check while open | through the daemon IPC | through the daemon IPC |
-| CLI / helpers | Rust `gigamate`; privileged `pkexec` helpers (`gigamate-dgpu-gate`, `gigamate-dgpu-nvml`, `gigamate-repair`) | — | through the daemon IPC or helpers | through the daemon IPC |
+| GigaMate Center | native Rust GPUI JSON-RPC client (`gigamate-center`, `rust/center-gpui`) | event-driven IPC + config refresh | through the daemon IPC | through the daemon IPC |
+| CLI / helpers | Rust `gigamate`; privileged `pkexec` helpers (`gigamate-dgpu-gate`, `gigamate-dgpu-nvml`, `gigamate-repair`, `gigamate-telemetry`) | — | through the daemon IPC or helpers | through the daemon IPC |
 | Kernel module | `gigamate_acpi` (C DKMS) | — | exposes ACPI/sysfs attributes only | no |
 
 Before the Rust port, the Python backend measured 68 `update_config()` call
@@ -97,15 +97,12 @@ inventory after the 6.0.0 port:
 
 ## 6. Testing model
 
-- Rust unit tests (`cargo test --workspace`) cover the ACPI/EC controller,
-  automation, backlight, dGPU policy, USB-C budget, and update checks.
-- Python tests cover the PyQt6 UI, UI purity/layering, packaging invariants,
+- Rust unit tests (`cargo test --manifest-path rust/Cargo.toml --workspace`) cover the ACPI/EC controller,
+  automation, backlight, dGPU policy, USB-C budget, update checks, and GPUI Center.
+- Python tests (`python3 -m pytest tests/ -q`) cover packaging invariants,
   the ACPI module source, the retained uninstall script, and the version sync
   enforced by `tests/test_acpi_module_source.py` (root `VERSION` vs.
-  `src/gigamate/__init__.py`, `rust/Cargo.toml`, `dkms.conf`, and
-  `gigamate_acpi.c`).
-- `tests/test_layering.py` is a ratchet: UI modules may only talk to hardware
-  through `gigamate.ui.ipc_client`, and the allowlist stays empty.
+  `rust/Cargo.toml`, `dkms.conf`, and `gigamate_acpi.c`).
 
 ## 7. Release workflow
 

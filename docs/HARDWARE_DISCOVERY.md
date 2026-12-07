@@ -52,7 +52,7 @@ GigaMate discovers and manages discrete GPU power state through ACPI and PCI sys
 
 ## 4. Rust Core Daemon, SNI Tray & Wayland Idle Intelligence
 
-- **Architecture:** `gigamate-core` (Rust) runs all polling, AC/Battery profile automation, profile-linked RGB, idle backlight sleep, BMS periodic calibration, and dGPU policy, exposes a StatusNotifierItem tray via `ksni`, and serves JSON-RPC on `$XDG_RUNTIME_DIR/gigamate-core.sock` — eliminating GTK3 and `AppIndicator3`. GigaMate Center remains a thin PyQt6 client that talks to the daemon over IPC.
+- **Architecture:** `gigamate-core` (Rust) runs all polling, AC/Battery profile automation, profile-linked RGB, idle backlight sleep, BMS periodic calibration, and dGPU policy, exposes a StatusNotifierItem tray via `ksni`, and serves JSON-RPC on `$XDG_RUNTIME_DIR/gigamate-core.sock` — eliminating GTK3, `AppIndicator3`, and Python/Qt. GigaMate Center (`gigamate-center` in `rust/center-gpui`) is a native Rust GPUI client that talks to the daemon over IPC.
 - **Idle Monitoring (`rust/core/src/idle.rs`):** Supports desktop session idle (KDE/GNOME/Mutter/D-Bus) as well as **Built-in keyboard & touchpad only** hardware filtering using `evdev` plus non-blocking `/dev/hidraw*` `input0` monitoring for compatibility with `EVIOCGRAB` key-remappers (**Toshy** / `xwaykeyz`) on Wayland.
 
 ---
