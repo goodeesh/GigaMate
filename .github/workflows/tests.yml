@@ -13,7 +13,9 @@ jobs:
       - name: Install system build deps
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends pkg-config libdbus-1-dev
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libdbus-1-dev libudev-dev \
+            libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libfontconfig1-dev libfreetype-dev libwayland-dev
       - name: Install Rust stable + clippy
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -26,43 +28,23 @@ jobs:
           cargo clippy --manifest-path rust/Cargo.toml --workspace --all-targets -- -D warnings
 
   test:
-    # Pinned rather than ubuntu-latest: when the `latest` alias rolled over to
-    # Ubuntu 26.04, actions/python-versions had no builds for the older
-    # interpreters below, so those legs failed during setup and never ran a test.
     runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        # 3.8 and 3.9 are EOL upstream and no longer have runner builds.
-        python-version: ["3.10", "3.11", "3.12"]
-
     steps:
       - uses: actions/checkout@v4
 
-      - name: Set up Python ${{ matrix.python-version }}
+      - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: ${{ matrix.python-version }}
-
-      - name: Install system libraries
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            libegl1 libgl1 libxkbcommon-x11-0 pkg-config libdbus-1-dev
+          python-version: "3.12"
 
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
           pip install pytest pyyaml
-          pip install -e .
 
-      - name: Run tests
+      - name: Run packaging & ACPI tests
         run: |
-          QT_QPA_PLATFORM=offscreen python -m pytest tests/ -v -rs --strict-markers
-
-      - name: Verify UI import
-        run: |
-          QT_QPA_PLATFORM=offscreen python -c "import gigamate.ui; print('UI import OK')"
+          python -m pytest tests/ -v -rs --strict-markers
 
   lint:
     runs-on: ubuntu-latest

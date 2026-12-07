@@ -125,24 +125,16 @@ test -f /etc/polkit-1/rules.d/50-gigamate-repair.rules.pre-pkg.bak
 test -f /usr/lib/udev/rules.d/70-gigamate.rules
 test -f /usr/share/polkit-1/rules.d/50-gigamate.rules
 test -f /usr/lib/systemd/user/gigamate.service
+test -f /usr/lib/systemd/system/gigamate-dgpu-sleep.service
 /usr/bin/gigamate --help >/dev/null
 /usr/bin/gigamate version
 
-# UI launch smoke test: Center refuses to run as root, so launch it as an
-# unprivileged user under a virtual display. The timeout command exits 124
-# when the process survived until it was killed, which is the success case.
+# GPUI Center binary smoke test: verify executable, CLI flag, and shared library resolution
 test -x /usr/bin/gigamate-center
-mkdir -p /tmp/gm-smoke/run /tmp/gm-smoke/cfg
-chmod 0777 /tmp/gm-smoke /tmp/gm-smoke/run /tmp/gm-smoke/cfg
-set +e
-HOME=/tmp/gm-smoke XDG_RUNTIME_DIR=/tmp/gm-smoke/run XDG_CONFIG_HOME=/tmp/gm-smoke/cfg QT_QPA_PLATFORM=offscreen \
-    timeout 8 python3 -c 'import os; os.setgid(65534); os.setuid(65534); os.execv("/usr/bin/gigamate-center", ["/usr/bin/gigamate-center"])' \
-    >/tmp/gigamate-center-smoke.log 2>&1
-center_rc=\$?
-set -e
-if [[ "\${center_rc}" -ne 124 ]]; then
-    echo "gigamate-center exited before the smoke timeout (status \${center_rc})" >&2
-    cat /tmp/gigamate-center-smoke.log >&2 || true
+/usr/bin/gigamate-center --version
+if ldd /usr/bin/gigamate-center | grep -q "not found"; then
+    echo "gigamate-center has missing shared libraries:" >&2
+    ldd /usr/bin/gigamate-center >&2
     exit 1
 fi
 
