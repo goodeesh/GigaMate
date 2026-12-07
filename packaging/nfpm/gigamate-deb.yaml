@@ -9,8 +9,13 @@ description: "Gigabyte laptop management for Linux — keyboard RGB, fan monitor
 homepage: "https://github.com/goodeesh/GigaMate"
 license: "MIT"
 depends:
-  - "python3 (>= 3.10)"
-  - "python3-pyqt6"
+  - "libxcb1"
+  - "libxcb-xkb1"
+  - "libxkbcommon0"
+  - "libxkbcommon-x11-0"
+  - "libvulkan1"
+  - "libwayland-client0"
+  - "fontconfig"
   - "polkitd | policykit-1"
   - "gigamate-dkms"
 contents:

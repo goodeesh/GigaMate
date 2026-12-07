@@ -5,7 +5,7 @@ pkgver=@PKGVER@
 pkgrel=1
 pkgdesc="Gigabyte laptop management for Linux — keyboard RGB, fan monitoring, power profiles, and dGPU tuning"
 arch=('x86_64')
-makedepends=('rust')
+makedepends=('rust' 'pkgconf' 'libxcb' 'libxkbcommon' 'libxkbcommon-x11' 'fontconfig' 'freetype2' 'wayland')
 url='https://github.com/goodeesh/GigaMate'
 license=('MIT')
 source=("@SOURCE_URL@")
@@ -16,7 +16,7 @@ build() {
 }
 
 package_gigamate() {
-    depends=('python' 'python-pyqt6' 'polkit' 'gigamate-dkms')
+    depends=('libxcb' 'libxkbcommon' 'libxkbcommon-x11' 'vulkan-icd-loader' 'wayland' 'fontconfig' 'polkit' 'gigamate-dkms')
     install=gigamate.install
 
     mkdir -p "$pkgdir/usr"
