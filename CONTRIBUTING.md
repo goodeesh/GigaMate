@@ -33,11 +33,23 @@ When opening an issue for hardware detection, power profiles, RGB, dGPU power-ga
    cargo clippy --manifest-path rust/Cargo.toml --workspace --all-targets -- -D warnings
    python3 -m pytest tests/ -q
    ```
-3. Validate the retained uninstall script:
+3. **Local Development Loop (avoid reinstalling system packages while iterating):**
+   - **UI (`gigamate-center`)**: Close any running `gigamate-center` window and run directly against your installed `gigamate-core` daemon (fast incremental build, no `sudo`, leaves your installed release intact):
+     ```sh
+     cargo run --manifest-path rust/Cargo.toml -p center-gpui
+     ```
+   - **Daemon (`gigamate-core`)**: Stop the user service, run the local build in a terminal for live logs, then restart the service when done:
+     ```sh
+     systemctl --user stop gigamate.service
+     cargo run --manifest-path rust/Cargo.toml -p gigamate-core
+     systemctl --user start gigamate.service
+     ```
+   - **Full Arch package (`packaging/build-local-arch.sh`)**: Reserve for pre-release verification or when changing `packaging/`, systemd units, or DKMS.
+4. Validate the retained uninstall script:
    ```sh
    bash -n uninstall.sh
    ```
-4. Keep changes focused and ensure all test suites pass with zero failures before opening a pull request. The version is sourced from the root `VERSION` file and enforced across `rust/Cargo.toml`, `src/gigamate_acpi/dkms.conf`, and `src/gigamate_acpi/gigamate_acpi.c` by `tests/test_acpi_module_source.py`; bump all of them together.
+5. Keep changes focused and ensure all test suites pass with zero failures before opening a pull request. The version is sourced from the root `VERSION` file and enforced across `rust/Cargo.toml`, `src/gigamate_acpi/dkms.conf`, and `src/gigamate_acpi/gigamate_acpi.c` by `tests/test_acpi_module_source.py`; bump all of them together.
 
 ---
 

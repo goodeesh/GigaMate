@@ -5,6 +5,9 @@ pkgver=@PKGVER@
 pkgrel=1
 pkgdesc="Gigabyte laptop management for Linux — keyboard RGB, fan monitoring, power profiles, and dGPU tuning"
 arch=('x86_64')
+# Rust LTO is configured in rust/Cargo.toml. makepkg's C LTO (-flto=auto) turns
+# wayland-backend's C log shim into bitcode the Rust linker cannot resolve.
+options=('!lto')
 makedepends=('rust' 'pkgconf' 'libxcb' 'libxkbcommon' 'libxkbcommon-x11' 'fontconfig' 'freetype2' 'wayland')
 url='https://github.com/goodeesh/GigaMate'
 license=('MIT')
