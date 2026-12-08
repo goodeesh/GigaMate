@@ -413,6 +413,48 @@ pub fn power_envelope_bar(
         .child(div().text_xs().text_color(rgb(p.sub)).child(legend))
 }
 
+/// Rounded battery level bar (`pct / 100`) with a crisp 2px vertical tick at
+/// `cap_pct / 100` when the charge cap is below 100%.
+pub fn battery_bar(pct: i32, cap_pct: i32, accent: u32, track: u32, tick: u32) -> Div {
+    let pct_f = (pct.clamp(0, 100) as f32) / 100.0;
+    let cap_f = (cap_pct.clamp(0, 100) as f32) / 100.0;
+
+    div().w_full().h(px(12.0)).child(
+        gpui::canvas(
+            |bounds, _, _| bounds,
+            move |bounds, _, window, _| {
+                let x0 = f32::from(bounds.origin.x);
+                let y0 = f32::from(bounds.origin.y);
+                let w = f32::from(bounds.size.width);
+                if w < 12.0 {
+                    return;
+                }
+                let bar_y = y0 + 2.0;
+                let bar_h = 8.0;
+                paint_rounded_rect(window, x0, bar_y, w, bar_h, 4.0, hsla_of(track, 1.0));
+
+                let fill_w = (w * pct_f).min(w);
+                if fill_w > 0.5 {
+                    paint_rounded_rect(window, x0, bar_y, fill_w, bar_h, 4.0, hsla_of(accent, 1.0));
+                }
+
+                if cap_pct < 100 && cap_pct > 0 {
+                    let cap_x = x0 + (w * cap_f).min(w - 2.0);
+                    window.paint_quad(gpui::fill(
+                        gpui::bounds(
+                            gpui::point(px(cap_x - 1.0), px(bar_y - 1.0)),
+                            gpui::size(px(2.0), px(bar_h + 2.0)),
+                        ),
+                        rgb(tick),
+                    ));
+                }
+            },
+        )
+        .w_full()
+        .h(px(12.0)),
+    )
+}
+
 // ---------------------------------------------------------------------------
 // 4. USB-C Budget Bar (GPU + CPU + diagonal-hatched Safety Buffer)
 // ---------------------------------------------------------------------------
