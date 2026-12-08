@@ -31,6 +31,10 @@ pub enum Tone {
     Neutral,
 }
 
+/// Default static in-app accent color (Aero Teal).
+pub const DEFAULT_ACCENT_HEX: &str = "#14B8A6";
+pub const DEFAULT_ACCENT_RGB: u32 = 0x14B8A6;
+
 /// Dynamic profile accent colors (Quiet, Balanced, Performance, Gaming).
 pub const PROFILE_ACCENTS: [(i64, u32); 4] = [
     (0, 0x3B82F6), // Quiet — cobalt blue
@@ -308,7 +312,7 @@ fn blend(base: u32, target: u32, t: f32) -> u32 {
 }
 
 /// Parse a `"#rrggbb"` (or `"rrggbb"`) hex color into a packed RGB value.
-fn parse_hex_rgb(s: &str) -> Option<u32> {
+pub fn parse_hex_rgb(s: &str) -> Option<u32> {
     let s = s.trim().trim_start_matches('#');
     if s.len() != 6 {
         return None;
@@ -338,6 +342,32 @@ pub fn resolve_profile_accent(cfg: &JsonValue, profile_id: i64) -> Option<u32> {
         .iter()
         .find(|&&(id, _)| id == profile_id)
         .map(|&(_, c)| c)
+}
+
+/// Resolve the in-app accent color from UI preferences:
+/// `ui_accent_follow_profile` (default `false`) tints the UI with the active
+/// profile's keyboard color, while `ui_accent_color` (default
+/// `DEFAULT_ACCENT_HEX`) is the static custom accent.
+pub fn resolve_ui_accent(
+    ui_cfg: &JsonValue,
+    profile_cfg: &JsonValue,
+    active_profile_id: Option<i64>,
+) -> Option<u32> {
+    if ui_cfg
+        .get_bool("ui_accent_follow_profile")
+        .unwrap_or(false)
+    {
+        return active_profile_id
+            .filter(|&pid| pid >= 0)
+            .and_then(|pid| resolve_profile_accent(profile_cfg, pid))
+            .or(Some(DEFAULT_ACCENT_RGB));
+    }
+    Some(
+        ui_cfg
+            .get_str("ui_accent_color")
+            .and_then(parse_hex_rgb)
+            .unwrap_or(DEFAULT_ACCENT_RGB),
+    )
 }
 
 /// Perceptual brightness of a packed RGB color in `[0.0, 1.0]`.

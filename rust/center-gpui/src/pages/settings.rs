@@ -21,8 +21,10 @@ use gigamate_common::json::JsonValue;
 
 use crate::ipc;
 use crate::jobs::run_background;
-use crate::theme::Tone;
+use crate::pages::rgb::swatch_dot;
+use crate::theme::{self, Tone};
 use crate::ui::{self, ButtonVariant};
+use crate::widgets;
 use crate::CenterApp;
 
 /// Canonical profile names, cf. `PROFILE_NAMES` in `constants.py`.
@@ -38,6 +40,11 @@ const THEME_PREFS: [(&str, &str); 3] = [
     ("system", "System"),
     ("dark", "Dark"),
     ("light", "Light"),
+];
+
+/// Curated quick-preset accent colors for the in-app UI.
+const ACCENT_PRESETS: [&str; 8] = [
+    "#14B8A6", "#38BDF8", "#3B82F6", "#8B5CF6", "#EC4899", "#F59E0B", "#FF6B2B", "#EF4444",
 ];
 
 /// Hardware actions for the shortcuts card, cf. `_SHORTCUT_ACTIONS`.
@@ -241,6 +248,19 @@ impl SettingsState {
         } else {
             "system".to_string()
         }
+    }
+
+    pub(crate) fn accent_follow_profile(&self) -> bool {
+        self.cfg_bool("ui_accent_follow_profile", false)
+    }
+
+    /// Validated `"#RRGGBB"` in-app accent, falling back to Aero Teal.
+    pub(crate) fn accent_color_hex(&self) -> String {
+        self.config
+            .get_str("ui_accent_color")
+            .filter(|s| theme::parse_hex_rgb(s).is_some())
+            .map(|s| format!("#{}", s.trim().trim_start_matches('#').to_uppercase()))
+            .unwrap_or_else(|| theme::DEFAULT_ACCENT_HEX.to_string())
     }
 
     /// Effective dark mode, cf. `resolve_color_scheme` (Qt checks the desktop
@@ -844,6 +864,22 @@ impl CenterApp {
         );
     }
 
+    /// Optimistically apply a custom in-app accent color, re-sync
+    /// `gpui_component::Theme`, and persist it off the UI thread.
+    pub fn apply_ui_accent_color(&mut self, hex: String, cx: &mut Context<Self>) {
+        set_cfg_key(
+            &mut self.settings.config,
+            "ui_accent_color",
+            JsonValue::Str(hex.clone()),
+        );
+        self.sync_theme(cx);
+        cx.notify();
+        Self::settings_patch_bg(
+            cx,
+            vec![("ui_accent_color".to_string(), JsonValue::Str(hex))],
+        );
+    }
+
     /// Save the recorded desktop shortcut into `config["desktop_shortcuts"]`
     /// and register all active shortcuts for the action with KDE Plasma / GNOME.
     pub fn save_and_register_shortcut(&mut self, cx: &mut Context<Self>) {
@@ -935,6 +971,13 @@ impl CenterApp {
         let s = &self.settings;
         let current_pref = s.theme_pref();
         let telemetry_on = s.cfg_bool("overview_dgpu_telemetry_enabled", false);
+        let accent_follow = s.accent_follow_profile();
+        let accent_hex = s.accent_color_hex();
+        let accent_rgb = theme::parse_hex_rgb(&accent_hex).unwrap_or(theme::DEFAULT_ACCENT_RGB);
+        let accent_r = ((accent_rgb >> 16) & 0xFF) as u8;
+        let accent_g = ((accent_rgb >> 8) & 0xFF) as u8;
+        let accent_b = (accent_rgb & 0xFF) as u8;
+        let accent_is_default = accent_hex.eq_ignore_ascii_case(theme::DEFAULT_ACCENT_HEX);
         let chips = s.diag_chips();
         let profiles = s.profiles.clone();
         let disabled = s.disabled.clone();
@@ -960,62 +1003,213 @@ impl CenterApp {
         }
 
         // ── 1. Appearance Card ──
-        col = col.child(
-            ui::card(&t)
-                .child(section_header("APPEARANCE"))
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap_1()
-                                .child(
-                                    div()
-                                        .text_size(px(13.0))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(rgb(t.text_primary))
-                                        .child("Color scheme"),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(12.0))
-                                        .text_color(rgb(t.text_secondary))
-                                        .child("Follow desktop appearance or force Dark / Light mode."),
-                                ),
-                        )
-                        .child({
-                            let entity = cx.entity().clone();
-                            ui::segmented_bar(
-                                "theme-pref",
-                                &THEME_PREFS,
-                                current_pref.as_str(),
-                                &t,
-                                move |key, _window, cx| {
-                                    let pref = key.to_string();
-                                    let _ = entity.update(cx, |this, cx| {
-                                        this.settings.action_error = None;
-                                        set_cfg_key(
-                                            &mut this.settings.config,
-                                            "ui_theme",
-                                            JsonValue::Str(pref.clone()),
-                                        );
-                                        this.sync_theme(cx);
-                                        cx.notify();
-                                        Self::settings_patch_bg(
-                                            cx,
-                                            vec![("ui_theme".to_string(), JsonValue::Str(pref))],
-                                        );
-                                    });
-                                },
+        let mut appearance_card = ui::card(&t)
+            .child(section_header("APPEARANCE"))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_size(px(13.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(t.text_primary))
+                                    .child("Color scheme"),
                             )
-                        }),
-                ),
-        );
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(rgb(t.text_secondary))
+                                    .child("Follow desktop appearance or force Dark / Light mode."),
+                            ),
+                    )
+                    .child({
+                        let entity = cx.entity().clone();
+                        ui::segmented_bar(
+                            "theme-pref",
+                            &THEME_PREFS,
+                            current_pref.as_str(),
+                            &t,
+                            move |key, _window, cx| {
+                                let pref = key.to_string();
+                                let _ = entity.update(cx, |this, cx| {
+                                    this.settings.action_error = None;
+                                    set_cfg_key(
+                                        &mut this.settings.config,
+                                        "ui_theme",
+                                        JsonValue::Str(pref.clone()),
+                                    );
+                                    this.sync_theme(cx);
+                                    cx.notify();
+                                    Self::settings_patch_bg(
+                                        cx,
+                                        vec![("ui_theme".to_string(), JsonValue::Str(pref))],
+                                    );
+                                });
+                            },
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .py_1()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_size(px(13.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(t.text_primary))
+                                    .child("Follow keyboard light for in-app accent"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(rgb(t.text_secondary))
+                                    .child("Tint the app UI to match the active profile's keyboard color."),
+                            ),
+                    )
+                    .child(
+                        Switch::new("accent-follow-toggle")
+                            .checked(accent_follow)
+                            .on_click(cx.listener(move |this, on: &bool, _window, cx| {
+                                let next = *on;
+                                this.settings.action_error = None;
+                                set_cfg_key(
+                                    &mut this.settings.config,
+                                    "ui_accent_follow_profile",
+                                    JsonValue::Bool(next),
+                                );
+                                this.sync_theme(cx);
+                                cx.notify();
+                                Self::settings_patch_bg(
+                                    cx,
+                                    vec![(
+                                        "ui_accent_follow_profile".to_string(),
+                                        JsonValue::Bool(next),
+                                    )],
+                                );
+                            })),
+                    ),
+            );
+
+        if !accent_follow {
+            appearance_card = appearance_card.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .pt_3()
+                    .border_t_1()
+                    .border_color(rgb(t.outline_variant))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(px(13.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(t.text_primary))
+                                    .child("Accent color"),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap_2()
+                                            .child(
+                                                div()
+                                                    .w(px(18.0))
+                                                    .h(px(18.0))
+                                                    .rounded_full()
+                                                    .bg(rgb(accent_rgb))
+                                                    .border_1()
+                                                    .border_color(rgb(t.outline)),
+                                            )
+                                            .child(
+                                                ui::mono()
+                                                    .text_size(px(12.0))
+                                                    .text_color(rgb(t.text_secondary))
+                                                    .child(accent_hex.clone()),
+                                            ),
+                                    )
+                                    .child(ui::action_button(
+                                        "accent-reset",
+                                        "Reset",
+                                        ButtonVariant::Secondary,
+                                        accent_is_default,
+                                        &t,
+                                        cx.listener(|this, _ev, _window, cx| {
+                                            this.apply_ui_accent_color(
+                                                theme::DEFAULT_ACCENT_HEX.to_string(),
+                                                cx,
+                                            );
+                                        }),
+                                    )),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(8.0))
+                            .children(ACCENT_PRESETS.iter().enumerate().map(|(i, h)| {
+                                let sel = h.eq_ignore_ascii_case(&accent_hex);
+                                let picked = h.to_string();
+                                swatch_dot(
+                                    h,
+                                    sel,
+                                    t.outline_variant,
+                                    t.outline,
+                                    t.primary,
+                                    t.surface_container,
+                                )
+                                .id(("accent-sw", i))
+                                .on_click(cx.listener(move |this, _ev, _window, cx| {
+                                    this.apply_ui_accent_color(picked.clone(), cx);
+                                }))
+                            })),
+                    )
+                    .child(widgets::rgb_color_pad(
+                        "settings-accent-pad",
+                        accent_r,
+                        accent_g,
+                        accent_b,
+                        cx,
+                        move |this, nr, ng, nb, cx| {
+                            this.apply_ui_accent_color(format!("#{nr:02X}{ng:02X}{nb:02X}"), cx);
+                        },
+                    )),
+            );
+        }
+
+        col = col.child(appearance_card);
 
         // ── 2. Visible Power Profiles Card ──
         let enabled_count = profiles.iter().filter(|(p, _)| !disabled.contains(p)).count();

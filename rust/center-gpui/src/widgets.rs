@@ -1061,18 +1061,19 @@ pub fn keyboard_deck(
 
 /// Interactive 2D Hue × Saturation picker canvas showing the full HSV spectrum
 /// with a circular selection indicator. Supports click and drag picking,
-/// invoking `on_pick(app, r, g, b)`.
+/// invoking `on_pick(app, r, g, b, cx)`.
 pub fn rgb_color_pad(
     id: impl Into<ElementId>,
     r: u8,
     g: u8,
     b: u8,
     cx: &mut Context<CenterApp>,
-    on_pick: impl Fn(&mut CenterApp, u8, u8, u8) + 'static,
+    on_pick: impl Fn(&mut CenterApp, u8, u8, u8, &mut Context<CenterApp>) + 'static,
 ) -> Stateful<Div> {
     let (cur_h, cur_s, _cur_v) = rgb_to_hsv(r, g, b);
     let bounds_cell: Rc<Cell<Option<gpui::Bounds<gpui::Pixels>>>> = Rc::new(Cell::new(None));
-    let on_pick: Rc<dyn Fn(&mut CenterApp, u8, u8, u8)> = Rc::new(on_pick);
+    let on_pick: Rc<dyn Fn(&mut CenterApp, u8, u8, u8, &mut Context<CenterApp>)> =
+        Rc::new(on_pick);
 
     let prepaint_bounds = Rc::clone(&bounds_cell);
     let spectrum = gpui::canvas(
@@ -1141,7 +1142,7 @@ pub fn rgb_color_pad(
             MouseButton::Left,
             cx.listener(move |this, ev: &gpui::MouseDownEvent, _window, cx| {
                 if let Some((nr, ng, nb)) = pick_from_bounds(down_bounds.get(), ev.position) {
-                    down_pick(this, nr, ng, nb);
+                    down_pick(this, nr, ng, nb, cx);
                     cx.notify();
                 }
             }),
@@ -1149,7 +1150,7 @@ pub fn rgb_color_pad(
         .on_mouse_move(cx.listener(move |this, ev: &gpui::MouseMoveEvent, _window, cx| {
             if ev.pressed_button == Some(MouseButton::Left) {
                 if let Some((nr, ng, nb)) = pick_from_bounds(move_bounds.get(), ev.position) {
-                    move_pick(this, nr, ng, nb);
+                    move_pick(this, nr, ng, nb, cx);
                     cx.notify();
                 }
             }

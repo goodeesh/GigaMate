@@ -715,14 +715,20 @@ impl CenterApp {
         self.syncing_sliders = false;
     }
 
-    fn active_profile_accent(&self) -> Option<u32> {
-        let active_pid = self.dashboard.active.filter(|&pid| pid >= 0)?;
-        let cfg = if self.automation.config.get("profile_rgb_map").is_some() {
+    fn active_ui_accent(&self) -> Option<u32> {
+        let ui_cfg = if self.settings.config.get("ui_accent_follow_profile").is_some()
+            || self.settings.config.get("ui_accent_color").is_some()
+        {
+            &self.settings.config
+        } else {
+            &self.dashboard.config
+        };
+        let profile_cfg = if self.automation.config.get("profile_rgb_map").is_some() {
             &self.automation.config
         } else {
             &self.dashboard.config
         };
-        theme::resolve_profile_accent(cfg, active_pid)
+        theme::resolve_ui_accent(ui_cfg, profile_cfg, self.dashboard.active)
     }
 
     /// Resolve effective dark/light mode from user preference + desktop
@@ -737,13 +743,13 @@ impl CenterApp {
             ),
         };
         self.dark = want_dark;
-        let accent = self.active_profile_accent();
+        let accent = self.active_ui_accent();
         theme::sync_gpui_component_theme(want_dark, accent, &mut self.kit_dark, cx);
     }
 
-    /// Active Aero Instrument design tokens, tinted by the active ACPI profile.
+    /// Active Aero Instrument design tokens, tinted by the active profile.
     pub fn tokens(&self) -> ThemeTokens {
-        ThemeTokens::for_mode(self.dark).with_accent_color(self.active_profile_accent())
+        ThemeTokens::for_mode(self.dark).with_accent_color(self.active_ui_accent())
     }
 
     /// Compatibility flat palette derived from active `ThemeTokens`.

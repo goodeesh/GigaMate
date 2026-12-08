@@ -367,7 +367,7 @@ fn dispatch_rgb_bg(
     );
 }
 
-fn swatch_dot(
+pub(crate) fn swatch_dot(
     hex: &str,
     selected: bool,
     outline: u32,
@@ -423,7 +423,6 @@ impl CenterApp {
         let pct = s.preview_pct.unwrap_or_else(|| effective_pct(&s.config)).max(0);
         let enabled = is_enabled(&s.config);
         let supported = s.kbd_state == "supported";
-        let profile_linked = s.config.get_bool("profile_rgb_enabled").unwrap_or(false);
         let entity = cx.entity();
 
         // ── Page Header with trailing deep links & power button ──
@@ -545,7 +544,7 @@ impl CenterApp {
 
         if supported {
             let entity_pad = entity.clone();
-            let pad = widgets::rgb_color_pad("rgb-hsv-pad", r, g, b, cx, move |this, nr, ng, nb| {
+            let pad = widgets::rgb_color_pad("rgb-hsv-pad", r, g, b, cx, move |this, nr, ng, nb, _cx| {
                 let picked = format!("#{nr:02x}{ng:02x}{nb:02x}");
                 let (patch, en, h, p) = this.rgb.prepare_commit_hex(&picked);
                 let entity_bg = entity_pad.clone();
