@@ -5,10 +5,9 @@ resolver = "2"
 [workspace.package]
 version = "7.0.0"
 
-# EXPERIMENTAL (experiment/gpui only): xattr 0.2.3 is incompatible with
-# libc >= 0.2.17x on Linux (`libc::ENOATTR` removed; ENODATA is the same
-# errno). One-line vendored fix in rust/patches/xattr; unpinned if upstream
-# zed-async-tar moves off xattr 0.2. Remove with the experiment if dropped.
+# xattr 0.2.3 is incompatible with libc >= 0.2.17x on Linux (`libc::ENOATTR`
+# removed; ENODATA is the same errno). One-line vendored fix in
+# rust/patches/xattr; unpin if upstream zed-async-tar moves off xattr 0.2.
 [patch.crates-io]
 xattr = { path = "patches/xattr" }
 

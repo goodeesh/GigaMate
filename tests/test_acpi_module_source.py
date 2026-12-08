@@ -27,9 +27,7 @@ def test_gigamate_acpi_exposes_npcf_and_wmbd_aml_attributes():
     expected_version = (REPO_ROOT / "VERSION").read_text(encoding="utf-8").strip()
     assert f'#define DRIVER_VERSION "{expected_version}"' in src
     assert f'PACKAGE_VERSION="{expected_version}"' in dkms
-    init_src = (REPO_ROOT / "src" / "gigamate" / "__init__.py").read_text(encoding="utf-8")
     cargo_src = (REPO_ROOT / "rust" / "Cargo.toml").read_text(encoding="utf-8")
-    assert f'__version__ = "{expected_version}"' in init_src
     assert f'version = "{expected_version}"' in cargo_src
 
 

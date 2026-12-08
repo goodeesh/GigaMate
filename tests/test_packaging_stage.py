@@ -107,9 +107,9 @@ def test_stage_fhs_layout_and_permissions(tmp_path: Path) -> None:
         assert p.is_file(), f"Missing desktop file {desktop}"
         assert _mode(p) == 0o644
 
-    # All SVG icons including checkbox-checked.svg
+    # All SVG icons
     src_svgs = sorted(p.name for p in (REPO_ROOT / "data").glob("*.svg"))
-    assert "checkbox-checked.svg" in src_svgs
+    assert "gigamate.svg" in src_svgs
     icons_dir = app / "usr" / "share" / "icons" / "hicolor" / "scalable" / "apps"
     for svg in src_svgs:
         p = icons_dir / svg

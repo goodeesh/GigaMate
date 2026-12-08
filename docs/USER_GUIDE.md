@@ -1,4 +1,4 @@
-# GigaMate 6.0.1 — User Guide
+# GigaMate 7.0.0 — User Guide
 
 This guide walks through every page and capability of **GigaMate Center**, the **System Tray**, and key **CLI** workflows in GigaMate. **GigaMate Center** (`gigamate-center`, `rust/center-gpui`) is a native Rust GPUI desktop app (featuring an ambient profile-colored top gradient, translucent card headers, smooth scrolling, and a native `--gate-confirm` modal); `gigamate-core` owns the hardware and serves it over JSON-RPC.
 
@@ -15,7 +15,6 @@ This guide walks through every page and capability of **GigaMate Center**, the *
   - **CPU Thermal:** Arc gauge + 30-sample rolling sparkline + thermal state pill (`Optimal` / `Active` / `Warm`).
   - **Cooling Fans:** Live CPU & GPU fan RPMs, total PWM duty percentage, and an RPM-responsive spinning fan indicator.
   - **Power Envelope:** Visual bar comparing CPU shared wattage vs. GPU wattage against your laptop's peak thermal envelope.
-- **Quick Hardware Strip:** Instant toggles for **Discrete GPU** (`On (Optimus)` / `Off (0 W)` on battery), **Battery Care** (`100% Once` top-up), and **Keyboard RGB** (on/off toggle + 5–100% slider), with deep links (`↗`) straight to their Automation rules.
 
 ---
 
@@ -67,7 +66,6 @@ When plugged into a `>= 90 W` USB-C Power Delivery charger, NVIDIA drivers norma
 - **Colour & Brightness Studio:**
   - Drag anywhere on the 2D **Hue × Saturation** colour pad, click any quick colour swatch (including **Pure White**), or enter any exact `#rrggbb` hex code.
   - Brightness uses a **5% minimum active floor** (`5–100%`) so colours never shift hue from extreme 8-bit integer rounding; use **Turn Off / Turn On** (top right) for zero backlight.
-  - Deep-link pills (**Profile Link** and **Idle timeout**) jump straight to the matching cards on the **Automation** page and glow-highlight the target section.
   - If **Profile Link** is enabled in Automation, picking any manual colour in Keyboard Studio automatically unlinks profile lighting so your custom pick isn't overwritten.
   - Pressing the laptop's **Fn keyboard backlight** key cycles brightness (`Off` → `15%` → `50%` → `100%`) and displays an on-screen OSD indicator (also available via `gigamate rgb brightness-cycle`).
 
@@ -117,12 +115,12 @@ Organizes every background rule into five clear Trigger → Action cards:
 
 ![Settings Page in Light Mode](screenshots/settings-light.png)
 
-- **Appearance:** Choose **System** (automatically follows KDE/GNOME Dark & Light mode live), **Dark**, or **Light**.
+- **Appearance:** Choose **System** (automatically follows KDE/GNOME Dark & Light mode live), **Dark**, or **Light**, and pick a custom **UI Accent Color**.
 - **Visible Power Profiles:** Uncheck profiles you never use (at least one always stays active); applies immediately across Overview, Tray, and Automation.
 - **Input & Desktop Shortcuts:**
   - Click **Record Hardware Key** and press a Gigabyte Fn-hotkey / special button to capture its HID signature directly from the stream (Default fallback works out of the box on standard Gigabyte HID hotkeys).
   - Copy ready-to-bind commands (`gigamate center`, `gigamate profile cycle`) or click **Register** to register shortcuts directly with KDE/GNOME.
-- **Background Daemon & Driver:** Check `gigamate.service` live state, click **Restart Daemon**, rebuild/reload `gigamate_acpi` cleanly via **Repair Driver**, or re-run the onboarding wizard (**Run Setup Again**).
+- **Background Daemon & Driver:** Check `gigamate.service` live state, click **Restart Daemon**, or rebuild/reload `gigamate_acpi` cleanly via **Repair Driver**.
 - **Hardware Diagnostics & Updates:** View 5 live capability chips (**Device Model**, **Keyboard HID**, **ACPI Driver**, **Discrete GPU**, **Charge Limiter**), copy a full **`gigamate doctor`** report to clipboard, or check for new GitHub releases.
 
 ---

@@ -137,6 +137,14 @@ if ldd /usr/bin/gigamate-center | grep -q "not found"; then
     ldd /usr/bin/gigamate-center >&2
     exit 1
 fi
+for bin in /usr/bin/gigamate-core /usr/lib/gigamate/*; do
+    test -x "\$bin"
+    if ldd "\$bin" | grep -q "not found"; then
+        echo "\$bin has missing shared libraries:" >&2
+        ldd "\$bin" >&2
+        exit 1
+    fi
+done
 
 # Clean uninstall
 ${remove_cmd}

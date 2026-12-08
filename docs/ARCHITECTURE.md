@@ -1,7 +1,7 @@
 # GigaMate — Architecture & State Ownership
 
-**Status:** living document. The single-owner Rust port is complete and shipped
-in **GigaMate 6.0.0**. Update the matrices whenever ownership changes.
+**Status:** living document. The single-owner Rust + GPUI port ships
+in **GigaMate 7.0.0**. Update the matrices whenever ownership changes.
 
 ## 1. Actors
 
@@ -18,7 +18,7 @@ same config file. This is the fact every bug in §3 grows from.
 Before the Rust port, the Python backend measured 68 `update_config()` call
 sites, 17 ACPI `set_profile()` call sites, and 36 backlight write call sites
 across four actors; shared writers were the source of repeated state-machine
-bugs. In 6.0.0, `gigamate-core` is the only long-lived owner and serves
+bugs. In 7.0.0, `gigamate-core` is the only long-lived owner and serves
 JSON-RPC on `$XDG_RUNTIME_DIR/gigamate-core.sock`; Center and CLI mutate intent
 through IPC, and the GUI has zero direct hardware imports.
 
@@ -34,7 +34,7 @@ through IPC, and the GUI has zero direct hardware imports.
 - **P4 One writer per resource.** `gigamate-core` is the only process writing
   profile and backlight; Center and the CLI are IPC clients.
 - **P5 Errors are data.** Controller state carries `last_error`, surfaced by
-  `gigamate state dump`. No new bare `except Exception: pass`.
+  `gigamate state dump`. Avoid swallowing errors silently.
 - **P6 Events first, polling as a safety net.** Anything an event can deliver
   (inotify, udev touch-file, config mtime, IPC) arrives as an event; a fixed
   poll only backstops it with a named cadence, and correctness never depends
@@ -46,7 +46,7 @@ through IPC, and the GUI has zero direct hardware imports.
 
 ## 3. Ownership matrix
 
-| Resource | 6.0.0 owner | Client path |
+| Resource | 7.0.0 owner | Client path |
 |---|---|---|
 | ACPI power profile | `ProfileController` in the core daemon | Center dashboard/settings, CLI, dGPU policy step-down, and USB-C budget restore all go through IPC |
 | Keyboard backlight | `BacklightController` in the core daemon | Center RGB page/dashboard, CLI, hotkeys, profile colours, and idle auto-off |
@@ -61,39 +61,34 @@ step-down and USB-C budget restore) through the single owner.
 ## 4. Efficiency budget (always-on code)
 
 `gigamate-core` and (when open) Center run 24/7 on battery. Steady-state costs
-measured before the refactor:
+are kept minimal by design:
 
-- Every automation tick re-reads and re-parses `config.json`, although the same
-  tick already performed an mtime-guarded reload.
-- `get_discovered_profiles()` re-reads the `wmbd_aml` sysfs blob and re-parses
-  AML bytecode on every call — several times per tick — although it is static
-  firmware (cached per ACPI-controller lifetime from Stage 1).
-- The idle re-assert writes HID every idle timeout while idle (8 640 writes/day
-  at the default 10 s), backing off to ≤60 s in Stage 3b (≈1 440/day).
-- The core dGPU policy tick wakes every 2 s even when it is a no-op.
+- `config.json` is reloaded at most once per reconcile tick (mtime-guarded).
+- `wmbd_aml` firmware profile discovery is cached per ACPI-controller lifetime
+  rather than re-parsed on every tick.
+- Idle backlight re-assert backs off to ≤60 s while idle.
+- The core dGPU policy tick is event-driven with a bounded safety deadline.
 
 Rules: one config read per tick (passed down in `ReconcileContext`); reconcile
-is due-gated (events + a 30 s safety deadline), display ticks do not carry
+is due-gated (events + a 30 s safety deadline); display ticks do not carry
 automation work; published state is change-detected; static firmware is cached.
 
-Forbidden "optimizations": caching `is_transition_in_progress()` /
-`is_gated_off()` across ticks (correctness-critical locks), lengthening the
-core display cadence, or lazy-import tricks that break the CI import check.
+Forbidden "optimizations": caching transition-in-progress or gated-off state
+across ticks (correctness-critical locks), or lengthening the core display cadence.
 
 ## 5. Timing constants need a reason
 
 A timer may only bound an **external physical process**, and must name the state
 that replaces the guess. When a named state exists, delete the timer. Current
-inventory after the 6.0.0 port:
+inventory in `gigamate-core` / `gigamate-dgpu-gate`:
 
-| Constant | Bounds | Fate |
+| Constant / Mechanism | Bounds | Fate |
 |---|---|---|
-| `_AC_PROFILE_DEFER_SEC` (daemon) | dGPU rail wake before applying an AC profile | deleted in Stage 2b (blocked/retry state) |
-| `_profile_sync_until` (daemon) | async `tlp-pd` `Set(ActiveProfile)` settle | keep (external process) |
-| `TRANSITION_STALE_SEC` (dgpu_gate) | stale transition records from killed helpers | keep until Stage 4 |
-| `_RETRY_BACKOFF_SEC`, `_TRANSITION_LOCK_WAIT_SEC` (dgpu_gate) | helper failure / cross-process lock waits | keep |
-| `ATTACH_SETTLE_SEC` / `ATTACH_REASSERT_SEC` (usbc_power) | USB-C PD contract settlement | keep |
-| `boot_settle_remaining` | firmware power handshake after boot | candidate: explicit gate state (Stage 4) |
+| `profile_sync_until` | async `tlp-pd` `Set(ActiveProfile)` settle | keep (external process) |
+| `TRANSITION_STALE_SEC` | stale transition records from killed helpers | keep |
+| `RETRY_BACKOFF_SEC` / `TRANSITION_LOCK_WAIT_SEC` | helper failure / cross-process lock waits | keep |
+| `ATTACH_SETTLE_SEC` / `ATTACH_REASSERT_SEC` | USB-C PD contract settlement | keep |
+| `GIGAMATE_GATE_SETTLE_SEC` | firmware power handshake after boot (45 s default) | keep |
 
 ## 6. Testing model
 
@@ -106,7 +101,7 @@ inventory after the 6.0.0 port:
 
 ## 7. Release workflow
 
-The port shipped in **6.0.0**. Changes land on `main`, are built locally with
+The Rust + GPUI port ships in **7.0.0**. Changes land on `main`, are built locally with
 `packaging/build-local-arch.sh` (or `packaging/stage.sh <version> <out-dir>`),
 and are installed with `pacman -U` for a soak period before a release. Tags and
 releases are the maintainer's decision. Full procedure: [docs/RELEASE.md](RELEASE.md).

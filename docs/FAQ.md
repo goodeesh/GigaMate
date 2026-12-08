@@ -1,4 +1,4 @@
-# GigaMate 6.0.1 — Frequently Asked Questions (FAQ)
+# GigaMate 7.0.0 — Frequently Asked Questions (FAQ)
 
 ## Contents
 
@@ -15,8 +15,8 @@
 
 ## 1. Hardware Compatibility
 
-### Which laptops are supported by GigaMate 6.0.0?
-GigaMate 6.0.0 targets modern Gigabyte and AORUS laptops whose firmware and keyboard expose standard auto-discoverable interfaces:
+### Which laptops are supported by GigaMate 7.0.0?
+GigaMate 7.0.0 targets modern Gigabyte and AORUS laptops whose firmware and keyboard expose standard auto-discoverable interfaces:
 - **Thermal & Power Profiles:** ACPI `AMW0` device exposing `WMBD(0xED)` in the DSDT (inspected safely via `gigamate_acpi`'s `wmbd_aml` sysfs attribute).
 - **Keyboard Backlighting:** USB/HID keyboards advertising **HID LampArray (`Usage Page 0x59`)** with Reports `1`, `5`, and `6` (zero `pyusb` required).
 - **Battery Charge Threshold:** Exposed via `gigamate_acpi` (`/sys/devices/platform/gigamate_acpi/charge_limit`) or standard Linux `power_supply` sysfs (`charge_control_end_threshold`).
@@ -96,7 +96,7 @@ The discrete GPU exposes an HDMI/DP HDA audio controller (`.1`). If PipeWire/Wir
 
 ### What if a wake fails, Dynamic Boost drops to 50 W, or PCIe link width is stuck at `x4`?
 1. Run `gigamate gpu status` and `nvidia-smi -q -d POWER` / `cat /sys/bus/pci/devices/<bdf>/current_link_width` (after waking the GPU).
-2. Ensure the updated `gigamate_acpi` module and `/usr/lib/gigamate/gigamate-dgpu-gate` helper from v6.0.0 are installed (`gigamate repair`, or reinstall `gigamate-dkms` / rebuild from the source tarball).
+2. Ensure the updated `gigamate_acpi` module and `/usr/lib/gigamate/gigamate-dgpu-gate` helper from v7.0.0 are installed (`gigamate repair`, or reinstall `gigamate-dkms` / rebuild from the source tarball).
 3. If the NVIDIA kernel driver wedged mid-transition (`Reason: wedged`), **reboot the laptop** to reset the GPU cleanly — GigaMate pauses further gating retries until reboot so it won't loop on a wedged device.
 
 ---
@@ -104,7 +104,7 @@ The discrete GPU exposes an HDMI/DP HDA audio controller (`.1`). If PipeWire/Wir
 ## 4. GPU Performance & Sleep-Aware V/F Tuning
 
 ### Do V/F undervolt, boost clock cap, and VRAM offset wake a sleeping dGPU?
-**No.** Both GigaMate Center (`GpuPage`) and the `gigamate-core` dGPU policy loop read `/sys/bus/pci/devices/*/power/runtime_status` purely from sysfs and read cached state from disk. NVML is **only** touched while the dGPU is already awake and active (`active`), and offsets are cleared back to stock when idle or before sleep so runtime `D3cold` power saving keeps working normally.
+**No.** Both GigaMate Center's GPU tab and the `gigamate-core` dGPU policy loop read `/sys/bus/pci/devices/*/power/runtime_status` purely from sysfs and read cached state from disk. NVML is **only** touched while the dGPU is already awake and active (`active`), and offsets are cleared back to stock when idle or before sleep so runtime `D3cold` power saving keeps working normally.
 
 ### Is the Overview read-only?
 **Yes, apart from the power profile row.** Live tiles, the budget strip and the quick cards are status plus navigation; the dGPU On/Off, "100% Once" and RGB ON controls live in their dedicated tabs. This keeps the Overview safe to leave open while a game runs.
@@ -138,7 +138,7 @@ Run:
 ```sh
 gigamate doctor
 ```
-Make sure `/etc/udev/rules.d/70-gigamate.rules` is installed (the `70-` prefix must run before `73-seat-late.rules` so `systemd-logind` grants `uaccess` ACLs), then reload udev or reboot/re-login:
+Make sure `/usr/lib/udev/rules.d/70-gigamate.rules` is installed (the `70-` prefix must run before `73-seat-late.rules` so `systemd-logind` grants `uaccess` ACLs), then reload udev or reboot/re-login:
 ```sh
 sudo udevadm control --reload-rules && sudo udevadm trigger
 ```

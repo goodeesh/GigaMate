@@ -1,6 +1,6 @@
-# GigaMate 6.0.0 — Zero-Profile Automatic Hardware Discovery
+# GigaMate 7.0.0 — Zero-Profile Automatic Hardware Discovery
 
-GigaMate 6.0.0 eliminates static laptop model JSON profiles (`profile_data/*.json`), manual calibration wizards, and `"experimental"` profile locks. Instead, every subsystem is discovered directly from live firmware, Linux sysfs, and HID descriptors at startup by `gigamate-core`.
+GigaMate 7.0.0 eliminates static laptop model JSON profiles (`profile_data/*.json`), manual calibration wizards, and `"experimental"` profile locks. Instead, every subsystem is discovered directly from live firmware, Linux sysfs, and HID descriptors at startup by `gigamate-core`.
 
 ---
 
@@ -22,7 +22,7 @@ GigaMate's kernel module (`gigamate_acpi`) exposes two key sysfs interfaces for 
 
 ## 2. Keyboard RGB (HID LampArray `0x59`)
 
-GigaMate 6.0.0 uses standard **USB/HID LampArray (`Usage Page 0x59`)** exclusively for keyboard backlighting.
+GigaMate 7.0.0 uses standard **USB/HID LampArray (`Usage Page 0x59`)** exclusively for keyboard backlighting.
 
 - **Runtime Scanning:** Scans `/sys/class/hidraw/hidraw*` for Gigabyte/AORUS keyboards (`0x0414`, `0x1044`, `0x04D9:0x8105`) advertising HID Usage Page `0x05 0x59` with LampArray Reports `1`, `5`, and `6`.
 - **Validation:** Requires `lamp_count >= 1` before enabling RGB controls.
@@ -31,7 +31,7 @@ GigaMate 6.0.0 uses standard **USB/HID LampArray (`Usage Page 0x59`)** exclusive
 - **Diagnostics (`diagnose_lamparray`):** Reports structured statuses (`supported`, `permission_denied`, `unsupported_layout`, `unsupported_firmware`, `not_detected`, `error`) to pinpoint udev or firmware issues immediately in `gigamate doctor` and the UI.
 
 > [!NOTE]
-> Pre-2025 Gigabyte/AORUS keyboards that only speak the legacy vendor `0x08` protocol (without HID LampArray) are not supported in GigaMate 6.0.0. Owners of those models should use the final **GigaMate `v4.5.x`** release (`v4.5.3`).
+> Pre-2025 Gigabyte/AORUS keyboards that only speak the legacy vendor `0x08` protocol (without HID LampArray) are not supported in GigaMate 7.0.0. Owners of those models should use the final **GigaMate `v4.5.x`** release (`v4.5.3`).
 
 ---
 

@@ -50,8 +50,10 @@ tar \
 
 SHA256="$(sha256sum "$TARBALL_PATH" | awk '{print $1}')"
 
+ARCH_PKGVER="${VERSION//-/_}"
+
 sed \
-    -e "s|@PKGVER@|${VERSION}|g" \
+    -e "s|@PKGVER@|${ARCH_PKGVER}|g" \
     -e "s|@SOURCE_URL@|${TARBALL_NAME}|g" \
     -e "s|@SOURCE_SHA256@|${SHA256}|g" \
     -e "s|@SRC_SUBDIR@|${SRC_SUBDIR}|g" \

@@ -1,8 +1,8 @@
 # RGB Keyboard Protocol
 
-## HID LampArray (`Usage Page 0x59`) — GigaMate 6.0.0
+## HID LampArray (`Usage Page 0x59`) — GigaMate 7.0.0
 
-GigaMate 6.0.0 uses **HID LampArray (`Usage Page 0x59`)** as the sole keyboard RGB protocol. The Rust `gigamate-core` daemon scans `/sys/class/hidraw/hidraw*` at runtime with **zero `pyusb`**, **zero kernel driver detaching**, and **zero manual calibration**.
+GigaMate 7.0.0 uses **HID LampArray (`Usage Page 0x59`)** as the sole keyboard RGB protocol. The Rust `gigamate-core` daemon scans `/sys/class/hidraw/hidraw*` at runtime with **zero `pyusb`**, **zero kernel driver detaching**, and **zero manual calibration**.
 
 > [!NOTE]
 > Owners of pre-2025 Gigabyte/AORUS keyboards that do not expose HID LampArray (`Usage Page 0x59`) should use the final **GigaMate `v4.5.x`** release.

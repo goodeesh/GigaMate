@@ -6,7 +6,7 @@ labels: new-model
 
 ---
 
-> **Note:** GigaMate 6.0.0 uses **zero-profile automatic discovery** (`WMBD(0xED)` AML + HID LampArray `Usage Page 0x59`) in the Rust `gigamate-core` daemon. Pre-2025 laptops using the legacy `0x08` RGB protocol without LampArray should use the final `v4.5.3` release instead.
+> **Note:** GigaMate 7.0.0 uses **zero-profile automatic discovery** (`WMBD(0xED)` AML + HID LampArray `Usage Page 0x59`) in the Rust `gigamate-core` daemon. Pre-2025 laptops using the legacy `0x08` RGB protocol without LampArray should use the final `v4.5.3` release instead.
 
 Please paste the full terminal output below so we can inspect how your firmware & HID descriptors behave:
 

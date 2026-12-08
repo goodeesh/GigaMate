@@ -59,4 +59,4 @@ pkexec /usr/lib/gigamate/gigamate-repair acpi-pg00-fix
 
 ## Suspend / Wake with a Gated dGPU (`gigamate-dgpu-sleep.service`)
 
-If your laptop enters `s2idle` / `nvidia-suspend` while the dGPU is gated off, `data/gigamate-dgpu-sleep.service` automatically restores the gated dGPU onto the PCI bus before suspend so sleep/wake completes cleanly without `nvidia-suspend` or firmware hangs. Ensure the system unit is enabled (`systemctl is-enabled gigamate-dgpu-sleep.service`).
+If your laptop enters `s2idle` / `nvidia-suspend` while the dGPU is gated off, `gigamate-dgpu-sleep.service` automatically restores the gated dGPU onto the PCI bus before suspend so sleep/wake completes cleanly without `nvidia-suspend` or firmware hangs. Ensure the system unit is enabled (`systemctl is-enabled gigamate-dgpu-sleep.service`).

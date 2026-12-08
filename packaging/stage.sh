@@ -96,7 +96,7 @@ for desktop in gigamate.desktop gigamate-center.desktop; do
     install -Dm0644 "$REPO_ROOT/data/$desktop" "$APP/usr/share/applications/$desktop"
 done
 
-# 10. SVG icons (including checkbox-checked.svg)
+# 10. SVG icons
 mkdir -p "$APP/usr/share/icons/hicolor/scalable/apps"
 shopt -s nullglob
 for svg in "$REPO_ROOT"/data/*.svg; do

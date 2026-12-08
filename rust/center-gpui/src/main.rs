@@ -83,6 +83,7 @@ pub struct CenterApp {
     syncing_sliders: bool,
     pub hydrating: bool,
     pub page_scrolls: [ui::SmoothScroll; 6],
+    pub theme_override: Option<bool>,
 }
 
 impl CenterApp {
@@ -602,6 +603,7 @@ impl CenterApp {
             syncing_sliders: false,
             hydrating: true,
             page_scrolls: std::array::from_fn(|_| ui::SmoothScroll::new()),
+            theme_override: None,
         };
 
         Self::hydrate_startup(cx);
@@ -734,14 +736,16 @@ impl CenterApp {
     /// Resolve effective dark/light mode from user preference + desktop
     /// appearance and synchronize `gpui_component::Theme` if it changed.
     pub fn sync_theme(&mut self, cx: &mut Context<Self>) {
-        let want_dark = match self.settings.theme_pref().as_str() {
-            "light" => false,
-            "dark" => true,
-            _ => !matches!(
-                self.window_appearance,
-                WindowAppearance::Light | WindowAppearance::VibrantLight
-            ),
-        };
+        let want_dark = self.theme_override.unwrap_or_else(|| {
+            match self.settings.theme_pref().as_str() {
+                "light" => false,
+                "dark" => true,
+                _ => !matches!(
+                    self.window_appearance,
+                    WindowAppearance::Light | WindowAppearance::VibrantLight
+                ),
+            }
+        });
         self.dark = want_dark;
         let accent = self.active_ui_accent();
         theme::sync_gpui_component_theme(want_dark, accent, &mut self.kit_dark, cx);
@@ -1328,6 +1332,8 @@ struct GateConfirmArgs {
     trigger: Option<String>,
     target_mode: Option<String>,
     prev_mode: Option<String>,
+    page: Option<String>,
+    theme: Option<bool>,
 }
 
 fn parse_gate_confirm_args() -> GateConfirmArgs {
@@ -1348,6 +1354,22 @@ fn parse_gate_confirm_args() -> GateConfirmArgs {
             out.prev_mode = args.next();
         } else if let Some(val) = arg.strip_prefix("--prev-mode=") {
             out.prev_mode = Some(val.to_string());
+        } else if arg == "--page" {
+            out.page = args.next();
+        } else if let Some(val) = arg.strip_prefix("--page=") {
+            out.page = Some(val.to_string());
+        } else if arg == "--theme" {
+            out.theme = args.next().and_then(|v| match v.as_str() {
+                "dark" => Some(true),
+                "light" => Some(false),
+                _ => None,
+            });
+        } else if let Some(val) = arg.strip_prefix("--theme=") {
+            out.theme = match val {
+                "dark" => Some(true),
+                "light" => Some(false),
+                _ => None,
+            };
         }
     }
     out
@@ -1361,7 +1383,7 @@ fn main() {
         }
         if arg == "--help" || arg == "-h" {
             println!(
-                "gigamate-center {}\n\nUsage: gigamate-center [OPTIONS]\n\nOptions:\n  --gate-confirm             Open dGPU power-gate confirmation dialog\n  --trigger <NAME>           Gate trigger source\n  --target-mode <MODE>       Target power mode\n  --prev-mode <MODE>         Previous power mode\n  -h, --help                 Print help\n  -V, --version              Print version",
+                "gigamate-center {}\n\nUsage: gigamate-center [OPTIONS]\n\nOptions:\n  --page <TAB>               Open initial tab (overview, gpu, keyboard, automation, battery, settings)\n  --theme <MODE>             Override theme for this session (dark, light)\n  --gate-confirm             Open dGPU power-gate confirmation dialog\n  --trigger <NAME>           Gate trigger source\n  --target-mode <MODE>       Target power mode\n  --prev-mode <MODE>         Previous power mode\n  -h, --help                 Print help\n  -V, --version              Print version",
                 env!("CARGO_PKG_VERSION")
             );
             return;
@@ -1377,6 +1399,9 @@ fn main() {
         );
         return;
     }
+
+    let initial_page = gate_args.page;
+    let theme_override = gate_args.theme;
 
     // Single-instance election before touching any windows: a live owner
     // gets an ACTIVATE poke and we exit quietly (no focus steal, no dup).
@@ -1403,7 +1428,17 @@ fn main() {
                     },
                     |window, cx| {
                         window.set_window_title("GigaMate Center");
-                        let center_app = cx.new(|cx| CenterApp::new(window, cx));
+                        let center_app = cx.new(|cx| {
+                            let mut app = CenterApp::new(window, cx);
+                            app.theme_override = theme_override;
+                            if theme_override.is_some() {
+                                app.sync_theme(cx);
+                            }
+                            if let Some(ref page) = initial_page {
+                                app.navigate_to(page, cx);
+                            }
+                            app
+                        });
                         cx.new(|cx| gpui_component::Root::new(center_app, window, cx))
                     },
                 )

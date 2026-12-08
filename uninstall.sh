@@ -221,7 +221,7 @@ fi
 # --- Remove Rust binaries ---
 header "Rust binaries"
 
-for bin_path in /usr/bin/gigamate /usr/bin/gigamate-core; do
+for bin_path in /usr/bin/gigamate /usr/bin/gigamate-core /usr/bin/gigamate-center; do
     if [ -e "$bin_path" ] || [ -L "$bin_path" ]; then
         info "Removing $bin_path (needs sudo)..."
         sudo rm -f "$bin_path"
