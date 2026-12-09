@@ -276,7 +276,11 @@ fn iw_power_save(iface: &str) -> Result<String, KnobError> {
         Ok(out) => {
             let text = String::from_utf8_lossy(&out.stdout);
             for line in text.lines() {
-                if let Some(rest) = line.trim().strip_prefix("power_save:") {
+                let lower = line.trim().to_ascii_lowercase();
+                let rest = lower
+                    .strip_prefix("power save:")
+                    .or_else(|| lower.strip_prefix("power_save:"));
+                if let Some(rest) = rest {
                     let v = rest.trim();
                     return Ok(if v == "on" { "on".into() } else { "off".into() });
                 }
