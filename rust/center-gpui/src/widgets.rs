@@ -1114,8 +1114,8 @@ pub fn rgb_color_pad(
 ) -> Stateful<Div> {
     let (cur_h, cur_s, _cur_v) = rgb_to_hsv(r, g, b);
     let bounds_cell: Rc<Cell<Option<gpui::Bounds<gpui::Pixels>>>> = Rc::new(Cell::new(None));
-    let on_pick: Rc<dyn Fn(&mut CenterApp, u8, u8, u8, &mut Context<CenterApp>)> =
-        Rc::new(on_pick);
+    type OnPick = Rc<dyn Fn(&mut CenterApp, u8, u8, u8, &mut Context<CenterApp>)>;
+    let on_pick: OnPick = Rc::new(on_pick);
 
     let prepaint_bounds = Rc::clone(&bounds_cell);
     let spectrum = gpui::canvas(

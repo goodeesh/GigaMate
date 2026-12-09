@@ -215,7 +215,7 @@ pub fn reconcile_lights_off(
         return None;
     } else {
         let threshold = lights_off_idle_ms(cfg);
-        let idle = threshold == 0 || idle_ms.map_or(true, |ms| ms >= threshold);
+        let idle = threshold == 0 || idle_ms.is_none_or(|ms| ms >= threshold);
         if idle {
             if state.lights_off {
                 return None;

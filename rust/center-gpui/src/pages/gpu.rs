@@ -1876,7 +1876,7 @@ impl CenterApp {
                     active_gate,
                     &t,
                     move |key, _window, app| {
-                        let _ = entity_gate.update(app, |this, cx| {
+                        entity_gate.update(app, |this, cx| {
                             this.request_gate_mode(key, cx);
                         });
                     },

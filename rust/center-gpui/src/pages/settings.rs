@@ -1039,7 +1039,7 @@ impl CenterApp {
                             &t,
                             move |key, _window, cx| {
                                 let pref = key.to_string();
-                                let _ = entity.update(cx, |this, cx| {
+                                entity.update(cx, |this, cx| {
                                     this.settings.action_error = None;
                                     set_cfg_key(
                                         &mut this.settings.config,

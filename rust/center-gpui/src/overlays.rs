@@ -300,10 +300,8 @@ pub fn format_keystroke(ks: &gpui::Keystroke) -> Option<String> {
     }
 
     let mut chars = ks.key.chars();
-    let formatted_key = match chars.next() {
-        Some(first) => format!("{}{}", first.to_ascii_uppercase(), chars.as_str()),
-        None => return None,
-    };
+    let first = chars.next()?;
+    let formatted_key = format!("{}{}", first.to_ascii_uppercase(), chars.as_str());
     parts.push(formatted_key);
     Some(parts.join("+"))
 }

@@ -96,11 +96,9 @@ pub fn try_acquire_at(sock: &Path, lock: &Path) -> Acquisition {
                 let Ok(s) = stream else { break };
                 let _ = s.set_read_timeout(Some(Duration::from_millis(500)));
                 let reader = BufReader::new(s);
-                for line in reader.lines().take(1) {
-                    if let Ok(msg) = line {
-                        if msg.trim().eq_ignore_ascii_case("ACTIVATE") {
-                            let _ = tx.send(());
-                        }
+                for msg in reader.lines().take(1).flatten() {
+                    if msg.trim().eq_ignore_ascii_case("ACTIVATE") {
+                        let _ = tx.send(());
                     }
                 }
             }

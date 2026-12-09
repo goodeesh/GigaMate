@@ -674,7 +674,7 @@ impl CenterApp {
                     &t,
                     move |key, window, app| {
                         if let Ok(v) = key.parse::<i32>() {
-                            let _ = entity_br.update(app, |this, cx| {
+                            entity_br.update(app, |this, cx| {
                                 this.rgb_brightness_slider.update(cx, |sl, cx| {
                                     sl.set_value(v as f32, window, cx);
                                 });
