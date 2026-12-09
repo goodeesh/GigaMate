@@ -13,6 +13,7 @@ case "$ACTION" in
             systemctl --global disable gigamate.service gigamate-dgpu.service >/dev/null 2>&1 || true
             systemctl disable gigamate-dgpu-shutdown.service >/dev/null 2>&1 || true
             systemctl disable gigamate-dgpu-sleep.service >/dev/null 2>&1 || true
+            systemctl disable --now gigamate-powerd.service >/dev/null 2>&1 || true
         fi
         ;;
 esac

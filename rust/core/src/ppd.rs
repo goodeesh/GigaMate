@@ -243,6 +243,13 @@ pub(crate) fn ppd_bus_active() -> bool {
     ppd_bus_owner_present(&conn)
 }
 
+/// True when GigaMate's own `gigamate-powerd` serves
+/// `org.freedesktop.UPower.PowerProfiles`. `Set(ActiveProfile)` is then
+/// synchronous in-process, so the `sync_until` settle grace is unnecessary.
+pub(crate) fn native_ppd_owner() -> bool {
+    crate::powerd_client::ppd_owned_by_powerd()
+}
+
 pub(crate) fn systemd_units_active(units: &[&str]) -> Vec<String> {
     let mut active = Vec::new();
     if let Ok(conn) = zbus::blocking::Connection::system() {

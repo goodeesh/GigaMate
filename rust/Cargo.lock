@@ -4854,6 +4854,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "powerd"
+version = "7.0.0"
+dependencies = [
+ "gigamate-common",
+ "libc",
+ "zbus 4.4.0",
+]
+
+[[package]]
 name = "powerfmt"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

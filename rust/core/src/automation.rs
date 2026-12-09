@@ -51,6 +51,9 @@ pub struct AutomationState {
     notified: Vec<String>,
     sync_until: f64,
     last_seen_system_profile: Option<String>,
+    /// True when `gigamate-powerd` owns the PPD D-Bus name: profile reads are
+    /// immediate, so the `sync_until` settle grace is bypassed.
+    native_ppd_owner: bool,
 }
 
 pub enum AutomationAction {
@@ -141,6 +144,16 @@ impl AutomationState {
             self.last_seen_system_profile = Some(mapped.to_string());
         }
         self.sync_until = now + PROFILE_SYNC_GRACE_SEC;
+    }
+
+    /// Native GigaMate PPD owner: `Set(ActiveProfile)` is synchronous
+    /// in-process, so the settle grace (and its stale-read workaround) is
+    /// skipped entirely.
+    pub fn set_native_ppd_owner(&mut self, native: bool) {
+        self.native_ppd_owner = native;
+        if native {
+            self.sync_until = 0.0;
+        }
     }
 
     /// Keep a deferred AC profile alive while a rail transition owns the EC.
@@ -319,7 +332,7 @@ impl AutomationState {
         let sys_prof = inp.follow_system_profile.as_deref()?;
         let seen = self.applied.and_then(system_profile_for);
 
-        if now < self.sync_until {
+        if !self.native_ppd_owner && now < self.sync_until {
             if seen == Some(sys_prof) {
                 self.sync_until = 0.0;
             }

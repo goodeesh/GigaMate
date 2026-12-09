@@ -4,8 +4,8 @@
 //! as `src/gigamate/ui/ipc_client.py` (`{"cmd": ...}\n`, reply on one line).
 //!
 //! Nav order mirrors the Python Center sidebar in `main_window.py`:
-//! Overview(0) / CPU & GPU(1) / Battery(2) / Keyboard(3) / Automation(4) /
-//! Settings(5).
+//! Overview(0) / CPU & GPU(1) / Battery(2) / System Power(3) / Keyboard(4) /
+//! Automation(5) / Settings(6).
 
 mod apps;
 mod assets;
@@ -32,10 +32,11 @@ use gpui_component::slider::{SliderEvent, SliderState, SliderValue};
 
 pub use theme::{Palette, ThemeTokens, Tone};
 
-const NAV_ITEMS: [(&str, &str, &str); 6] = [
+const NAV_ITEMS: [(&str, &str, &str); 7] = [
     ("overview", "Overview", "icons/overview.svg"),
     ("gpu", "CPU & GPU", "icons/cpu_gpu.svg"),
     ("battery", "Battery", "icons/battery.svg"),
+    ("system_power", "System Power", "icons/system_power.svg"),
     ("keyboard", "Keyboard", "icons/keyboard.svg"),
     ("automation", "Automation", "icons/automation.svg"),
     ("settings", "Settings", "icons/settings.svg"),
@@ -48,6 +49,7 @@ pub struct CenterApp {
     pub core_status: SharedString,
     pub settings: pages::settings::SettingsState,
     pub battery: pages::battery::BatteryState,
+    pub system_power: pages::system_power::SystemPowerState,
     pub rgb: pages::rgb::RgbState,
     pub automation: pages::automation::AutomationState,
     pub dashboard: pages::dashboard::DashboardState,
@@ -82,7 +84,7 @@ pub struct CenterApp {
     pub sliders_dirty: bool,
     syncing_sliders: bool,
     pub hydrating: bool,
-    pub page_scrolls: [ui::SmoothScroll; 6],
+    pub page_scrolls: [ui::SmoothScroll; 7],
     pub theme_override: Option<bool>,
 }
 
@@ -568,6 +570,7 @@ impl CenterApp {
             core_status: "core: connecting...".into(),
             settings: pages::settings::SettingsState::blank(),
             battery: pages::battery::BatteryState::empty(),
+            system_power: pages::system_power::SystemPowerState::empty(),
             rgb: pages::rgb::RgbState::offline(),
             automation: pages::automation::AutomationState::blank(),
             dashboard: pages::dashboard::DashboardState::blank(),
@@ -774,6 +777,7 @@ impl CenterApp {
                 self.battery.refresh();
                 self.sliders_dirty = true;
             }
+            3 => self.system_power.refresh(),
             _ => {}
         }
         self.sync_theme(cx);
@@ -821,9 +825,10 @@ impl CenterApp {
             "overview" | "dashboard" => 0,
             "gpu" | "cpu_gpu" | "cpu-gpu" | "cpu & gpu" => 1,
             "battery" => 2,
-            "keyboard" | "rgb" => 3,
-            "automation" | "profiles" => 4,
-            "settings" => 5,
+            "system_power" | "system-power" | "power" => 3,
+            "keyboard" | "rgb" => 4,
+            "automation" | "profiles" => 5,
+            "settings" => 6,
             _ => 0,
         };
         self.select_page(idx, cx);
@@ -888,10 +893,13 @@ impl CenterApp {
                 let Ok(is_overview) = this.read_with(cx, |this, _| this.selected == 0) else {
                     break;
                 };
+                let is_system_power = this
+                    .read_with(cx, |this, _| this.selected == 3)
+                    .unwrap_or(false);
                 let fetch_caps = !caps_loaded;
                 let prev_limits_loaded = limits_loaded;
                 let prev_power_key = last_power_key;
-                let (snap, caps, limits, cur_power_key) = cx
+                let (snap, caps, limits, cur_power_key, sys_power) = cx
                     .background_executor()
                     .spawn(async move {
                         let s = ipc::rpc(
@@ -924,7 +932,12 @@ impl CenterApp {
                         } else {
                             None
                         };
-                        (s, c, l, cur_power_key)
+                        let sp = if is_system_power {
+                            ipc::system_power_status().ok()
+                        } else {
+                            None
+                        };
+                        (s, c, l, cur_power_key, sp)
                     })
                     .await;
                 if caps.is_some() {
@@ -936,7 +949,10 @@ impl CenterApp {
                         last_power_key = cur_power_key;
                     }
                 }
-                let changed = snap.is_some() || caps.is_some() || limits.is_some();
+                let changed = snap.is_some()
+                    || caps.is_some()
+                    || limits.is_some()
+                    || sys_power.is_some();
                 let alive = this
                     .update(cx, |this, cx| {
                         if changed {
@@ -945,6 +961,9 @@ impl CenterApp {
                                 caps.as_ref(),
                                 limits.as_ref(),
                             );
+                        }
+                        if let Some(ref sp) = sys_power {
+                            this.system_power.apply_status(sp);
                         }
                         if let Some(ref s) = snap {
                             this.overlays.transition.apply_snapshot(s);
@@ -1134,8 +1153,8 @@ impl CenterApp {
                     }))
                     .child(gpui::img("gigamate.svg").w(px(42.0)).h(px(42.0))),
             )
-            // 6 vertical icon+label nav buttons (58px height).
-            .children(NAV_ITEMS.iter().enumerate().map(|(i, (_key, label, icon_path))| {
+            // 7 vertical icon+label nav buttons (58px height).
+            .children(NAV_ITEMS.iter().enumerate().map(|(i, (key, label, icon_path))| {
                 let active = i == selected;
                 let bg = if active {
                     t.primary_container
@@ -1177,7 +1196,28 @@ impl CenterApp {
                     .on_click(cx.listener(move |this, _e: &ClickEvent, _window, cx| {
                         this.select_page(i, cx);
                     }))
-                    .child(ui::icon(icon_path, 20.0, icon_color))
+                    .child({
+                        // Amber dot on System Power while conflicts are live.
+                        let show_dot = *key == "system_power"
+                            && self.system_power.conflict_count > 0;
+                        div()
+                            .relative()
+                            .child(ui::icon(icon_path, 20.0, icon_color))
+                            .when(show_dot, |el| {
+                                el.child(
+                                    div()
+                                        .absolute()
+                                        .top(px(-2.0))
+                                        .right(px(-3.0))
+                                        .w(px(7.0))
+                                        .h(px(7.0))
+                                        .rounded_full()
+                                        .bg(rgb(t.warning.fg))
+                                        .border_1()
+                                        .border_color(rgb(t.surface_container_low)),
+                                )
+                            })
+                    })
                     .child(
                         div()
                             .text_size(px(11.0))
@@ -1239,9 +1279,10 @@ impl CenterApp {
             0 => self.render_dashboard(window, cx).into_any_element(),
             1 => self.render_gpu(window, cx).into_any_element(),
             2 => self.render_battery(window, cx).into_any_element(),
-            3 => self.render_rgb(window, cx).into_any_element(),
-            4 => self.render_automation(window, cx).into_any_element(),
-            5 => self.render_settings(window, cx).into_any_element(),
+            3 => self.render_system_power(window, cx).into_any_element(),
+            4 => self.render_rgb(window, cx).into_any_element(),
+            5 => self.render_automation(window, cx).into_any_element(),
+            6 => self.render_settings(window, cx).into_any_element(),
             _ => self.render_dashboard(window, cx).into_any_element(),
         };
         let t = self.tokens();

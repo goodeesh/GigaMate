@@ -13,6 +13,7 @@ use crate::hid;
 use crate::hotkeys;
 use crate::json::JsonValue;
 use crate::monotonic;
+use crate::powerd_client;
 use crate::ppd;
 use crate::usbc_sysfs;
 use crate::world;
@@ -506,8 +507,34 @@ fn restore_ac_conflicts() -> Result<String, String> {
     }
 }
 
-fn handle_system_power_handoff(rt: &mut Runtime, action: &str) -> String {
-    match action {
+/// `system_power.status`: the existing manager/conflict view plus the native
+/// engine status, display refresh controller and daemon reachability.
+fn system_power_merged(rt: &Runtime) -> JsonValue {
+    let mut base = discovery::system_power_status();
+    let reachable = powerd_client::daemon_reachable();
+    let engine = if reachable {
+        powerd_client::get_status().ok()
+    } else {
+        None
+    };
+    if let Some(pairs) = base.as_object_mut() {
+        pairs.push((
+            "daemon_reachable".to_string(),
+            JsonValue::Bool(reachable),
+        ));
+        pairs.push((
+            "native_engine".to_string(),
+            engine.unwrap_or(JsonValue::Null),
+        ));
+        pairs.push((
+            "display_refresh".to_string(),
+            rt.display_refresh.status_json(),
+        ));
+    }
+    base
+}
+
+fn handle_system_power_handoff(rt: &mut Runtime, action: &str) -> String {    match action {
         "follow_system" | "switch" | "off" => {
             let _ = config_store::patch_config(&JsonValue::obj(vec![(
                 "ac_profile_mode",
@@ -782,7 +809,7 @@ pub(crate) fn handle_rpc(rt: &mut Runtime, cmd: &str, payload: &JsonValue) -> St
             ok_object(rt.cached_capabilities.clone().unwrap())
         }
         "power_limits.get" => ok_object(discovery::power_limits(&rt.acpi)),
-        "system_power.status" => ok_object(discovery::system_power_status()),
+        "system_power.status" => ok_object(system_power_merged(rt)),
         "lamparray.diagnose" => {
             let refresh = payload.get_bool("refresh").unwrap_or(false);
             if refresh || rt.cached_lamparray_diag.is_none() {
@@ -1056,6 +1083,46 @@ pub(crate) fn handle_rpc(rt: &mut Runtime, cmd: &str, payload: &JsonValue) -> St
                 return err_response("missing action");
             };
             handle_system_power_handoff(rt, action)
+        }
+        "system_power.set" => {
+            let Some(settings @ JsonValue::Object(_)) = payload.get("settings") else {
+                return err_response("missing settings object");
+            };
+            let _ = config_store::patch_config(&JsonValue::obj(vec![(
+                "system_power",
+                settings.clone(),
+            )]));
+            rt.reload_config();
+            rt.push_powerd_config();
+            rt.display_refresh
+                .force_tick(gigamate_common::world::ac_online());
+            ok_object(system_power_merged(rt))
+        }
+        "system_power.reapply" => {
+            rt.display_refresh
+                .force_tick(gigamate_common::world::ac_online());
+            if !powerd_client::daemon_reachable() {
+                return err_response("gigamate-powerd unreachable");
+            }
+            let _ = powerd_client::reapply_all();
+            ok_object(system_power_merged(rt))
+        }
+        "system_power.takeover" => {
+            // Explicit user action from Center: stop competing managers and
+            // hand the PPD name to gigamate-powerd. Never done automatically.
+            let script = "systemctl disable --now tlp.service tlp-pd.service \
+                          power-profiles-daemon.service tuned.service tuned-ppd.service \
+                          >/dev/null 2>&1 || true; \
+                          systemctl enable gigamate-powerd.service; \
+                          systemctl restart gigamate-powerd.service";
+            match run_privileged_shell(script) {
+                Ok(()) => {
+                    std::thread::sleep(Duration::from_millis(400));
+                    rt.refresh_powerd_state();
+                    ok_object(system_power_merged(rt))
+                }
+                Err(err) => err_response(err),
+            }
         }
         "hotkeys.capture" => {
             let timeout_ms = payload.get_i64("timeout_ms").unwrap_or(5000);

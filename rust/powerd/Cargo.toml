@@ -1,0 +1,13 @@
+[package]
+name = "powerd"
+version.workspace = true
+edition = "2021"
+
+[[bin]]
+name = "gigamate-powerd"
+path = "src/main.rs"
+
+[dependencies]
+gigamate-common = { path = "../common" }
+libc = "0.2"
+zbus = "4"

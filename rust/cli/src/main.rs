@@ -264,8 +264,127 @@ fn cmd_rgb(args: &[String]) -> i32 {
     }
 }
 
-fn cmd_battery(args: &[String]) -> i32 {
+fn yes_no(value: Option<bool>) -> &'static str {
+    match value {
+        Some(true) => "yes",
+        Some(false) => "no",
+        None => "?",
+    }
+}
+
+fn opt_num(value: &JsonValue, key: &str) -> String {
+    value
+        .get_i64(key)
+        .map(|n| n.to_string())
+        .or_else(|| value.get_f64(key).map(|f| format!("{f:.0}")))
+        .unwrap_or_else(|| "-".into())
+}
+
+fn print_power_status(resp: &str) {
+    let Some(v) = JsonValue::parse(resp) else {
+        println!("{resp}");
+        return;
+    };
+    if v.get_bool("ok") == Some(false) {
+        println!("{resp}");
+        return;
+    }
+    let reachable = v.get_bool("daemon_reachable") == Some(true);
+    println!(
+        "System power  (native engine: {})",
+        if reachable { "reachable" } else { "unreachable" }
+    );
+    if let Some(engine) = v.get("native_engine") {
+        if !matches!(engine, JsonValue::Null) {
+            println!(
+                "  PPD owned by GigaMate: {}   active profile: {}",
+                yes_no(engine.get_bool("ppd_owned")),
+                engine.get_str("active_profile").unwrap_or("?")
+            );
+            if let Some(knobs) = engine.get_array("knobs") {
+                println!(
+                    "  {:<34} {:<16} {:<16} {:<10} Suspected actor",
+                    "Knob", "Desired", "Observed", "State"
+                );
+                for knob in knobs {
+                    println!(
+                        "  {:<34} {:<16} {:<16} {:<10} {}",
+                        knob.get_str("label").unwrap_or("?"),
+                        knob.get_str("desired").unwrap_or("-"),
+                        knob.get_str("observed").unwrap_or("-"),
+                        knob.get_str("state").unwrap_or("-"),
+                        knob.get_str("suspected_actor").unwrap_or("")
+                    );
+                }
+            }
+            match engine.get_array("static_conflicts") {
+                Some([]) | None => println!("  Static conflicts: none"),
+                Some(items) => {
+                    println!("  Static conflicts:");
+                    for item in items {
+                        println!(
+                            "    - {}: {}",
+                            item.get_str("name").unwrap_or("?"),
+                            item.get_str("detail").unwrap_or("")
+                        );
+                    }
+                }
+            }
+        }
+    }
+    if let Some(display) = v.get("display_refresh") {
+        println!(
+            "  Display refresh: {} enabled={} AC={} Hz battery={} Hz observed={} Hz{}",
+            display.get_str("backend").unwrap_or("?"),
+            yes_no(display.get_bool("enabled")),
+            opt_num(display, "ac_hz"),
+            opt_num(display, "battery_hz"),
+            opt_num(display, "observed_hz"),
+            display
+                .get_str("last_error")
+                .map(|e| format!(" error: {e}"))
+                .unwrap_or_default()
+        );
+    }
+    if let Some(idle) = v.get("idle_diag") {
+        println!(
+            "  Deep idle: S0ix={} s2idle={} last_hw_sleep={} ms deepest={} C-state={} stuck_devices={}",
+            yes_no(idle.get_bool("s0ix_supported")),
+            yes_no(idle.get_bool("s2idle_available")),
+            opt_num(idle, "last_s0ix_residency_ms"),
+            idle.get_str("deepest_cstate").unwrap_or("?"),
+            opt_num(idle, "pc_cstate_pct"),
+            idle.get_i64("stuck_count").unwrap_or(0)
+        );
+    }
+}
+
+fn cmd_power(args: &[String]) -> i32 {
     match args.first().map(String::as_str) {
+        None | Some("status") => match rpc_call("system_power.status", vec![]) {
+            Ok(resp) => {
+                print_power_status(&resp);
+                rpc_exit_code(&resp)
+            }
+            Err(e) => {
+                eprintln!("gigamate: {e}");
+                1
+            }
+        },
+        Some("reapply") => print_rpc_result(rpc_call_timeout(
+            "system_power.reapply",
+            vec![],
+            SLOW_TIMEOUT,
+        )),
+        Some(other) => {
+            eprintln!("unknown power subcommand: {other}");
+            eprintln!("usage: gigamate power {{status|reapply}}");
+            2
+        }
+    }
+}
+
+fn cmd_battery(args: &[String]) -> i32 {    match args.first().map(String::as_str) {
         Some("limit") => {
             let Some(lim) = args
                 .get(1)
@@ -412,6 +531,8 @@ fn print_usage() {
            gigamate battery limit <40..100>               Set battery charge limit\n  \
            gigamate battery off                           Disable battery charge limit\n  \
            gigamate battery topup start|cancel            Start or cancel temporary 100% top-up\n  \
+           gigamate power status                          Show native power engine, display refresh & deep-idle state\n  \
+           gigamate power reapply                         Re-apply all managed power knobs\n  \
            gigamate gpu status                            Show dGPU state JSON\n  \
            gigamate gpu mode <optimus|eco|auto>           Set dGPU power mode\n  \
            gigamate gpu usbc-budget                       Show USB-C PD budget JSON\n  \
@@ -445,6 +566,7 @@ fn main() {
         "profile" => cmd_profile(&args[1..]),
         "rgb" => cmd_rgb(&args[1..]),
         "battery" => cmd_battery(&args[1..]),
+        "power" => cmd_power(&args[1..]),
         "gpu" => cmd_gpu(&args[1..]),
         "repair" => cmd_repair(&args[1..]),
         other => {

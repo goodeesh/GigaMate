@@ -1,0 +1,7 @@
+# GigaMate power events: wake gigamate-powerd on AC changes, USB/PCI hotplug
+# and Wi-Fi interface add. The daemon is level-triggered; this is just the
+# fast path (a 30 s safety tick backstops missed events).
+ACTION=="change", SUBSYSTEM=="power_supply", RUN+="/bin/sh -c 'mkdir -p /run/gigamate && : > /run/gigamate/power-event'"
+ACTION=="add", SUBSYSTEM=="usb", RUN+="/bin/sh -c 'mkdir -p /run/gigamate && : > /run/gigamate/power-event'"
+ACTION=="add", SUBSYSTEM=="pci", RUN+="/bin/sh -c 'mkdir -p /run/gigamate && : > /run/gigamate/power-event'"
+ACTION=="add|change", SUBSYSTEM=="net", RUN+="/bin/sh -c 'mkdir -p /run/gigamate && : > /run/gigamate/power-event'"

@@ -34,6 +34,8 @@ const ICON_INFO: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24"
 
 const ICON_POWER: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v10"/><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/></svg>"##;
 
+const ICON_SYSTEM_POWER: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 4 14h7l-1 8 9-12h-7l1-8z"/><path d="M3 21h18"/></svg>"##;
+
 const ICON_REFRESH: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>"##;
 
 const ICON_COPY: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>"##;
@@ -64,6 +66,7 @@ const ASSETS: &[(&str, &[u8])] = &[
     ("icons/check.svg", ICON_CHECK),
     ("icons/info.svg", ICON_INFO),
     ("icons/power.svg", ICON_POWER),
+    ("icons/system_power.svg", ICON_SYSTEM_POWER),
     ("icons/refresh.svg", ICON_REFRESH),
     ("icons/copy.svg", ICON_COPY),
     ("icons/trash.svg", ICON_TRASH),

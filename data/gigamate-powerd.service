@@ -1,0 +1,22 @@
+[Unit]
+Description=GigaMate System Power Engine
+Documentation=https://github.com/gigabyte-linux/gigamate
+After=dbus.service
+Before=power-profiles-daemon.service tlp.service tlp-pd.service
+ConditionPathExists=/usr/lib/gigamate/gigamate-powerd
+
+[Service]
+Type=dbus
+BusName=org.gigamate.Power1
+ExecStart=/usr/lib/gigamate/gigamate-powerd
+Restart=on-failure
+RestartSec=5
+# /run/gigamate holds the udev/NM event touch file; /var/lib/gigamate the
+# persisted policy. systemd creates both with the right ownership.
+RuntimeDirectory=gigamate
+RuntimeDirectoryMode=0755
+StateDirectory=gigamate
+StateDirectoryMode=0755
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,15 @@
+#!/bin/sh
+# GigaMate: nudge gigamate-powerd on Wi-Fi link changes.
+# NetworkManager is hands-off for Wi-Fi power save (99-gigamate-wifi-ps.conf);
+# this hook only tells the native engine to reconcile.
+case "$2" in
+    up|connectivity-change)
+        mkdir -p /run/gigamate 2>/dev/null || true
+        : > /run/gigamate/power-event 2>/dev/null || true
+        if command -v busctl >/dev/null 2>&1; then
+            busctl call org.gigamate.Power1 /org/gigamate/Power1 \
+                org.gigamate.Power1 TriggerEvent s network >/dev/null 2>&1 || true
+        fi
+        ;;
+esac
+exit 0

@@ -161,6 +161,11 @@ if command -v systemctl >/dev/null 2>&1; then
     systemctl enable --now gigamate-dgpu-shutdown.service >/dev/null 2>&1 || true
     systemctl disable gigamate-dgpu-sleep.service >/dev/null 2>&1 || true
     systemctl enable --now gigamate-dgpu-sleep.service >/dev/null 2>&1 || true
+    # Native power engine: enable and (re)start, but never stop TLP/PPD here.
+    # gigamate-powerd detects an existing UPower.PowerProfiles owner and stays
+    # in safe coexist mode until the user opts into takeover from Center.
+    systemctl enable gigamate-powerd.service >/dev/null 2>&1 || true
+    systemctl restart gigamate-powerd.service >/dev/null 2>&1 || true
 fi
 
 if command -v gtk-update-icon-cache >/dev/null 2>&1; then

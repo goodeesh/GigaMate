@@ -61,6 +61,7 @@ done
 install -Dm0755 "$RUST_TARGET/release/gigamate" "$APP/usr/bin/gigamate"
 install -Dm0755 "$RUST_TARGET/release/gigamate-center" "$APP/usr/bin/gigamate-center"
 install -Dm0755 "$RUST_TARGET/release/gigamate-core" "$APP/usr/bin/gigamate-core"
+install -Dm0755 "$RUST_TARGET/release/gigamate-powerd" "$APP/usr/lib/gigamate/gigamate-powerd"
 
 # 4. Systemd user unit (unified gigamate-core daemon)
 mkdir -p "$APP/usr/lib/systemd/user"
@@ -76,9 +77,11 @@ install -Dm0644 "$REPO_ROOT/data/gigamate-dgpu-shutdown.service" \
     "$APP/usr/lib/systemd/system/gigamate-dgpu-shutdown.service"
 install -Dm0644 "$REPO_ROOT/data/gigamate-dgpu-sleep.service" \
     "$APP/usr/lib/systemd/system/gigamate-dgpu-sleep.service"
+install -Dm0644 "$REPO_ROOT/data/gigamate-powerd.service" \
+    "$APP/usr/lib/systemd/system/gigamate-powerd.service"
 
 # 6. Udev rules
-for rule in 70-gigamate.rules 99-gigamate-dgpu-ac.rules 99-gigamate-smartshift.rules; do
+for rule in 70-gigamate.rules 99-gigamate-dgpu-ac.rules 99-gigamate-smartshift.rules 99-gigamate-power-events.rules; do
     install -Dm0644 "$REPO_ROOT/data/$rule" "$APP/usr/lib/udev/rules.d/$rule"
 done
 
@@ -103,6 +106,16 @@ for svg in "$REPO_ROOT"/data/*.svg; do
     install -Dm0644 "$svg" "$APP/usr/share/icons/hicolor/scalable/apps/$(basename "$svg")"
 done
 shopt -u nullglob
+
+# 11. D-Bus system policy for the native power engine
+install -Dm0644 "$REPO_ROOT/data/org.gigamate.Power1.conf" \
+    "$APP/usr/share/dbus-1/system.d/org.gigamate.Power1.conf"
+
+# 12. NetworkManager: hands-off Wi-Fi power save + dispatcher nudge
+install -Dm0644 "$REPO_ROOT/data/99-gigamate-wifi-ps.conf" \
+    "$APP/usr/lib/NetworkManager/conf.d/99-gigamate-wifi-ps.conf"
+install -Dm0755 "$REPO_ROOT/data/99-gigamate-wifi-ps.dispatcher" \
+    "$APP/usr/lib/NetworkManager/dispatcher.d/99-gigamate-wifi-ps"
 
 # ---------------------------------------------------------------------------
 # DKMS tree (<out-dir>/dkms)

@@ -9,6 +9,7 @@ mod cpu_power;
 mod cpu_topology;
 mod dgpu;
 mod discovery;
+mod display_refresh;
 mod games;
 mod hid;
 mod hotkeys;
@@ -18,6 +19,7 @@ mod json;
 mod nvrm;
 mod osd;
 mod ppd;
+mod powerd_client;
 mod profiles;
 mod rpc;
 mod sleep;
@@ -32,7 +34,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gigamate_common::config_store;
@@ -198,6 +200,13 @@ pub(crate) struct Runtime {
     /// never reset the smoothing window).
     pub(crate) battery_estimator: battery_estimator::BatteryEstimator,
     last_battery_sample: f64,
+    /// AC/Battery internal display refresh-rate controller.
+    pub(crate) display_refresh: display_refresh::DisplayRefresh,
+    /// Profile requested by KDE/GNOME/GameMode through `gigamate-powerd`.
+    pub(crate) powerd_request: Option<Arc<Mutex<Option<String>>>>,
+    powerd_ppd_owned: bool,
+    last_powerd_check: f64,
+    last_powerd_sig: String,
 }
 
 /// The config values that decide whether the idle monitor must be restarted.
@@ -208,6 +217,7 @@ impl Runtime {
         let cfg = config_store::load_config();
         let acpi = acpi::Acpi::new();
         let applied = acpi.get_profile().or_else(|| cfg.get_i64("acpi_profile"));
+        let display_refresh = display_refresh::DisplayRefresh::from_config(&cfg);
         let mut rt = Runtime {
             cfg,
             automation: automation::AutomationState::new(applied),
@@ -253,6 +263,11 @@ impl Runtime {
             last_battery_info: battery::read_info(),
             battery_estimator: battery_estimator::BatteryEstimator::new(),
             last_battery_sample: f64::NEG_INFINITY,
+            display_refresh,
+            powerd_request: None,
+            powerd_ppd_owned: false,
+            last_powerd_check: f64::NEG_INFINITY,
+            last_powerd_sig: String::new(),
         };
         rt.reload_config();
         // Startup apply: the EC may have reset to firmware defaults while the
@@ -265,6 +280,7 @@ impl Runtime {
     pub(crate) fn new_for_test(acpi: acpi::Acpi, cfg: JsonValue) -> Self {
         let applied = acpi.get_profile().or_else(|| cfg.get_i64("acpi_profile"));
         let power_supply_dir = acpi.base_path().join("no-power-supply");
+        let display_refresh = display_refresh::DisplayRefresh::from_config(&cfg);
         Runtime {
             cfg,
             automation: automation::AutomationState::new(applied),
@@ -321,6 +337,11 @@ impl Runtime {
             last_battery_info: battery::BatteryInfo::default(),
             battery_estimator: battery_estimator::BatteryEstimator::new(),
             last_battery_sample: f64::NEG_INFINITY,
+            display_refresh,
+            powerd_request: None,
+            powerd_ppd_owned: false,
+            last_powerd_check: f64::NEG_INFINITY,
+            last_powerd_sig: String::new(),
         }
     }
 
@@ -356,11 +377,71 @@ impl Runtime {
 
     pub(crate) fn reload_config(&mut self) {
         self.cfg = config_store::load_config();
+        self.display_refresh.reload(&self.cfg);
         if let Some(p) = self.cfg.get_i64("acpi_profile") {
             if (0..=3).contains(&p) && self.automation.applied() != Some(p) {
                 self.automation.mark_synced(p, monotonic());
             }
         }
+    }
+
+    /// Force the next `sync_powerd` tick to push the policy to the daemon.
+    pub(crate) fn push_powerd_config(&mut self) {
+        self.last_powerd_sig.clear();
+        self.sync_powerd(monotonic());
+    }
+
+    /// Push `system_power` intent to `gigamate-powerd` when it changed, and
+    /// refresh the native-PPD ownership flag at most every 30 s.
+    fn sync_powerd(&mut self, mono: f64) {
+        let sig = format!(
+            "{}:{}",
+            self.cfg.get_i64("acpi_profile").unwrap_or(-1),
+            self.cfg
+                .get("system_power")
+                .map(|v| v.render())
+                .unwrap_or_default()
+        );
+        if sig != self.last_powerd_sig {
+            self.last_powerd_sig = sig;
+            powerd_client::push_config(&self.cfg);
+        }
+        if mono - self.last_powerd_check >= 30.0 {
+            self.last_powerd_check = mono;
+            self.powerd_ppd_owned = ppd::native_ppd_owner();
+            self.automation.set_native_ppd_owner(self.powerd_ppd_owned);
+        }
+    }
+
+    /// Re-check native PPD ownership immediately (after a takeover).
+    pub(crate) fn refresh_powerd_state(&mut self) {
+        self.powerd_ppd_owned = ppd::native_ppd_owner();
+        self.automation.set_native_ppd_owner(self.powerd_ppd_owned);
+        self.last_powerd_check = monotonic();
+    }
+
+    /// Apply a profile requested by KDE/GNOME/GameMode through powerd.
+    ///
+    /// Never syncs back to the system profile: the request already came from
+    /// the system, so echoing it would loop through `Set(ActiveProfile)`.
+    fn handle_powerd_request(&mut self) {
+        let Some(slot) = self.powerd_request.clone() else {
+            return;
+        };
+        let requested = slot.lock().ok().and_then(|mut guard| guard.take());
+        let Some(name) = requested else {
+            return;
+        };
+        let Some(id) = ppd::fan_profile_for_name(&name) else {
+            return;
+        };
+        let high_ok =
+            !world::gate_gated() && cfg_str(&self.cfg, "dgpu_power_mode", "optimus") != "eco";
+        if matches!(id, 2 | 3) && !high_ok {
+            return;
+        }
+        self.apply_profile(id, false, false);
+        self.automation.mark_synced(id, monotonic());
     }
 
     /// React to filesystem events drained from `InotifyWatcher`.
@@ -835,6 +916,11 @@ impl Runtime {
             fresh
         };
         let ac_online = if info.present { Some(info.ac_online) } else { None };
+        // Native power engine + display refresh (level-triggered on AC state).
+        let ac_now = ac_online.unwrap_or_else(gigamate_common::world::ac_online);
+        self.display_refresh.tick(ac_now);
+        self.sync_powerd(mono);
+        self.handle_powerd_request();
 
         // Config reload is cheap and keeps Center edits live.
         self.reload_config();
@@ -1172,6 +1258,16 @@ fn main() {
     let ppd_watcher = wake
         .clone()
         .and_then(|w| ppd::spawn_ppd_watcher(w, ppd_stop.clone()));
+    let powerd_request = Arc::new(Mutex::new(None::<String>));
+    let powerd_stop = Arc::new(AtomicBool::new(false));
+    let _powerd_watcher = wake.clone().and_then(|w| {
+        powerd_client::spawn_profile_request_watcher(
+            w,
+            powerd_stop.clone(),
+            powerd_request.clone(),
+        )
+    });
+    rt.powerd_request = Some(powerd_request);
 
     let mut inotify = InotifyWatcher::new().ok();
     if let Some(ref mut watcher) = inotify {
@@ -1389,6 +1485,10 @@ fn drain_events(rt: &mut Runtime, event_rx: &Receiver<Event>) -> bool {
                 }
                 sleep::SleepEvent::Resume => {
                     rt.suspended = false;
+                    // The compositor may reset the panel mode across sleep:
+                    // re-assert the configured AC/Battery refresh rate.
+                    rt.display_refresh
+                        .force_tick(battery::read_info().ac_online);
                     // Allow USB HID devices a brief moment to re-enumerate.
                     if hid::find_keyboard().is_none() {
                         std::thread::sleep(Duration::from_millis(500));
