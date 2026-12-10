@@ -482,6 +482,33 @@ impl SystemPowerState {
         let want = stored.unwrap_or(self.cpu_max_khz);
         ((want.min(6_000_000)) as f32).max(0.0)
     }
+
+    /// Slider position (0–1000) normalized over the probed hardware range, so
+    /// the track has no dead zones.
+    pub fn freq_slider_pct(&self) -> f32 {
+        let (min, max) = (self.cpu_min_khz, self.cpu_max_khz);
+        if max <= min {
+            return 1000.0;
+        }
+        let khz = self.freq_slider_value() as u32;
+        let span = (max - min) as f32;
+        (((khz.min(max).saturating_sub(min)) as f32 / span) * 1000.0).clamp(0.0, 1000.0)
+    }
+
+    /// kHz for a normalized slider position (0–1000), rounded to 100 MHz and
+    /// clamped to the probed hardware bounds.
+    pub fn freq_from_pct(&self, pct: f32) -> u32 {
+        let (min, max) = (self.cpu_min_khz, self.cpu_max_khz);
+        if max <= min {
+            return max;
+        }
+        let span = (max - min) as f32;
+        let khz = min as f32 + (pct.clamp(0.0, 1000.0) / 1000.0) * span;
+        let step = 100_000u32;
+        let rounded = ((khz as u32 + step / 2) / step) * step;
+        rounded.clamp(min, max)
+    }
+
 }
 
 /// Per-profile knob defaults mirroring `powerd`'s seeded policy (last

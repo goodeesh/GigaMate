@@ -270,7 +270,7 @@ pub fn read(knob: &str, policy: &PowerPolicy) -> Result<String, KnobError> {
         "cpu_epp" => read_uniform(&cpu_paths("energy_performance_preference")),
         "cpu_governor" => read_uniform(&cpu_paths("scaling_governor")),
         "cpu_boost" => read_cpu_boost(),
-        "cpu_max_freq" => read_uniform(&cpu_paths("scaling_max_freq")),
+        "cpu_max_freq" => read_cpu_max_freq(),
         "wifi_ps" => read_wifi_ps(),
         "pcie_aspm" => read_aspm(),
         "pci_runtime_pm" => read_aggregate(&pci_power_control_paths(policy)),
@@ -682,10 +682,53 @@ fn apply_cpu_max_freq(value: &str) -> Result<(), KnobError> {
     } else {
         parsed.clamp(min_khz, max_khz.max(min_khz))
     };
-    write_all(
-        &cpu_paths("scaling_max_freq"),
-        &clamped.to_string(),
-    )
+    let paths = cpu_paths("scaling_max_freq");
+    if paths.is_empty() {
+        return Err(KnobError::Unsupported("interface not present".into()));
+    }
+    // Per-core hardware maxima can differ (e.g. 4.85 vs 5.09 GHz); each core
+    // must be capped to the smaller of the requested ceiling and its own max,
+    // otherwise the kernel clamps and the aggregate read never matches.
+    let own_max = |path: &Path| -> u32 {
+        read_trim(&path.with_file_name("cpuinfo_max_freq"))
+            .and_then(|v| v.parse::<u32>().ok())
+            .filter(|v| *v > 0)
+            .unwrap_or(max_khz)
+    };
+    let mut written = 0usize;
+    for path in &paths {
+        let want = clamped.min(own_max(path));
+        match write_sysfs(path, &want.to_string()) {
+            Ok(()) => written += 1,
+            Err(KnobError::Unsupported(_)) => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    if written == 0 {
+        return Err(KnobError::Unsupported("no writable interface".into()));
+    }
+    Ok(())
+}
+
+/// Effective frequency ceiling: the highest `scaling_max_freq` among online
+/// CPUs. Per-core maxima legitimately differ, so a uniform read would report
+/// `"mixed"` on healthy hardware; the least-throttled core is what shows
+/// whether the requested cap is actually applied (an external actor resetting
+/// the cap raises this value).
+fn read_cpu_max_freq() -> Result<String, KnobError> {
+    let paths = cpu_paths("scaling_max_freq");
+    if paths.is_empty() {
+        return Err(KnobError::Unsupported("interface not present".into()));
+    }
+    let mut best: Option<u32> = None;
+    for path in &paths {
+        let Some(v) = read_trim(path).and_then(|v| v.parse::<u32>().ok()) else {
+            continue;
+        };
+        best = Some(best.map_or(v, |b| b.max(v)));
+    }
+    best.map(|v| v.to_string())
+        .ok_or_else(|| KnobError::Unsupported("interface not readable".into()))
 }
 
 // ─────────────────────────────────────────────── capabilities ──

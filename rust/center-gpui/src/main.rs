@@ -199,9 +199,9 @@ impl CenterApp {
         let sp_freq_slider = cx.new(|_| {
             SliderState::new()
                 .min(0.0)
-                .max(6_000_000.0)
-                .step(100_000.0)
-                .default_value(6_000_000.0)
+                .max(1000.0)
+                .step(1.0)
+                .default_value(1000.0)
         });
         cx.subscribe(&sp_freq_slider, |this, _slider, event: &SliderEvent, cx| {
             if this.syncing_sliders {
@@ -209,11 +209,13 @@ impl CenterApp {
             }
             match event {
                 SliderEvent::Change(SliderValue::Single(v)) => {
-                    this.system_power.freq_draft_khz = Some((*v).round() as u32);
+                    let khz = this.system_power.freq_from_pct(*v);
+                    this.system_power.freq_draft_khz = Some(khz);
                     cx.notify();
                 }
                 SliderEvent::Release(SliderValue::Single(v)) => {
-                    this.system_power.freq_draft_khz = Some((*v).round() as u32);
+                    let khz = this.system_power.freq_from_pct(*v);
+                    this.system_power.freq_draft_khz = Some(khz);
                     this.apply_system_power_freq(cx);
                 }
                 _ => {}
@@ -693,7 +695,7 @@ impl CenterApp {
         let rgb_hex = pages::rgb::effective_hex(&self.rgb.config);
         self.rgb_hex_input
             .update(cx, |inp, cx| inp.set_value(rgb_hex, window, cx));
-        let freq_val = self.system_power.freq_slider_value();
+        let freq_val = self.system_power.freq_slider_pct();
         self.sp_freq_slider
             .update(cx, |s, cx| s.set_value(freq_val, window, cx));
         let (sh, sm) = self.automation.lights_time("lights_off_start", "23:00");
