@@ -3,9 +3,10 @@
 //! Thin JSON-RPC client of `gigamate-core` over the same Unix socket framing
 //! as `src/gigamate/ui/ipc_client.py` (`{"cmd": ...}\n`, reply on one line).
 //!
-//! Nav order mirrors the Python Center sidebar in `main_window.py`:
-//! Overview(0) / CPU & GPU(1) / Battery(2) / System Power(3) / Keyboard(4) /
-//! Automation(5) / Settings(6).
+//! Nav order: Overview(0) / System Power(1) / GPU(2) / Battery(3) /
+//! Keyboard(4) / Automation(5) / Settings(6). System Power owns all
+//! per-profile power tuning; GPU keeps the dGPU gate, USB-C budget and
+//! V/F & clock tuning.
 
 mod apps;
 mod assets;
@@ -34,9 +35,9 @@ pub use theme::{Palette, ThemeTokens, Tone};
 
 const NAV_ITEMS: [(&str, &str, &str); 7] = [
     ("overview", "Overview", "icons/overview.svg"),
-    ("gpu", "CPU & GPU", "icons/cpu_gpu.svg"),
-    ("battery", "Battery", "icons/battery.svg"),
     ("system_power", "System Power", "icons/system_power.svg"),
+    ("gpu", "GPU", "icons/cpu_gpu.svg"),
+    ("battery", "Battery", "icons/battery.svg"),
     ("keyboard", "Keyboard", "icons/keyboard.svg"),
     ("automation", "Automation", "icons/automation.svg"),
     ("settings", "Settings", "icons/settings.svg"),
@@ -769,15 +770,15 @@ impl CenterApp {
         self.selected = index.min(NAV_ITEMS.len() - 1);
         match self.selected {
             0 => self.dashboard.refresh(true),
-            1 => {
+            1 => self.system_power.refresh(),
+            2 => {
                 self.gpu.refresh(false);
                 self.sliders_dirty = true;
             }
-            2 => {
+            3 => {
                 self.battery.refresh();
                 self.sliders_dirty = true;
             }
-            3 => self.system_power.refresh(),
             _ => {}
         }
         self.sync_theme(cx);
@@ -823,9 +824,9 @@ impl CenterApp {
         }
         let idx = match page.to_ascii_lowercase().as_str() {
             "overview" | "dashboard" => 0,
-            "gpu" | "cpu_gpu" | "cpu-gpu" | "cpu & gpu" => 1,
-            "battery" => 2,
-            "system_power" | "system-power" | "power" => 3,
+            "system_power" | "system-power" | "power" => 1,
+            "gpu" | "cpu_gpu" | "cpu-gpu" | "cpu & gpu" => 2,
+            "battery" => 3,
             "keyboard" | "rgb" => 4,
             "automation" | "profiles" => 5,
             "settings" => 6,
@@ -894,7 +895,7 @@ impl CenterApp {
                     break;
                 };
                 let is_system_power = this
-                    .read_with(cx, |this, _| this.selected == 3)
+                    .read_with(cx, |this, _| this.selected == 1)
                     .unwrap_or(false);
                 let fetch_caps = !caps_loaded;
                 let prev_limits_loaded = limits_loaded;
@@ -1277,9 +1278,9 @@ impl CenterApp {
     fn render_page(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let content = match self.selected {
             0 => self.render_dashboard(window, cx).into_any_element(),
-            1 => self.render_gpu(window, cx).into_any_element(),
-            2 => self.render_battery(window, cx).into_any_element(),
-            3 => self.render_system_power(window, cx).into_any_element(),
+            1 => self.render_system_power(window, cx).into_any_element(),
+            2 => self.render_gpu(window, cx).into_any_element(),
+            3 => self.render_battery(window, cx).into_any_element(),
             4 => self.render_rgb(window, cx).into_any_element(),
             5 => self.render_automation(window, cx).into_any_element(),
             6 => self.render_settings(window, cx).into_any_element(),

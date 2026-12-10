@@ -1411,66 +1411,25 @@ impl CenterApp {
 
         if is_switch {
             if let Some(c) = conflicts.clone() {
+                // Takeover lives on System Power now; Automation only points
+                // there so the two pages never fight over power ownership.
                 ac = ac.child(ui::banner(
                     "External AC/battery switching detected",
                     c,
                     Tone::Warning,
                     &t,
                 ));
-                let busy = s.busy.clone();
                 ac = ac.child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .gap_2()
-                        .child(ui::action_button(
-                            "btn-deactivate",
-                            if busy.as_deref() == Some("deactivate") {
-                                "Working…"
-                            } else {
-                                "Deactivate Conflicts (Take Over)"
-                            },
-                            ButtonVariant::Primary,
-                            busy.is_some(),
-                            &t,
-                            cx.listener(move |this, _e: &ClickEvent, _window, cx| {
-                                if this.automation.busy.is_some() {
-                                    return;
-                                }
-                                this.open_confirm_dialog(
-                                    crate::overlays::AUTOMATION_HANDOFF_TITLE,
-                                    "Confirmation",
-                                    Tone::Warning,
-                                    crate::overlays::AUTOMATION_HANDOFF_TEXT,
-                                    "Deactivate Conflicts",
-                                    crate::overlays::ConfirmAction::AutomationHandoff,
-                                    cx,
-                                );
-                            }),
-                        ))
-                        .child(ui::action_button(
-                            "btn-follow",
-                            "Switch to Follow System",
-                            ButtonVariant::Secondary,
-                            false,
-                            &t,
-                            cx.listener(move |this, _e: &ClickEvent, _window, cx| {
-                                this.automation.ac_mode = "follow_system".to_string();
-                                set_cfg_key(
-                                    &mut this.automation.config,
-                                    "ac_profile_mode",
-                                    JsonValue::Str("follow_system".to_string()),
-                                );
-                                cx.notify();
-                                Self::automation_patch_bg(
-                                    cx,
-                                    vec![(
-                                        "ac_profile_mode".to_string(),
-                                        JsonValue::Str("follow_system".to_string()),
-                                    )],
-                                );
-                            }),
-                        )),
+                    div().flex().flex_row().child(ui::action_button(
+                        "btn-open-system-power",
+                        "Open System Power",
+                        ButtonVariant::Secondary,
+                        false,
+                        &t,
+                        cx.listener(|this, _e: &ClickEvent, _window, cx| {
+                            this.select_page(1, cx);
+                        }),
+                    )),
                 );
             }
         } else if s
@@ -1616,29 +1575,8 @@ impl CenterApp {
             ));
         }
 
-        if s.hybrid_supported {
-            let on = s.config.get_bool("prefer_ecores_on_battery").unwrap_or(false);
-            ac = ac.child(ui::divider(&t)).child(toggle_row_ctx(
-                "ecores-battery",
-                "Prefer Efficiency Cores on Battery".to_string(),
-                "Restricts background and user apps to efficiency cores while running on battery power.".to_string(),
-                on,
-                true,
-                p,
-                cx,
-                move |this, on, cx| {
-                    set_cfg_key(
-                        &mut this.automation.config,
-                        "prefer_ecores_on_battery",
-                        JsonValue::Bool(on),
-                    );
-                    Self::automation_patch_bg(
-                        cx,
-                        vec![("prefer_ecores_on_battery".to_string(), JsonValue::Bool(on))],
-                    );
-                },
-            ));
-        }
+        // Efficiency-core preference is per-profile now (System Power →
+        // CPU & Silicon); Automation no longer carries a global battery rule.
         col = col.child(ac);
 
         // ── Card 2: ON PROFILE SWITCH ──

@@ -1,4 +1,5 @@
-//! CPU & GPU page (`src/gigamate/ui/pages/gpu_page.py`).
+//! GPU page: discrete GPU gate, USB-C power budget, V/F & clock tuning.
+//! (CPU power limits and efficiency cores live on the System Power page.)
 //!
 //! Load order mirrors Qt `__init__` + `reload_from_config`: forced
 //! `capabilities.get` (15 s TTL cache), `snapshot()` (5 s), then
@@ -9,7 +10,6 @@
 use std::time::{Duration, Instant};
 
 use gpui::{div, prelude::*, px, rgb, Context, FontWeight, Window};
-use gpui_component::select::Select;
 use gpui_component::slider::Slider;
 use gpui_component::switch::Switch;
 use gigamate_common::json::JsonValue;
@@ -1457,8 +1457,8 @@ impl CenterApp {
             .justify_between()
             .gap_3()
             .child(ui::page_header(
-                "CPU & GPU",
-                "CPU power limits, efficiency cores, dGPU power gate & NVIDIA V/F tuning",
+                "GPU",
+                "dGPU power gate, USB-C power budget & NVIDIA V/F tuning",
                 &t,
             ));
 
@@ -1475,334 +1475,8 @@ impl CenterApp {
             col = col.child(ui::banner("GPU data incomplete", e, Tone::Error, &t));
         }
 
-        // ── 1. CPU POWER & EFFICIENCY Card ──
-        if s.cpu_supported || s.ecores_supported {
-            let mut cpu = ui::card(&t).child(if s.cpu_dirty {
-                ui::section_title_row(
-                    "CPU POWER & EFFICIENCY",
-                    ui::status_pill("Unapplied", Tone::Warning, &t),
-                    &t,
-                )
-            } else {
-                ui::section_title("CPU POWER & EFFICIENCY", &t)
-            });
 
-            if s.cpu_supported {
-                // Profile selector dropdown
-                let prof_bar = div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .gap_3()
-                    .child(
-                        div()
-                            .text_size(px(13.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(t.text_primary))
-                            .child("Profile"),
-                    )
-                    .child(
-                        div()
-                            .w(px(148.0))
-                            .child(Select::new(&self.gpu_cpu_profile_select)),
-                    );
-
-                cpu = cpu
-                    .child(prof_bar)
-                    .child(widgets::toggle_row(
-                        "cpu-enable-sw",
-                        "Custom Power Cap".to_string(),
-                        "Override firmware CPU power limits for the selected profile.".to_string(),
-                        s.cpu_enabled,
-                        !s.cpu_busy,
-                        p,
-                        cx,
-                        |this, on| {
-                            this.gpu.set_cpu_toggle("enabled", on);
-                        },
-                    ));
-
-                if s.cpu_enabled && !s.cpu_advanced {
-                    cpu = cpu.child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_row()
-                                    .items_center()
-                                    .justify_between()
-                                    .child(
-                                        div()
-                                            .text_size(px(13.0))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(rgb(t.text_primary))
-                                            .child("Unified Power Limit"),
-                                    )
-                                    .child(ui::status_pill(
-                                        format!("{} W", s.cpu_unified),
-                                        Tone::Neutral,
-                                        &t,
-                                    )),
-                            )
-                            .child(
-                                Slider::new(&self.cpu_unified_slider).disabled(s.cpu_busy),
-                            ),
-                    );
-                }
-
-                cpu = cpu.child(widgets::toggle_row(
-                    "cpu-adv-sw",
-                    "Advanced (STAPM / Slow PPT / Fast PPT)".to_string(),
-                    "Expose the full monotonic SMU power ladder (Fast >= Slow >= STAPM)."
-                        .to_string(),
-                    s.cpu_advanced,
-                    s.cpu_enabled && !s.cpu_busy,
-                    p,
-                    cx,
-                    |this, on| {
-                        this.gpu.set_cpu_toggle("advanced", on);
-                    },
-                ));
-
-                if s.cpu_enabled && s.cpu_advanced {
-                    cpu = cpu.child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_3()
-                            .p(px(12.0))
-                            .rounded(px(10.0))
-                            .bg(rgb(t.surface_container_high))
-                            .border_1()
-                            .border_color(rgb(t.outline_variant))
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_1()
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .flex_row()
-                                            .justify_between()
-                                            .child(
-                                                div()
-                                                    .text_size(px(13.0))
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .text_color(rgb(t.text_secondary))
-                                                    .child("STAPM (Sustained)"),
-                                            )
-                                            .child(
-                                                ui::mono()
-                                                    .text_size(px(13.0))
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(rgb(t.text_primary))
-                                                    .child(format!("{} W", s.cpu_stapm)),
-                                            ),
-                                    )
-                                    .child(
-                                        Slider::new(&self.cpu_stapm_slider)
-                                            .disabled(!s.cpu_enabled || s.cpu_busy),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_1()
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .flex_row()
-                                            .justify_between()
-                                            .child(
-                                                div()
-                                                    .text_size(px(13.0))
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .text_color(rgb(t.text_secondary))
-                                                    .child("Slow PPT"),
-                                            )
-                                            .child(
-                                                ui::mono()
-                                                    .text_size(px(13.0))
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(rgb(t.text_primary))
-                                                    .child(format!("{} W", s.cpu_slow)),
-                                            ),
-                                    )
-                                    .child(
-                                        Slider::new(&self.cpu_slow_slider)
-                                            .disabled(!s.cpu_enabled || s.cpu_busy),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_1()
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .flex_row()
-                                            .justify_between()
-                                            .child(
-                                                div()
-                                                    .text_size(px(13.0))
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .text_color(rgb(t.text_secondary))
-                                                    .child("Fast PPT (Burst)"),
-                                            )
-                                            .child(
-                                                ui::mono()
-                                                    .text_size(px(13.0))
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(rgb(t.text_primary))
-                                                    .child(format!("{} W", s.cpu_fast)),
-                                            ),
-                                    )
-                                    .child(
-                                        Slider::new(&self.cpu_fast_slider)
-                                            .disabled(!s.cpu_enabled || s.cpu_busy),
-                                    ),
-                            ),
-                    );
-                }
-
-                if let Some(clamp_w) = s.cpu_usbc_clamp {
-                    cpu = cpu.child(
-                        div()
-                            .text_size(px(12.0))
-                            .text_color(rgb(t.tone(Tone::Warning).fg))
-                            .child(format!(
-                                "USB-C Power Budget active: CPU clamped to {clamp_w} W."
-                            )),
-                    );
-                }
-
-                cpu = cpu
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .justify_between()
-                            .gap_3()
-                            .pt_3()
-                            .border_t_1()
-                            .border_color(rgb(t.outline_variant))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .text_size(px(12.0))
-                                    .text_color(rgb(if s.cpu_err {
-                                        t.tone(Tone::Error).fg
-                                    } else {
-                                        t.text_secondary
-                                    }))
-                                    .child(s.cpu_msg.clone()),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_row()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(ui::action_button(
-                                        "cpu-apply-btn",
-                                        if s.cpu_busy { "Applying…" } else { "Apply" },
-                                        ButtonVariant::Primary,
-                                        !s.cpu_dirty || s.cpu_busy,
-                                        &t,
-                                        cx.listener(|this, _ev, _window, cx| {
-                                            this.apply_cpu_bg(cx);
-                                        }),
-                                    ))
-                                    .child(ui::action_button(
-                                        "cpu-discard-btn",
-                                        "Discard",
-                                        ButtonVariant::Secondary,
-                                        !s.cpu_dirty || s.cpu_busy,
-                                        &t,
-                                        cx.listener(|this, _ev, window, cx| {
-                                            this.gpu.discard_cpu();
-                                            this.sync_gpu_sliders(window, cx);
-                                            cx.notify();
-                                        }),
-                                    )),
-                            ),
-                    );
-            }
-
-            if s.ecores_supported {
-                cpu = cpu.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .pt_3()
-                        .border_t_1()
-                        .border_color(rgb(t.outline_variant))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .justify_between()
-                                .gap_3()
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_col()
-                                        .gap_1()
-                                        .flex_1()
-                                        .child(
-                                            div()
-                                                .text_size(px(13.0))
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .text_color(rgb(t.text_primary))
-                                                .child("Prefer Efficiency Cores"),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_size(px(12.0))
-                                                .text_color(rgb(t.text_secondary))
-                                                .child("Restrict foreground workloads to efficiency cores."),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_row()
-                                        .items_center()
-                                        .gap_2()
-                                        .child(ui::status_pill(
-                                            if s.ecores_manual { "Active" } else { "Default" },
-                                            if s.ecores_manual {
-                                                Tone::Accent
-                                            } else {
-                                                Tone::Neutral
-                                            },
-                                            &t,
-                                        ))
-                                        .child(
-                                            Switch::new("ecores-manual-sw")
-                                                .checked(s.ecores_manual)
-                                                .on_click(cx.listener(|this, on: &bool, _window, cx| {
-                                                    this.apply_ecores_bg(*on, cx);
-                                                })),
-                                        ),
-                                ),
-                        ),
-                );
-            }
-            col = col.child(cpu);
-        }
-
-        // ── 2. DISCRETE GPU (Power Gate) Card ──
+        // ── 1. DISCRETE GPU (Power Gate) Card ──
         if s.gate_supported {
             let entity_gate = entity.clone();
             let active_gate = if s.gated || s.gate_mode == "eco" {
@@ -1947,7 +1621,7 @@ impl CenterApp {
             col = col.child(gate);
         }
 
-        // ── 3. USB-C POWER BUDGET Card ──
+        // ── 2. USB-C POWER BUDGET Card ──
         if s.usbc_visible {
             let (gpu_w, cpu_w) = clamp_usbc_split(s.usbc_split, &s.usbc_env);
             let total_w = s.usbc_env.detected_w.unwrap_or(100);
@@ -2074,7 +1748,7 @@ impl CenterApp {
             col = col.child(usbc_card);
         }
 
-        // ── 4. V/F & Clock Tuning Card + Apply Bar ──
+        // ── 3. V/F & Clock Tuning Card + Apply Bar ──
         if s.present && s.vendor_nvidia {
             let cap_opt = if s.max_enabled { Some(s.max_cap) } else { None };
             let live = s.controls_live() && !s.tuning_busy;
