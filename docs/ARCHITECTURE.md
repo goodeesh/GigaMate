@@ -11,7 +11,7 @@ same config file. This is the fact every bug in §3 grows from.
 | Actor | Process | Polls | Writes hardware? | Writes config? |
 |---|---|---|---|---|
 | Core daemon | `gigamate.service` (`gigamate-core`, Rust) | 5 s AC / 15 s battery / 2 s USB-C / 2 s dGPU | yes (ACPI profiles, backlight, battery care, USB-C budget, dGPU gate & NVML tuning, hotkeys, OSD, display refresh rate) | yes |
-| Native power daemon | `gigamate-powerd.service` (`gigamate-powerd`, Rust, root) | event-driven (udev / NM touch file, login1 resume) + 30 s safety verify | yes (CPU EPP/governor/boost, Wi-Fi power save, PCIe ASPM, PCI/USB runtime PM, audio power save, kernel VM/watchdog) | no — persists intent to `/var/lib/gigamate/power-policy.json` only |
+| Native power daemon | `gigamate-powerd.service` (`gigamate-powerd`, Rust, root) | event-driven (udev / NM touch file, login1 resume) + 30 s safety verify | yes (per-ACPI-profile knobs: CPU EPP/governor/boost/max-freq, Wi-Fi power save, PCIe ASPM, PCI/USB runtime PM, audio power save, kernel VM/watchdog, AMDGPU ABM) | no — persists intent to `/var/lib/gigamate/power-policy.json` only |
 | GigaMate Center | native Rust GPUI JSON-RPC client (`gigamate-center`, `rust/center-gpui`) | event-driven IPC + config refresh | through the daemon IPC | through the daemon IPC |
 | CLI / helpers | Rust `gigamate`; privileged `pkexec` helpers (`gigamate-dgpu-gate`, `gigamate-dgpu-nvml`, `gigamate-repair`, `gigamate-telemetry`) | — | through the daemon IPC or helpers | through the daemon IPC |
 | Kernel module | `gigamate_acpi` (C DKMS) | — | exposes ACPI/sysfs attributes only | no |
@@ -52,9 +52,9 @@ intent over `org.gigamate.Power1`.
 | Resource | 7.0.0 owner | Client path |
 |---|---|---|
 | ACPI power profile | `ProfileController` in the core daemon | Center dashboard/settings, CLI, dGPU policy step-down, and USB-C budget restore all go through IPC |
-| System power knobs (CPU EPP/governor/boost, Wi-Fi PS, PCIe ASPM, PCI/USB runtime PM, audio PS, kernel VM) | `gigamate-powerd` (single writer; drift guard caps writes) | `gigamate-core` pushes `config.json["system_power"]` over `org.gigamate.Power1.ApplyPolicy`; Center/CLI use the core RPCs |
+| System power knobs (per-ACPI-profile, optional per-profile AC/DC split: CPU EPP/governor/boost/max-freq, Wi-Fi PS, PCIe ASPM, PCI/USB runtime PM, audio PS, kernel VM, AMDGPU ABM) | `gigamate-powerd` (single writer; drift guard caps writes) | `gigamate-core` pushes `config.json["system_power"]` (incl. `active_profile_id`) over `org.gigamate.Power1.ApplyPolicy`; Center/CLI use the core RPCs. Center tabs: Overview / System Power / GPU / Battery / Keyboard / Automation / Settings |
 | `org.freedesktop.UPower.PowerProfiles` | `gigamate-powerd` when uncontested and `own_ppd_dbus`; otherwise the external owner (TLP/PPD/tuned) | KDE PowerDevil / GNOME / GameMode talk to the bus name; `ProfileRequested` drives the core profile |
-| Internal display refresh rate | `display_refresh` in the core daemon (user session) | Center System Power tab / CLI through IPC |
+| Internal display refresh rate (per-profile `display_hz`, internal eDP only) | `display_refresh` in the core daemon (user session) | Center System Power tab / CLI through IPC |
 | Keyboard backlight | `BacklightController` in the core daemon | Center RGB page/dashboard, CLI, hotkeys, profile colours, and idle auto-off |
 | dGPU rail | `dgpu_gate` executor called by the core rail controller | Center GPU page, CLI, and the confirmation dialog |
 | Charge thresholds / top-up | charge controller in the core daemon | battery page, CLI, and periodic BMS calibration |
