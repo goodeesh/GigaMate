@@ -91,13 +91,16 @@ fn hz_field(cfg: &JsonValue, key: &str) -> Option<u32> {
 }
 
 fn enabled_field(cfg: &JsonValue) -> bool {
-    // v2 master switch lives at system_power.display_refresh_enabled; the
-    // legacy system_power.display.enabled is still accepted.
-    matches!(
-        cfg.get("system_power")
-            .and_then(|sp| sp.get_bool("display_refresh_enabled")),
-        Some(true)
-    ) || matches!(display_field(cfg, "enabled"), Some(JsonValue::Bool(true)))
+    // v2 master switch lives at system_power.display_refresh_enabled; only fall
+    // back to legacy system_power.display.enabled when the v2 key is absent so
+    // an explicit v2 `false` is never overridden by a stale legacy `true`.
+    cfg.get("system_power")
+        .and_then(|sp| sp.get_bool("display_refresh_enabled"))
+        .or_else(|| match display_field(cfg, "enabled") {
+            Some(JsonValue::Bool(b)) => Some(b),
+            _ => None,
+        })
+        .unwrap_or(false)
 }
 
 fn hz_of(value: Option<&JsonValue>) -> Option<u32> {
@@ -210,7 +213,7 @@ impl DisplayRefresh {
             .last_probe
             .map(|t| t.elapsed() >= PROBE_STALE)
             .unwrap_or(true);
-        if !stale && !self.available_hz.is_empty() {
+        if !stale {
             return;
         }
         self.last_probe = Some(Instant::now());

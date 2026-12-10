@@ -191,6 +191,16 @@ fn run_daemon() -> Result<(), Box<dyn std::error::Error>> {
                     {
                         ppd_registered = true;
                     }
+                    if !name_has_owner(&conn, LEGACY_PPD_DEST)
+                        && conn.request_name(LEGACY_PPD_DEST).is_ok()
+                    {
+                        let _ = conn.object_server().at(
+                            LEGACY_PPD_PATH,
+                            PpdService {
+                                engine: engine.clone(),
+                            },
+                        );
+                    }
                     engine.lock().unwrap_or_else(|p| p.into_inner()).ppd_owned = true;
                 }
             } else if !want && owned {

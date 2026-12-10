@@ -63,7 +63,7 @@ pub struct Engine {
     pub holds: Vec<Hold>,
     /// Profile (PPD name) active just before the first hold was taken;
     /// restored when the last hold is released.
-    pub pre_hold_profile: Option<String>,
+    pub pre_hold_profile: Option<(String, i64)>,
     /// Set when a D-Bus caller changed the profile; the event loop reconciles.
     pub needs_reconcile: bool,
     next_cookie: u32,
@@ -110,7 +110,8 @@ impl Engine {
         for (knob, _) in KNOBS {
             let desired = knobs::desired(&self.policy, self.ac_online, knob);
             let observed = knobs::read(knob, &self.policy);
-            self.tracker.observe_readonly(knob, &desired, observed);
+            self.tracker
+                .observe_readonly(knob, &desired, observed, self.policy.enabled);
         }
         self.refresh_status();
     }
@@ -153,6 +154,9 @@ impl Engine {
             return Err("policy must be a JSON object".to_string());
         }
         self.policy = PowerPolicy::merge(self.policy.clone(), &parsed);
+        if self.holds.is_empty() {
+            self.pre_hold_profile = None;
+        }
         self.profile = ppd_name_for_id(self.policy.active_profile_id).to_string();
         self.pending_profile_request = None;
         self.profile_revision += 1;
@@ -184,8 +188,8 @@ impl Engine {
 
     pub fn hold_profile(&mut self, profile: &str, reason: &str, app: &str) -> u32 {
         if self.holds.is_empty() {
-            // Remember where we came from so the last release can restore it.
-            self.pre_hold_profile = Some(self.profile.clone());
+            // Remember both PPD name and exact ACPI profile ID (preserving ids >= 3).
+            self.pre_hold_profile = Some((self.profile.clone(), self.policy.active_profile_id));
         }
         let cookie = self.next_cookie;
         self.next_cookie = self.next_cookie.wrapping_add(1).max(1);
@@ -205,10 +209,11 @@ impl Engine {
         self.holds.retain(|h| h.cookie != cookie);
         if let Some(top) = self.effective_hold_profile() {
             self.request_profile(&top);
-        } else if let Some(pre_hold) = self.pre_hold_profile.take() {
-            // Last hold gone: restore the pre-hold profile (emits
-            // ProfileRequested + ActiveProfile change via request_profile).
-            self.request_profile(&pre_hold);
+        } else if let Some((pre_name, pre_id)) = self.pre_hold_profile.take() {
+            // Last hold gone: restore the exact pre-hold profile ID and PPD name.
+            self.request_profile(&pre_name);
+            self.policy.active_profile_id = pre_id;
+            self.refresh_status();
         }
     }
 

@@ -325,12 +325,6 @@ USB-C PD Power Budget overrides NVIDIA's 30 W \"Undersized Power Source\" cap wh
 • Battery drain guard: If sustained battery drain exceeds 3 W for 5 seconds (or battery drops below 15%), GigaMate automatically trims CPU, then GPU power, and steps back toward 30 W / 20 W.
 • Firmware & charger note: Under sudden combined spikes, some third-party USB-C bricks or cables can trip charger over-current protection. Lower the GPU split or turn this off if your charger resets.";
 
-pub const AUTOMATION_HANDOFF_TITLE: &str = "Deactivate External AC Switchers?";
-pub const AUTOMATION_HANDOFF_TEXT: &str = "\
-GigaMate will ask for administrator permission (pkexec) to pause conflicting AC/battery services (TLP / power-profiles-daemon / tuned) so GigaMate owns AC/battery switching cleanly.
-
-You can restore them anytime from this page.";
-
 pub const ACPI_PG00_FIX_TITLE: &str = "Fix dGPU ACPI Timeout (PG00._ON)";
 pub const ACPI_PG00_FIX_TEXT: &str = "\
 GigaMate will dump your live BIOS SSDT, bound any unbounded PG00._ON / GC6O wait loop to 200 ms, back up any existing ACPI override (.bak), and rebuild your initramfs (if supported).

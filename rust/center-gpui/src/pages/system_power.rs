@@ -822,6 +822,7 @@ impl CenterApp {
         } else {
             JsonValue::Int(clamped as i64)
         };
+        self.system_power.freq_draft_khz = None;
         self.system_power_patch(profile_patch(&id, &slot, "cpu_max_freq_khz", value), cx);
     }
 
@@ -988,9 +989,13 @@ impl CenterApp {
                 .id("sp-conflict-badge")
                 .relative()
                 .on_hover(cx.listener(move |this, h: &bool, _, cx| {
-                    let next = if *h { Some(HOVER_CONFLICTS) } else { None };
-                    if this.system_power.hovered_knob != next {
-                        this.system_power.hovered_knob = next;
+                    if *h {
+                        if this.system_power.hovered_knob != Some(HOVER_CONFLICTS) {
+                            this.system_power.hovered_knob = Some(HOVER_CONFLICTS);
+                            cx.notify();
+                        }
+                    } else if this.system_power.hovered_knob == Some(HOVER_CONFLICTS) {
+                        this.system_power.hovered_knob = None;
                         cx.notify();
                     }
                 }))
@@ -1003,8 +1008,8 @@ impl CenterApp {
                     let mut ov = div()
                         .absolute()
                         .top(px(30.0))
-                        .left(px(0.0))
-                        .w(px(360.0))
+                        .right(px(0.0))
+                        .w(px(340.0))
                         .p_3()
                         .flex()
                         .flex_col()
@@ -1021,7 +1026,7 @@ impl CenterApp {
                                 .child(line.clone()),
                         );
                     }
-                    el.child(ov)
+                    el.child(gpui::deferred(ov))
                 });
             health = health.child(badge);
         }
@@ -1923,9 +1928,13 @@ impl CenterApp {
                 .gap_3()
                 .py(px(3.0))
                 .on_hover(cx.listener(move |this, h: &bool, _, cx| {
-                    let next = if *h { Some(idx) } else { None };
-                    if this.system_power.hovered_knob != next {
-                        this.system_power.hovered_knob = next;
+                    if *h {
+                        if this.system_power.hovered_knob != Some(idx) {
+                            this.system_power.hovered_knob = Some(idx);
+                            cx.notify();
+                        }
+                    } else if this.system_power.hovered_knob == Some(idx) {
+                        this.system_power.hovered_knob = None;
                         cx.notify();
                     }
                 }))
@@ -2002,14 +2011,14 @@ impl CenterApp {
             if hovered {
                 if let Some(r) = &row {
                     if r.needs_badge() {
-                        row_div = row_div.child(
+                        row_div = row_div.child(gpui::deferred(
                             div()
                                 .absolute()
                                 .top(px(36.0))
                                 .right(px(0.0))
                                 .w(px(340.0))
                                 .child(knob_overlay(r, &t)),
-                        );
+                        ));
                     }
                 }
             }

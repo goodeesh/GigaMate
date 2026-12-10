@@ -1235,6 +1235,7 @@ pub(crate) fn handle_rpc(rt: &mut Runtime, cmd: &str, payload: &JsonValue) -> St
             let mut applied = false;
             if active == Some(profile_id) {
                 rt.apply_cpu_power_for_profile(profile_id);
+                rt.sync_ecores();
                 applied = true;
             }
             ok_response(vec![("applied", JsonValue::Bool(applied))])

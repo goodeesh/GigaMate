@@ -456,6 +456,7 @@ impl DriftTracker {
         knob: &str,
         desired: &str,
         observed: Result<String, KnobError>,
+        report_conflict: bool,
     ) -> KnobStatus {
         let status = self
             .statuses
@@ -464,13 +465,13 @@ impl DriftTracker {
         status.desired = desired.to_string();
         match observed {
             Ok(value) => {
-                // Never hide drift behind a blind `Ok`: a read-only pass that
-                // disagrees with desired is a Conflict for the UI to surface
-                // (the guard still never writes from here).
+                // When the engine is active, never hide drift behind a blind
+                // `Ok`. When the engine is disabled (`report_conflict == false`),
+                // report observed state without raising false conflicts.
                 let matches = knobs::matches(knob, &value, desired);
                 status.observed = value;
                 status.supported = true;
-                if matches {
+                if matches || !report_conflict {
                     status.state = KnobState::Ok;
                     status.suspected_actor.clear();
                     status.remediation_hint.clear();
