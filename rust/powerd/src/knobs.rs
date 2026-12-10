@@ -10,18 +10,20 @@ use std::process::{Command, Stdio};
 
 use gigamate_common::world;
 
-use crate::policy::{PowerPolicy, PowerSection};
+use crate::policy::PowerPolicy;
 
-pub const KNOBS: [(&str, &str); 9] = [
+pub const KNOBS: [(&str, &str); 11] = [
     ("cpu_epp", "CPU Energy Performance Preference"),
     ("cpu_governor", "CPU Frequency Governor"),
     ("cpu_boost", "CPU Turbo / Boost"),
+    ("cpu_max_freq", "CPU Max Frequency Cap"),
     ("wifi_ps", "Wi-Fi Power Save"),
     ("pcie_aspm", "PCIe ASPM Policy"),
     ("pci_runtime_pm", "PCI Runtime PM"),
     ("usb_autosuspend", "USB Autosuspend"),
     ("audio_ps", "HD Audio Power Save"),
     ("kernel_vm", "Kernel VM / Watchdog Hygiene"),
+    ("amdgpu_abm", "AMDGPU Panel Power Savings (ABM)"),
 ];
 
 pub fn label(knob: &str) -> &'static str {
@@ -141,39 +143,36 @@ fn write_all(paths: &[PathBuf], value: &str) -> Result<(), KnobError> {
 
 // ─────────────────────────────────────────────── desired values ──
 
-/// Wanted value for `knob` given the current power source, active profile and
-/// policy. Always recomputed from level state (P1), never from the last write.
-pub fn desired(policy: &PowerPolicy, ac: bool, profile: &str, knob: &str) -> String {
-    let s: PowerSection = policy.effective_section(ac, profile);
+/// Wanted value for `knob` given the current power source and policy. The
+/// active ACPI profile is resolved from `policy.active_profile_id` (synced by
+/// `gigamate-core` / PPD requests), including the per-profile `split_ac_dc`
+/// AC/Battery variance. Always recomputed from level state (P1), never from
+/// the last write. Every knob honors its profile config on both power
+/// sources — deciding "only on battery" is the profile's job, not the knob's.
+pub fn desired(policy: &PowerPolicy, ac: bool, knob: &str) -> String {
+    let s = policy.effective_knobs(ac);
     match knob {
         "cpu_epp" => s.cpu_epp,
         "cpu_governor" => s.cpu_governor,
         "cpu_boost" => bool_token(s.cpu_boost),
+        "cpu_max_freq" => {
+            let (min_khz, max_khz) = cpu_freq_bounds_khz();
+            let want = s.cpu_max_freq_khz.filter(|v| *v > 0).unwrap_or(max_khz);
+            want.clamp(min_khz, max_khz.max(min_khz)).to_string()
+        }
         "wifi_ps" => bool_token(s.wifi_ps),
         "pcie_aspm" => s.pcie_aspm,
         "pci_runtime_pm" => {
-            if ac || !s.pci_runtime_pm {
-                "on".into()
-            } else {
-                "auto".into()
-            }
+            if s.pci_runtime_pm { "auto".into() } else { "on".into() }
         }
         "usb_autosuspend" => {
-            if ac || !s.usb_autosuspend {
-                "on".into()
-            } else {
-                "auto".into()
-            }
+            if s.usb_autosuspend { "auto".into() } else { "on".into() }
         }
         "audio_ps" => {
-            if ac || !s.audio_ps {
-                "0".into()
-            } else {
-                "1".into()
-            }
+            if s.audio_ps { "1".into() } else { "0".into() }
         }
         "kernel_vm" => {
-            let (dirty, laptop) = if !ac && s.kernel_vm {
+            let (dirty, laptop) = if s.kernel_vm {
                 ("6000", "5")
             } else {
                 ("500", "0")
@@ -182,8 +181,59 @@ pub fn desired(policy: &PowerPolicy, ac: bool, profile: &str, knob: &str) -> Str
                 "nmi_watchdog=0,dirty_writeback_centisecs={dirty},laptop_mode={laptop}"
             )
         }
+        "amdgpu_abm" => match s.amdgpu_abm {
+            Some(level) => level.to_string(),
+            // Untouched: desired mirrors the hardware value so the knob can
+            // never drift (and never writes) when ABM is off for this profile.
+            None => read("amdgpu_abm", policy).unwrap_or_else(|_| "0".into()),
+        },
         _ => String::new(),
     }
+}
+
+/// `(cpuinfo_min_freq, cpuinfo_max_freq)` for cpu0 in kHz; `(0, huge)` when
+/// cpufreq is absent so clamping degrades to a no-op bound.
+pub fn cpu_freq_bounds_khz() -> (u32, u32) {
+    let base = Path::new("/sys/devices/system/cpu/cpu0/cpufreq");
+    let read_khz = |name: &str| {
+        read_trim(&base.join(name))
+            .and_then(|v| v.trim().parse::<u32>().ok())
+            .unwrap_or(0)
+    };
+    let min = read_khz("cpuinfo_min_freq");
+    let max = read_khz("cpuinfo_max_freq");
+    (min, if max == 0 { u32::MAX / 2 } else { max })
+}
+
+fn amdgpu_abm_paths() -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let Ok(entries) = std::fs::read_dir("/sys/class/drm") else {
+        return out;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if !name.starts_with("card") {
+            continue;
+        }
+        for sub in ["amdgpu/panel_power_savings", "panel_power_savings"] {
+            let path = entry.path().join(sub);
+            if path.exists() && !out.contains(&path) {
+                out.push(path);
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+fn read_amdgpu_abm() -> Result<String, KnobError> {
+    let paths = amdgpu_abm_paths();
+    if paths.is_empty() {
+        return Err(KnobError::Unsupported(
+            "no AMDGPU eDP panel_power_savings interface".into(),
+        ));
+    }
+    read_uniform(&paths)
 }
 
 fn bool_token(on: bool) -> String {
@@ -220,12 +270,14 @@ pub fn read(knob: &str, policy: &PowerPolicy) -> Result<String, KnobError> {
         "cpu_epp" => read_uniform(&cpu_paths("energy_performance_preference")),
         "cpu_governor" => read_uniform(&cpu_paths("scaling_governor")),
         "cpu_boost" => read_cpu_boost(),
+        "cpu_max_freq" => read_uniform(&cpu_paths("scaling_max_freq")),
         "wifi_ps" => read_wifi_ps(),
         "pcie_aspm" => read_aspm(),
         "pci_runtime_pm" => read_aggregate(&pci_power_control_paths(policy)),
         "usb_autosuspend" => read_aggregate(&usb_power_control_paths(policy)),
         "audio_ps" => read_audio_ps(),
         "kernel_vm" => read_kernel_vm(),
+        "amdgpu_abm" => read_amdgpu_abm(),
         _ => Err(KnobError::Unsupported("unknown knob".into())),
     }
 }
@@ -500,12 +552,14 @@ pub fn apply(knob: &str, value: &str, policy: &PowerPolicy) -> Result<(), KnobEr
         "cpu_epp" => apply_cpu_epp(value),
         "cpu_governor" => write_all(&cpu_paths("scaling_governor"), value),
         "cpu_boost" => apply_cpu_boost(value),
+        "cpu_max_freq" => apply_cpu_max_freq(value),
         "wifi_ps" => apply_wifi_ps(value),
         "pcie_aspm" => apply_aspm(value),
         "pci_runtime_pm" => write_all(&pci_power_control_paths(policy), value),
         "usb_autosuspend" => write_all(&usb_power_control_paths(policy), value),
         "audio_ps" => write_all(&audio_paths(), value),
         "kernel_vm" => apply_kernel_vm(value),
+        "amdgpu_abm" => write_all(&amdgpu_abm_paths(), value),
         _ => Err(KnobError::Unsupported("unknown knob".into())),
     }
 }
@@ -613,4 +667,147 @@ fn apply_kernel_vm(value: &str) -> Result<(), KnobError> {
         return Err(KnobError::Unsupported("procfs sysctls unavailable".into()));
     }
     Ok(())
+}
+
+fn apply_cpu_max_freq(value: &str) -> Result<(), KnobError> {
+    let parsed: u32 = value
+        .trim()
+        .parse()
+        .map_err(|_| KnobError::Io(format!("invalid cpu_max_freq value '{value}'")))?;
+    let (min_khz, max_khz) = cpu_freq_bounds_khz();
+    // `0` / out-of-range means hardware max; otherwise clamp into range so a
+    // stale stored cap can never exceed what this CPU advertises.
+    let clamped = if parsed == 0 {
+        max_khz
+    } else {
+        parsed.clamp(min_khz, max_khz.max(min_khz))
+    };
+    write_all(
+        &cpu_paths("scaling_max_freq"),
+        &clamped.to_string(),
+    )
+}
+
+// ─────────────────────────────────────────────── capabilities ──
+
+use gigamate_common::json::JsonValue;
+
+fn cpu0_cpufreq(file: &str) -> Option<String> {
+    read_trim(
+        &Path::new("/sys/devices/system/cpu/cpu0/cpufreq").join(file),
+    )
+    .filter(|v| !v.is_empty())
+}
+
+fn tokens(value: Option<String>) -> Vec<String> {
+    value
+        .unwrap_or_default()
+        .split_whitespace()
+        .map(|t| {
+            t.trim_start_matches('[')
+                .trim_end_matches(']')
+                .trim()
+                .to_string()
+        })
+        .filter(|t| !t.is_empty())
+        .collect()
+}
+
+/// Real hardware options for the Center UI, probed live (never hardcoded):
+/// EPP values, governors, CPU frequency bounds, boost support, ASPM tokens,
+/// AMDGPU ABM support, and connected non-HID USB devices eligible for the
+/// autosuspend denylist.
+pub fn probe_capabilities(policy: &PowerPolicy) -> JsonValue {
+    let (cpu_min, cpu_max) = cpu_freq_bounds_khz();
+    let boost_supported = Path::new("/sys/devices/system/cpu/cpufreq/boost").exists()
+        || Path::new("/sys/devices/system/cpu/intel_pstate/no_turbo").exists();
+    let aspm_tokens = tokens(read_trim(aspm_path()));
+    JsonValue::obj(vec![
+        (
+            "available_epp",
+            JsonValue::Array(
+                tokens(cpu0_cpufreq("energy_performance_available_preferences"))
+                    .into_iter()
+                    .map(JsonValue::Str)
+                    .collect(),
+            ),
+        ),
+        (
+            "available_governors",
+            JsonValue::Array(
+                tokens(cpu0_cpufreq("scaling_available_governors"))
+                    .into_iter()
+                    .map(JsonValue::Str)
+                    .collect(),
+            ),
+        ),
+        ("cpu_min_freq_khz", JsonValue::Int(cpu_min as i64)),
+        ("cpu_max_freq_khz", JsonValue::Int(cpu_max as i64)),
+        ("boost_supported", JsonValue::Bool(boost_supported)),
+        (
+            "available_aspm",
+            JsonValue::Array(aspm_tokens.into_iter().map(JsonValue::Str).collect()),
+        ),
+        (
+            "amdgpu_abm_supported",
+            JsonValue::Bool(!amdgpu_abm_paths().is_empty()),
+        ),
+        ("usb_devices", usb_device_infos(policy)),
+    ])
+}
+
+/// Connected USB devices the UI may add to the autosuspend denylist: skips
+/// root hubs (no idVendor), class `09` hubs, class `03` HID devices and the
+/// Gigabyte RGB controllers that are always excluded.
+fn usb_device_infos(policy: &PowerPolicy) -> JsonValue {
+    let mut out: Vec<JsonValue> = Vec::new();
+    let Ok(entries) = std::fs::read_dir("/sys/bus/usb/devices") else {
+        return JsonValue::Array(out);
+    };
+    let mut dirs: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| !p.file_name().unwrap_or_default().to_string_lossy().contains(':'))
+        .collect();
+    dirs.sort();
+    for path in dirs {
+        let Some(vid) = read_trim(&path.join("idVendor")) else {
+            continue;
+        };
+        let pid = read_trim(&path.join("idProduct")).unwrap_or_default();
+        if read_trim(&path.join("bDeviceClass")).as_deref() == Some("09") {
+            continue;
+        }
+        let name = path.file_name().unwrap_or_default().to_string_lossy().to_string();
+        if usb_device_has_hid_interface(&name) {
+            continue;
+        }
+        let vid_l = vid.trim_start_matches("0x").to_ascii_lowercase();
+        let pid_l = pid.trim_start_matches("0x").to_ascii_lowercase();
+        if vid_l == "0414" || vid_l == "1044" || (vid_l == "04d9" && pid_l == "8105") {
+            continue; // Gigabyte RGB: always excluded, never offered
+        }
+        let vid_pid = format!("{vid_l}:{pid_l}");
+        let product = read_trim(&path.join("product")).unwrap_or_default();
+        let excluded = policy
+            .usb_exclude
+            .iter()
+            .any(|ex| ex == &vid_l || ex == &vid_pid);
+        let control = read_trim(&path.join("power/control")).unwrap_or_default();
+        out.push(JsonValue::obj(vec![
+            ("vid_pid", JsonValue::Str(vid_pid)),
+            (
+                "name",
+                JsonValue::Str(if product.is_empty() {
+                    name.clone()
+                } else {
+                    product
+                }),
+            ),
+            ("device", JsonValue::Str(name)),
+            ("power_control", JsonValue::Str(control)),
+            ("excluded", JsonValue::Bool(excluded)),
+        ]));
+    }
+    JsonValue::Array(out)
 }

@@ -19,7 +19,7 @@ use zbus::zvariant::{OwnedValue, Value};
 use crate::drift::{scan_static_conflicts, StaticConflict, DriftTracker};
 use crate::idle_diag::read_idle_diag;
 use crate::knobs::{self, KNOBS};
-use crate::policy::{PowerPolicy, PROFILES};
+use crate::policy::{ppd_name_for_id, profile_id_for_ppd, PowerPolicy, PROFILES};
 
 pub const POWER_PATH: &str = "/org/gigamate/Power1";
 pub const POWER_INTERFACE: &str = "org.gigamate.Power1";
@@ -61,6 +61,9 @@ pub struct Engine {
     /// `ProfileRequested` and clears it.
     pub pending_profile_request: Option<String>,
     pub holds: Vec<Hold>,
+    /// Profile (PPD name) active just before the first hold was taken;
+    /// restored when the last hold is released.
+    pub pre_hold_profile: Option<String>,
     /// Set when a D-Bus caller changed the profile; the event loop reconciles.
     pub needs_reconcile: bool,
     next_cookie: u32,
@@ -75,7 +78,7 @@ impl Engine {
         let policy = PowerPolicy::load();
         let mut engine = Self {
             ac_online: world::ac_online(),
-            profile: policy.active_profile.clone(),
+            profile: ppd_name_for_id(policy.active_profile_id).to_string(),
             policy,
             tracker: DriftTracker::new(),
             static_conflicts: Vec::new(),
@@ -85,6 +88,7 @@ impl Engine {
             profile_revision: 0,
             pending_profile_request: None,
             holds: Vec::new(),
+            pre_hold_profile: None,
             needs_reconcile: false,
             next_cookie: 1,
             last_status_json: String::new(),
@@ -104,7 +108,7 @@ impl Engine {
     pub fn refresh_readonly(&mut self) {
         self.ac_online = world::ac_online();
         for (knob, _) in KNOBS {
-            let desired = knobs::desired(&self.policy, self.ac_online, &self.profile, knob);
+            let desired = knobs::desired(&self.policy, self.ac_online, knob);
             let observed = knobs::read(knob, &self.policy);
             self.tracker.observe_readonly(knob, &desired, observed);
         }
@@ -119,8 +123,7 @@ impl Engine {
         self.last_reconcile_unix = unix_now();
         if self.policy.enabled {
             for (knob, _) in KNOBS {
-                let desired =
-                    knobs::desired(&self.policy, self.ac_online, &self.profile, knob);
+                let desired = knobs::desired(&self.policy, self.ac_online, knob);
                 let observed = knobs::read(knob, &self.policy);
                 let policy = &self.policy;
                 self.tracker.evaluate(knob, &desired, observed, policy, |value| {
@@ -150,7 +153,7 @@ impl Engine {
             return Err("policy must be a JSON object".to_string());
         }
         self.policy = PowerPolicy::merge(self.policy.clone(), &parsed);
-        self.profile = self.policy.active_profile.clone();
+        self.profile = ppd_name_for_id(self.policy.active_profile_id).to_string();
         self.pending_profile_request = None;
         self.profile_revision += 1;
         let _ = self.policy.save();
@@ -168,7 +171,7 @@ impl Engine {
             return;
         }
         self.profile = name.to_string();
-        self.policy.active_profile = name.to_string();
+        self.policy.active_profile_id = profile_id_for_ppd(name).unwrap_or(1);
         self.pending_profile_request = Some(name.to_string());
         self.profile_revision += 1;
         self.needs_reconcile = true;
@@ -180,6 +183,10 @@ impl Engine {
     }
 
     pub fn hold_profile(&mut self, profile: &str, reason: &str, app: &str) -> u32 {
+        if self.holds.is_empty() {
+            // Remember where we came from so the last release can restore it.
+            self.pre_hold_profile = Some(self.profile.clone());
+        }
         let cookie = self.next_cookie;
         self.next_cookie = self.next_cookie.wrapping_add(1).max(1);
         self.holds.push(Hold {
@@ -198,6 +205,10 @@ impl Engine {
         self.holds.retain(|h| h.cookie != cookie);
         if let Some(top) = self.effective_hold_profile() {
             self.request_profile(&top);
+        } else if let Some(pre_hold) = self.pre_hold_profile.take() {
+            // Last hold gone: restore the pre-hold profile (emits
+            // ProfileRequested + ActiveProfile change via request_profile).
+            self.request_profile(&pre_hold);
         }
     }
 
@@ -236,6 +247,11 @@ impl Engine {
                 "active_profile",
                 JsonValue::Str(self.profile.clone()),
             ),
+            (
+                "active_profile_id",
+                JsonValue::Int(self.policy.active_profile_id),
+            ),
+            ("capabilities", knobs::probe_capabilities(&self.policy)),
             ("enabled", JsonValue::Bool(self.policy.enabled)),
             ("ppd_owned", JsonValue::Bool(self.ppd_owned)),
             ("knobs", self.tracker.statuses_json()),
@@ -515,13 +531,21 @@ mod tests {
     #[test]
     fn apply_policy_merges_and_keeps_unset_fields() {
         let mut engine = Engine::new();
-        let before_aspm = engine.policy.battery.pcie_aspm.clone();
+        let before_aspm = engine
+            .policy
+            .profiles
+            .get("1")
+            .map(|p| p.common.pcie_aspm.clone())
+            .unwrap_or_default();
         engine
-            .apply_policy_json(r#"{"active_profile":"performance","battery":{"wifi_ps":false}}"#)
+            .apply_policy_json(
+                r#"{"active_profile_id":2,"profiles":{"1":{"common":{"wifi_ps":false}}}}"#,
+            )
             .expect("valid policy");
         assert_eq!(engine.profile, "performance");
-        assert_eq!(engine.policy.battery.wifi_ps, false);
-        assert_eq!(engine.policy.battery.pcie_aspm, before_aspm);
+        let entry = engine.policy.profiles.get("1").expect("profile 1");
+        assert_eq!(entry.common.wifi_ps, false);
+        assert_eq!(entry.common.pcie_aspm, before_aspm);
     }
 
     #[test]
@@ -547,6 +571,7 @@ mod tests {
     #[test]
     fn holds_apply_priority_and_release() {
         let mut engine = Engine::new();
+        engine.request_profile("power-saver");
         let cookie = engine.hold_profile("balanced", "test", "app");
         assert_eq!(engine.profile, "balanced");
         let perf = engine.hold_profile("performance", "game", "gamemode");
@@ -554,5 +579,7 @@ mod tests {
         engine.release_profile(perf);
         assert_eq!(engine.profile, "balanced");
         engine.release_profile(cookie);
+        // Last hold released: the pre-hold profile is restored.
+        assert_eq!(engine.profile, "power-saver");
     }
 }

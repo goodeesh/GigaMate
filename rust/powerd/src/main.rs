@@ -74,6 +74,10 @@ fn run_daemon() -> Result<(), Box<dyn std::error::Error>> {
         .unwrap_or_else(|p| p.into_inner())
         .policy
         .own_ppd_dbus;
+    // Object-server registration happens once; claiming/releasing the bus
+    // name afterwards is handled live in the event loop (own_ppd_dbus toggles
+    // via ApplyPolicy must not require a daemon restart).
+    let mut ppd_registered = false;
     if want_ppd && !name_has_owner(&conn, PPD_DEST) {
         if conn.request_name(PPD_DEST).is_ok() {
             conn.object_server().at(
@@ -82,6 +86,7 @@ fn run_daemon() -> Result<(), Box<dyn std::error::Error>> {
                     engine: engine.clone(),
                 },
             )?;
+            ppd_registered = true;
             if !name_has_owner(&conn, LEGACY_PPD_DEST) && conn.request_name(LEGACY_PPD_DEST).is_ok()
             {
                 let _ = conn.object_server().at(
@@ -164,6 +169,38 @@ fn run_daemon() -> Result<(), Box<dyn std::error::Error>> {
             reason = "profile_change";
         }
 
+        // Live PPD ownership: honor `own_ppd_dbus` changes pushed via
+        // ApplyPolicy (e.g. after system_power takeover) without a restart.
+        {
+            let (want, owned) = {
+                let e = engine.lock().unwrap_or_else(|p| p.into_inner());
+                (e.policy.own_ppd_dbus, e.ppd_owned)
+            };
+            if want && !owned && !name_has_owner(&conn, PPD_DEST) {
+                if conn.request_name(PPD_DEST).is_ok() {
+                    if !ppd_registered {
+                        if conn
+                            .object_server()
+                            .at(
+                                PPD_PATH,
+                                PpdService {
+                                    engine: engine.clone(),
+                                },
+                            )
+                            .is_ok()
+                        {
+                            ppd_registered = true;
+                        }
+                    }
+                    engine.lock().unwrap_or_else(|p| p.into_inner()).ppd_owned = true;
+                }
+            } else if !want && owned {
+                release_bus_name(&conn, PPD_DEST);
+                release_bus_name(&conn, LEGACY_PPD_DEST);
+                engine.lock().unwrap_or_else(|p| p.into_inner()).ppd_owned = false;
+            }
+        }
+
         if dirty || last_tick.elapsed() >= VERIFY_TICK {
             engine
                 .lock()
@@ -173,6 +210,18 @@ fn run_daemon() -> Result<(), Box<dyn std::error::Error>> {
         }
 
         emit_pending(&conn, &engine, &mut last_status_rev, &mut last_profile_rev);
+    }
+}
+
+/// Best-effort `ReleaseName` on the system bus (reply code ignored).
+fn release_bus_name(conn: &zbus::blocking::Connection, name: &str) {
+    if let Ok(proxy) = zbus::blocking::Proxy::new(
+        conn,
+        "org.freedesktop.DBus",
+        "/org/freedesktop/DBus",
+        "org.freedesktop.DBus",
+    ) {
+        let _: Result<u32, _> = proxy.call("ReleaseName", &(name,));
     }
 }
 

@@ -115,8 +115,11 @@ fn unix_now() -> i64 {
 
 fn default_hint(knob: &str) -> &'static str {
     match knob {
-        "cpu_epp" | "cpu_governor" | "cpu_boost" => {
+        "cpu_epp" | "cpu_governor" | "cpu_boost" | "cpu_max_freq" => {
             "Another power manager (TLP, PPD, tuned, udev) is rewriting CPU settings. Stop it or click Re-apply."
+        }
+        "amdgpu_abm" => {
+            "Another actor is rewriting AMDGPU panel power savings. Stop it or click Re-apply."
         }
         "wifi_ps" => {
             "NetworkManager or TLP is toggling Wi-Fi power save. Fix the conflicting config or click Re-apply."
@@ -461,10 +464,23 @@ impl DriftTracker {
         status.desired = desired.to_string();
         match observed {
             Ok(value) => {
+                // Never hide drift behind a blind `Ok`: a read-only pass that
+                // disagrees with desired is a Conflict for the UI to surface
+                // (the guard still never writes from here).
+                let matches = knobs::matches(knob, &value, desired);
                 status.observed = value;
                 status.supported = true;
-                status.state = KnobState::Ok;
-                status.remediation_hint.clear();
+                if matches {
+                    status.state = KnobState::Ok;
+                    status.suspected_actor.clear();
+                    status.remediation_hint.clear();
+                } else {
+                    status.state = KnobState::Conflict;
+                    status.suspected_actor = attribute_conflict(knob);
+                    status.remediation_hint = default_hint(knob).to_string();
+                    status.last_drifted_ts = unix_now();
+                    status.drift_count += 1;
+                }
             }
             Err(err) => {
                 status.observed = err.message().to_string();

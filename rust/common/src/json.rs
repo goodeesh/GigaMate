@@ -48,6 +48,28 @@ impl JsonValue {
         )
     }
 
+    /// Recursively merge `patch` into `self`: when both sides are objects,
+    /// keys merge recursively and keys only in `patch` are added; in every
+    /// other case the patch value replaces the target wholesale. This lets
+    /// partial updates (e.g. one knob in one profile) leave sibling keys,
+    /// exclusion lists and unrelated sections untouched.
+    pub fn deep_merge(&mut self, patch: JsonValue) {
+        match (self, patch) {
+            (JsonValue::Object(target), JsonValue::Object(patch_pairs)) => {
+                for (key, value) in patch_pairs {
+                    if let Some((_, existing)) =
+                        target.iter_mut().find(|(k, _)| *k == key)
+                    {
+                        existing.deep_merge(value);
+                    } else {
+                        target.push((key, value));
+                    }
+                }
+            }
+            (target, patch) => *target = patch,
+        }
+    }
+
     /// Parse one JSON document.
     pub fn parse(text: &str) -> Option<Self> {
         let mut p = Parser {

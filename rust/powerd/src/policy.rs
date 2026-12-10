@@ -5,22 +5,35 @@
 //! merged policy to `/var/lib/gigamate/power-policy.json` so it can apply power
 //! settings at boot, before any user session logs in.
 //!
-//! The policy is a plain JSON object (thin setup, no serde):
+//! The policy is profile-first (ACPI profile id is the primary axis), with an
+//! optional per-profile AC/Battery split:
 //!
 //! ```json
 //! {
 //!   "enabled": true,
 //!   "own_ppd_dbus": true,
-//!   "active_profile": "balanced",
-//!   "ac":      { "cpu_epp": "performance", ... },
-//!   "battery": { "cpu_epp": "power", ... },
-//!   "profile_overrides": { "performance": { "cpu_epp": "performance", "cpu_boost": true } },
+//!   "active_profile_id": 1,
+//!   "profiles": {
+//!     "0": { "split_ac_dc": false,
+//!            "common":  { "cpu_epp": "power", ... },
+//!            "ac":      { "cpu_epp": "power", ... },
+//!            "battery": { "cpu_epp": "power", ... } },
+//!     "1": { "split_ac_dc": false, "...": "..." }
+//!   },
 //!   "usb_exclude": ["1234:5678"],
-//!   "pci_exclude": ["0000:03:00.0"],
-//!   "display": { "enabled": true, "ac_hz": 165, "battery_hz": 60 }
+//!   "pci_exclude": ["0000:03:00.0"]
 //! }
 //! ```
+//!
+//! Display refresh-rate intent is owned by `gigamate-core`
+//! (`config.json["system_power"]` per-profile `display_hz`), not by this
+//! policy; the legacy top-level `display` block is not read or written.
+//! Legacy v1 keys are tolerated on load: `active_profile` (PPD name string)
+//! is migrated to `active_profile_id`, and `ac` / `battery` /
+//! `profile_overrides` / `display` are ignored in favour of the seeded
+//! per-profile defaults, so old persisted files still parse.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use gigamate_common::config_store;
@@ -28,80 +41,182 @@ use gigamate_common::json::JsonValue;
 
 pub const POLICY_PATH: &str = "/var/lib/gigamate/power-policy.json";
 pub const POLICY_LOCK_PATH: &str = "/var/lib/gigamate/power-policy.lock";
+
+/// `UPower.PowerProfiles` names served over D-Bus, mapped to ACPI profile
+/// ids 0/1/2 by [`profile_id_for_ppd`]. Kept for the PPD compatibility
+/// interface; ids >= 3 have no distinct PPD name and report as performance.
 pub const PROFILES: [&str; 3] = ["power-saver", "balanced", "performance"];
 
-/// Per-profile CPU overrides layered on top of the AC/Battery section.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct CpuOverride {
-    pub epp: Option<String>,
-    pub governor: Option<String>,
-    pub boost: Option<bool>,
+/// D-Bus (PPD) profile name for an ACPI profile id.
+pub fn ppd_name_for_id(id: i64) -> &'static str {
+    match id {
+        0 => "power-saver",
+        2 => "performance",
+        id if id >= 3 => "performance",
+        _ => "balanced",
+    }
 }
 
-/// One AC or Battery section: the full set of managed knobs.
+/// ACPI profile id for a D-Bus (PPD) profile name.
+pub fn profile_id_for_ppd(name: &str) -> Option<i64> {
+    match name {
+        "power-saver" => Some(0),
+        "balanced" => Some(1),
+        "performance" => Some(2),
+        _ => None,
+    }
+}
+
+/// The full set of managed knobs for one profile (or one AC/Battery split of
+/// a profile). Missing fields fall back to the supplied base config (the
+/// profile's own defaults when loading, the current value when merging).
 #[derive(Clone, Debug, PartialEq)]
-pub struct PowerSection {
+pub struct KnobProfileConfig {
     pub cpu_epp: String,
     pub cpu_governor: String,
     pub cpu_boost: bool,
+    /// `None` (or `0` / `null` on the wire) means hardware max / unlimited.
+    pub cpu_max_freq_khz: Option<u32>,
     pub wifi_ps: bool,
     pub pcie_aspm: String,
+    /// `true` = `"auto"`, `false` = `"on"`.
     pub pci_runtime_pm: bool,
+    /// `true` = `"auto"`, `false` = `"on"`.
     pub usb_autosuspend: bool,
+    /// `true` = `1`, `false` = `0`.
     pub audio_ps: bool,
     pub kernel_vm: bool,
+    /// AMDGPU ABM level `0..=4`; `None` leaves the hardware untouched.
+    pub amdgpu_abm: Option<u8>,
 }
 
-impl PowerSection {
-    fn ac_defaults() -> Self {
+impl Default for KnobProfileConfig {
+    fn default() -> Self {
+        Self::balanced()
+    }
+}
+
+impl KnobProfileConfig {
+    fn quiet() -> Self {
         Self {
-            cpu_epp: "performance".into(),
+            cpu_epp: "power".into(),
+            cpu_governor: "powersave".into(),
+            cpu_boost: false,
+            cpu_max_freq_khz: None,
+            wifi_ps: true,
+            // `powersupersave` can cause Wi-Fi/NVMe latency spikes on some
+            // SKUs; `powersave` is the safe quiet default.
+            pcie_aspm: "powersave".into(),
+            pci_runtime_pm: true,
+            usb_autosuspend: true,
+            audio_ps: true,
+            kernel_vm: true,
+            amdgpu_abm: None,
+        }
+    }
+
+    fn balanced() -> Self {
+        Self {
+            cpu_epp: "balance_power".into(),
             // amd-pstate-epp drives EPP through the powersave governor; schedutil
             // is the safe fallback on Intel HWP systems.
             cpu_governor: "powersave".into(),
             cpu_boost: true,
+            cpu_max_freq_khz: None,
             wifi_ps: false,
             pcie_aspm: "default".into(),
             pci_runtime_pm: false,
             usb_autosuspend: false,
             audio_ps: false,
             kernel_vm: true,
+            amdgpu_abm: None,
         }
     }
 
-    fn battery_defaults() -> Self {
+    fn performance() -> Self {
         Self {
-            cpu_epp: "power".into(),
+            cpu_epp: "performance".into(),
+            // Decision: keep the `powersave` governor (amd-pstate-epp style).
+            // On amd-pstate-epp the EPP=performance selection already drives
+            // maximum performance and `powersave` is the governor that honours
+            // EPP; it is also the safe fallback on Intel HWP systems.
             cpu_governor: "powersave".into(),
-            cpu_boost: false,
-            wifi_ps: true,
-            // `powersupersave` can cause Wi-Fi/NVMe latency spikes on some SKUs;
-            // `powersave` is the safe battery default (plan §4).
-            pcie_aspm: "powersave".into(),
-            pci_runtime_pm: true,
-            usb_autosuspend: true,
-            audio_ps: true,
-            kernel_vm: true,
+            cpu_boost: true,
+            cpu_max_freq_khz: None,
+            wifi_ps: false,
+            pcie_aspm: "performance".into(),
+            pci_runtime_pm: false,
+            usb_autosuspend: false,
+            audio_ps: false,
+            kernel_vm: false,
+            amdgpu_abm: None,
         }
     }
 
-    fn from_json(base: Self, value: Option<&JsonValue>) -> Self {
+    fn gaming() -> Self {
+        Self {
+            amdgpu_abm: Some(0),
+            ..Self::performance()
+        }
+    }
+
+    /// Sensible per-profile defaults: `0` Quiet, `1` Balanced,
+    /// `2` Performance, `3+` Gaming/Turbo (performance-like). Any other
+    /// (unknown) id also falls back to the performance-like gaming config.
+    pub fn default_for(id: i64) -> Self {
+        match id {
+            0 => Self::quiet(),
+            1 => Self::balanced(),
+            2 => Self::performance(),
+            _ => Self::gaming(),
+        }
+    }
+
+    fn normalize(&mut self) {
+        self.pcie_aspm = normalize_aspm(&self.pcie_aspm);
+        self.cpu_max_freq_khz = self.cpu_max_freq_khz.filter(|v| *v > 0);
+        self.amdgpu_abm = self.amdgpu_abm.filter(|v| *v <= 4);
+    }
+
+    /// Overlay the fields present in `value` on `base`; absent fields keep
+    /// the base value. Explicit `null` clears the optional fields.
+    fn from_json_with_base(base: Self, value: Option<&JsonValue>) -> Self {
         let Some(v) = value else { return base };
+        if v.as_object().is_none() {
+            return base;
+        }
         let mut out = base;
         if let Some(s) = v.get_str("cpu_epp") {
-            out.cpu_epp = s.to_string();
+            let s = s.trim();
+            if !s.is_empty() {
+                out.cpu_epp = s.to_string();
+            }
         }
         if let Some(s) = v.get_str("cpu_governor") {
-            out.cpu_governor = s.to_string();
+            let s = s.trim();
+            if !s.is_empty() {
+                out.cpu_governor = s.to_string();
+            }
         }
         if let Some(b) = v.get_bool("cpu_boost") {
             out.cpu_boost = b;
+        }
+        match v.get("cpu_max_freq_khz") {
+            Some(JsonValue::Null) => out.cpu_max_freq_khz = None,
+            _ => {
+                if let Some(n) = v.get_i64("cpu_max_freq_khz") {
+                    out.cpu_max_freq_khz =
+                        u32::try_from(n).ok().filter(|v| *v > 0);
+                }
+            }
         }
         if let Some(b) = v.get_bool("wifi_ps") {
             out.wifi_ps = b;
         }
         if let Some(s) = v.get_str("pcie_aspm") {
-            out.pcie_aspm = normalize_aspm(s);
+            if !s.trim().is_empty() {
+                out.pcie_aspm = normalize_aspm(s);
+            }
         }
         if let Some(b) = v.get_bool("pci_runtime_pm") {
             out.pci_runtime_pm = b;
@@ -115,6 +230,18 @@ impl PowerSection {
         if let Some(b) = v.get_bool("kernel_vm") {
             out.kernel_vm = b;
         }
+        match v.get("amdgpu_abm") {
+            Some(JsonValue::Null) => out.amdgpu_abm = None,
+            Some(JsonValue::Int(n)) => {
+                out.amdgpu_abm = u8::try_from(*n).ok().filter(|v| *v <= 4);
+            }
+            Some(JsonValue::Float(f)) if f.is_finite() => {
+                out.amdgpu_abm =
+                    u8::try_from(*f as i64).ok().filter(|v| *v <= 4);
+            }
+            _ => {}
+        }
+        out.normalize();
         out
     }
 
@@ -123,12 +250,87 @@ impl PowerSection {
             ("cpu_epp", JsonValue::Str(self.cpu_epp.clone())),
             ("cpu_governor", JsonValue::Str(self.cpu_governor.clone())),
             ("cpu_boost", JsonValue::Bool(self.cpu_boost)),
+            (
+                "cpu_max_freq_khz",
+                self.cpu_max_freq_khz
+                    .map(|v| JsonValue::Int(v as i64))
+                    .unwrap_or(JsonValue::Null),
+            ),
             ("wifi_ps", JsonValue::Bool(self.wifi_ps)),
             ("pcie_aspm", JsonValue::Str(self.pcie_aspm.clone())),
             ("pci_runtime_pm", JsonValue::Bool(self.pci_runtime_pm)),
             ("usb_autosuspend", JsonValue::Bool(self.usb_autosuspend)),
             ("audio_ps", JsonValue::Bool(self.audio_ps)),
             ("kernel_vm", JsonValue::Bool(self.kernel_vm)),
+            (
+                "amdgpu_abm",
+                self.amdgpu_abm
+                    .map(|v| JsonValue::Int(v as i64))
+                    .unwrap_or(JsonValue::Null),
+            ),
+        ])
+    }
+}
+
+/// One ACPI profile's power tuning: a single `common` config, or separate
+/// `ac` / `battery` configs when `split_ac_dc` is set.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProfilePowerEntry {
+    pub split_ac_dc: bool,
+    pub common: KnobProfileConfig,
+    pub ac: KnobProfileConfig,
+    pub battery: KnobProfileConfig,
+}
+
+impl Default for ProfilePowerEntry {
+    fn default() -> Self {
+        Self::default_for(1)
+    }
+}
+
+impl ProfilePowerEntry {
+    /// Defaults seeded from the profile's default config in all three slots,
+    /// so toggling `split_ac_dc` later starts from the common values.
+    pub fn default_for(id: i64) -> Self {
+        let config = KnobProfileConfig::default_for(id);
+        Self {
+            split_ac_dc: false,
+            common: config.clone(),
+            ac: config.clone(),
+            battery: config,
+        }
+    }
+
+    fn normalize(&mut self) {
+        self.common.normalize();
+        self.ac.normalize();
+        self.battery.normalize();
+    }
+
+    /// Overlay the fields present in `value` on `base` (see
+    /// [`KnobProfileConfig::from_json_with_base`]).
+    fn from_json_with_base(base: Self, value: Option<&JsonValue>) -> Self {
+        let Some(v) = value else { return base };
+        if v.as_object().is_none() {
+            return base;
+        }
+        Self {
+            split_ac_dc: v.get_bool("split_ac_dc").unwrap_or(base.split_ac_dc),
+            common: KnobProfileConfig::from_json_with_base(base.common, v.get("common")),
+            ac: KnobProfileConfig::from_json_with_base(base.ac, v.get("ac")),
+            battery: KnobProfileConfig::from_json_with_base(
+                base.battery,
+                v.get("battery"),
+            ),
+        }
+    }
+
+    fn to_json(&self) -> JsonValue {
+        JsonValue::obj(vec![
+            ("split_ac_dc", JsonValue::Bool(self.split_ac_dc)),
+            ("common", self.common.to_json()),
+            ("ac", self.ac.to_json()),
+            ("battery", self.battery.to_json()),
         ])
     }
 }
@@ -141,46 +343,48 @@ fn normalize_aspm(raw: &str) -> String {
     }
 }
 
-fn normalize_profile(raw: &str) -> String {
-    let v = raw.trim().to_ascii_lowercase();
-    if PROFILES.contains(&v.as_str()) {
-        v
-    } else {
-        "balanced".into()
+fn normalize_list(list: Vec<String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for item in list {
+        let item = item.trim().to_ascii_lowercase();
+        if !item.is_empty() && !out.contains(&item) {
+            out.push(item);
+        }
     }
+    out
 }
 
 fn string_list(value: Option<&JsonValue>) -> Vec<String> {
     let Some(JsonValue::Array(items)) = value else {
         return Vec::new();
     };
-    let mut out: Vec<String> = Vec::new();
-    for item in items {
-        if let JsonValue::Str(s) = item {
-            let s = s.trim().to_ascii_lowercase();
-            if !s.is_empty() && !out.contains(&s) {
-                out.push(s);
-            }
-        }
-    }
-    out
+    normalize_list(
+        items
+            .iter()
+            .filter_map(|item| match item {
+                JsonValue::Str(s) => Some(s.clone()),
+                _ => None,
+            })
+            .collect(),
+    )
 }
 
-/// Full daemon policy: AC/Battery sections, per-profile overrides, exclusions,
-/// and the user-session display refresh intent mirrored here for status output.
+fn default_profiles() -> BTreeMap<String, ProfilePowerEntry> {
+    (0..=3)
+        .map(|id| (id.to_string(), ProfilePowerEntry::default_for(id)))
+        .collect()
+}
+
+/// Full daemon policy: per-profile knob configs keyed by ACPI profile id,
+/// global hardware exclusions, and engine feature toggles.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PowerPolicy {
     pub enabled: bool,
     pub own_ppd_dbus: bool,
-    pub active_profile: String,
-    pub ac: PowerSection,
-    pub battery: PowerSection,
-    pub profile_overrides: Vec<(String, CpuOverride)>,
+    pub active_profile_id: i64,
+    pub profiles: BTreeMap<String, ProfilePowerEntry>,
     pub usb_exclude: Vec<String>,
     pub pci_exclude: Vec<String>,
-    pub display_enabled: bool,
-    pub display_ac_hz: Option<u32>,
-    pub display_battery_hz: Option<u32>,
 }
 
 impl Default for PowerPolicy {
@@ -188,131 +392,113 @@ impl Default for PowerPolicy {
         Self {
             enabled: true,
             own_ppd_dbus: true,
-            active_profile: "balanced".into(),
-            ac: PowerSection::ac_defaults(),
-            battery: PowerSection::battery_defaults(),
-            profile_overrides: vec![
-                (
-                    "power-saver".into(),
-                    CpuOverride {
-                        epp: Some("power".into()),
-                        governor: None,
-                        boost: Some(false),
-                    },
-                ),
-                (
-                    "performance".into(),
-                    CpuOverride {
-                        epp: Some("performance".into()),
-                        governor: None,
-                        boost: Some(true),
-                    },
-                ),
-            ],
+            active_profile_id: 1,
+            profiles: default_profiles(),
             usb_exclude: Vec::new(),
             pci_exclude: Vec::new(),
-            display_enabled: false,
-            display_ac_hz: None,
-            display_battery_hz: Some(60),
         }
     }
 }
 
 impl PowerPolicy {
-    /// Merge a JSON object (user config or persisted policy) over the defaults.
+    /// Build a policy from a JSON object over the defaults: missing fields
+    /// fall back to the seeded per-profile defaults, unknown/legacy keys are
+    /// ignored (except `active_profile`, migrated to `active_profile_id`).
     pub fn from_json(value: &JsonValue) -> Self {
-        Self::merge(Self::default(), value)
-    }
-
-    /// Merge a JSON object over an existing policy: keys absent from `value`
-    /// keep their current value (the core pushes only user intent).
-    pub fn merge(mut out: Self, value: &JsonValue) -> Self {
-        if let Some(b) = value.get_bool("enabled") {
-            out.enabled = b;
-        }
-        if let Some(b) = value.get_bool("own_ppd_dbus") {
-            out.own_ppd_dbus = b;
-        }
-        if let Some(s) = value.get_str("active_profile") {
-            out.active_profile = normalize_profile(s);
-        }
-        out.ac = PowerSection::from_json(out.ac, value.get("ac"));
-        out.battery = PowerSection::from_json(out.battery, value.get("battery"));
-
-        if let Some(overrides) = value.get("profile_overrides") {
-            for profile in PROFILES {
-                let Some(entry) = overrides.get(profile) else {
-                    continue;
-                };
-                let ov = CpuOverride {
-                    epp: entry.get_str("cpu_epp").map(str::to_string),
-                    governor: entry.get_str("cpu_governor").map(str::to_string),
-                    boost: entry.get_bool("cpu_boost"),
-                };
-                if ov != CpuOverride::default() {
-                    if let Some(slot) = out.profile_overrides.iter_mut().find(|(p, _)| p == profile) {
-                        slot.1 = ov;
-                    } else {
-                        out.profile_overrides.push((profile.to_string(), ov));
-                    }
-                }
-            }
-        }
-        out.usb_exclude = string_list(value.get("usb_exclude"));
-        out.pci_exclude = string_list(value.get("pci_exclude"));
-        if let Some(display) = value.get("display") {
-            if let Some(b) = display.get_bool("enabled") {
-                out.display_enabled = b;
-            }
-            out.display_ac_hz = display
-                .get_i64("ac_hz")
-                .and_then(|v| u32::try_from(v).ok())
-                .filter(|v| *v > 0);
-            out.display_battery_hz = display
-                .get_i64("battery_hz")
-                .and_then(|v| u32::try_from(v).ok())
-                .filter(|v| *v > 0);
-        }
+        let mut out = Self::default();
+        out.apply_json(value);
+        out.normalize();
         out
     }
 
+    /// Merge a JSON object over an existing policy via recursive JSON
+    /// deep-merge: keys absent from the patch (including sibling knobs,
+    /// other profiles and the exclusion lists) keep their current value.
+    pub fn merge(base: Self, patch: &JsonValue) -> Self {
+        let mut merged = base.to_json();
+        merged.deep_merge(patch.clone());
+        Self::from_json(&merged)
+    }
+
+    /// Overlay the keys present in `value` on `self`.
+    fn apply_json(&mut self, value: &JsonValue) {
+        if value.as_object().is_none() {
+            return;
+        }
+        if let Some(b) = value.get_bool("enabled") {
+            self.enabled = b;
+        }
+        if let Some(b) = value.get_bool("own_ppd_dbus") {
+            self.own_ppd_dbus = b;
+        }
+        if let Some(id) = value.get_i64("active_profile_id") {
+            self.active_profile_id = id;
+        }
+        // Legacy v1 name migrates over the id when present (new JSON never
+        // writes `active_profile`, so this only fires for legacy inputs).
+        if let Some(name) = value.get_str("active_profile") {
+            if let Some(id) = profile_id_for_ppd(name.trim()) {
+                self.active_profile_id = id;
+            }
+        }
+        if let Some(profiles) = value.get("profiles").and_then(JsonValue::as_object) {
+            for (key, entry_value) in profiles {
+                let Ok(id) = key.trim().parse::<i64>() else {
+                    continue;
+                };
+                let base = self
+                    .profiles
+                    .get(key.as_str())
+                    .cloned()
+                    .unwrap_or_else(|| ProfilePowerEntry::default_for(id));
+                let entry =
+                    ProfilePowerEntry::from_json_with_base(base, Some(entry_value));
+                self.profiles.insert(key.clone(), entry);
+            }
+        }
+        // Legacy top-level `ac` / `battery` / `profile_overrides` / `display`
+        // keys are deliberately ignored (see module docs).
+        if value.get("usb_exclude").is_some() {
+            self.usb_exclude = string_list(value.get("usb_exclude"));
+        }
+        if value.get("pci_exclude").is_some() {
+            self.pci_exclude = string_list(value.get("pci_exclude"));
+        }
+    }
+
+    fn normalize(&mut self) {
+        if self.active_profile_id < 0 {
+            self.active_profile_id = 1;
+        }
+        for id in 0..=3 {
+            self.profiles
+                .entry(id.to_string())
+                .or_insert_with(|| ProfilePowerEntry::default_for(id));
+        }
+        for entry in self.profiles.values_mut() {
+            entry.normalize();
+        }
+        self.usb_exclude = normalize_list(std::mem::take(&mut self.usb_exclude));
+        self.pci_exclude = normalize_list(std::mem::take(&mut self.pci_exclude));
+    }
+
     pub fn to_json(&self) -> JsonValue {
-        let overrides = self
-            .profile_overrides
-            .iter()
-            .map(|(profile, ov)| {
-                (
-                    profile.clone(),
-                    JsonValue::obj(vec![
-                        (
-                            "cpu_epp",
-                            ov.epp.clone().map(JsonValue::Str).unwrap_or(JsonValue::Null),
-                        ),
-                        (
-                            "cpu_governor",
-                            ov.governor
-                                .clone()
-                                .map(JsonValue::Str)
-                                .unwrap_or(JsonValue::Null),
-                        ),
-                        (
-                            "cpu_boost",
-                            ov.boost.map(JsonValue::Bool).unwrap_or(JsonValue::Null),
-                        ),
-                    ]),
-                )
-            })
-            .collect();
         JsonValue::obj(vec![
             ("enabled", JsonValue::Bool(self.enabled)),
             ("own_ppd_dbus", JsonValue::Bool(self.own_ppd_dbus)),
             (
-                "active_profile",
-                JsonValue::Str(self.active_profile.clone()),
+                "active_profile_id",
+                JsonValue::Int(self.active_profile_id),
             ),
-            ("ac", self.ac.to_json()),
-            ("battery", self.battery.to_json()),
-            ("profile_overrides", JsonValue::Object(overrides)),
+            (
+                "profiles",
+                JsonValue::Object(
+                    self.profiles
+                        .iter()
+                        .map(|(id, entry)| (id.clone(), entry.to_json()))
+                        .collect(),
+                ),
+            ),
             (
                 "usb_exclude",
                 JsonValue::Array(self.usb_exclude.iter().cloned().map(JsonValue::Str).collect()),
@@ -321,43 +507,31 @@ impl PowerPolicy {
                 "pci_exclude",
                 JsonValue::Array(self.pci_exclude.iter().cloned().map(JsonValue::Str).collect()),
             ),
-            (
-                "display",
-                JsonValue::obj(vec![
-                    ("enabled", JsonValue::Bool(self.display_enabled)),
-                    (
-                        "ac_hz",
-                        self.display_ac_hz
-                            .map(|v| JsonValue::Int(v as i64))
-                            .unwrap_or(JsonValue::Null),
-                    ),
-                    (
-                        "battery_hz",
-                        self.display_battery_hz
-                            .map(|v| JsonValue::Int(v as i64))
-                            .unwrap_or(JsonValue::Null),
-                    ),
-                ]),
-            ),
         ])
     }
 
-    /// Section for the current power source with the active profile's CPU
-    /// overrides layered on top.
-    pub fn effective_section(&self, ac: bool, profile: &str) -> PowerSection {
-        let mut out = if ac { self.ac.clone() } else { self.battery.clone() };
-        if let Some((_, ov)) = self.profile_overrides.iter().find(|(p, _)| p == profile) {
-            if let Some(epp) = &ov.epp {
-                out.cpu_epp = epp.clone();
+    /// Knob config for `profile_id` and power source: the profile's
+    /// `common` config unless `split_ac_dc` selects `ac` / `battery`.
+    /// Falls back to [`KnobProfileConfig::default_for`] when the id has no
+    /// entry (normally unreachable: [`Self::from_json`] seeds ids `0..=3`).
+    pub fn effective_knobs_for(&self, profile_id: i64, ac_online: bool) -> KnobProfileConfig {
+        let Some(entry) = self.profiles.get(&profile_id.to_string()) else {
+            return KnobProfileConfig::default_for(profile_id);
+        };
+        if entry.split_ac_dc {
+            if ac_online {
+                entry.ac.clone()
+            } else {
+                entry.battery.clone()
             }
-            if let Some(gov) = &ov.governor {
-                out.cpu_governor = gov.clone();
-            }
-            if let Some(boost) = ov.boost {
-                out.cpu_boost = boost;
-            }
+        } else {
+            entry.common.clone()
         }
-        out
+    }
+
+    /// Knob config for the active profile and power source.
+    pub fn effective_knobs(&self, ac_online: bool) -> KnobProfileConfig {
+        self.effective_knobs_for(self.active_profile_id, ac_online)
     }
 
     /// Load the persisted policy, falling back to defaults.
