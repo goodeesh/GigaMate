@@ -825,7 +825,7 @@ impl CenterApp {
                 ),
         );
 
-        self.page_scrolls[2].wrap("battery-scroll", col)
+        self.page_scrolls[3].wrap("battery-scroll", col)
     }
 }
 

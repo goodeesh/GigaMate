@@ -691,7 +691,7 @@ impl CenterApp {
         }
 
         col = col.child(studio);
-        self.page_scrolls[3].wrap("rgb-scroll", col)
+        self.page_scrolls[4].wrap("rgb-scroll", col)
     }
 }
 

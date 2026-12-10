@@ -178,8 +178,8 @@ fn run_daemon() -> Result<(), Box<dyn std::error::Error>> {
             };
             if want && !owned && !name_has_owner(&conn, PPD_DEST) {
                 if conn.request_name(PPD_DEST).is_ok() {
-                    if !ppd_registered {
-                        if conn
+                    if !ppd_registered
+                        && conn
                             .object_server()
                             .at(
                                 PPD_PATH,
@@ -188,9 +188,8 @@ fn run_daemon() -> Result<(), Box<dyn std::error::Error>> {
                                 },
                             )
                             .is_ok()
-                        {
-                            ppd_registered = true;
-                        }
+                    {
+                        ppd_registered = true;
                     }
                     engine.lock().unwrap_or_else(|p| p.into_inner()).ppd_owned = true;
                 }

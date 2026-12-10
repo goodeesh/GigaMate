@@ -381,9 +381,7 @@ fn kde_probe() -> Result<(String, Option<u32>, Vec<u32>), String> {
     let output = outputs
         .iter()
         .find(|o| {
-            o.get_str("name")
-                .map(|n| is_internal_connector(n))
-                .unwrap_or(false)
+            o.get_str("name").is_some_and(is_internal_connector)
                 && o.get_bool("connected").unwrap_or(true)
         })
         .ok_or("no internal display found")?;
@@ -435,9 +433,7 @@ fn kde_set_refresh(desired_hz: Option<u32>) -> Result<(Option<u32>, String, Vec<
     let output = outputs
         .iter()
         .find(|o| {
-            o.get_str("name")
-                .map(|n| is_internal_connector(n))
-                .unwrap_or(false)
+            o.get_str("name").is_some_and(is_internal_connector)
                 && o.get_bool("connected").unwrap_or(true)
         })
         .ok_or("no internal display found")?;

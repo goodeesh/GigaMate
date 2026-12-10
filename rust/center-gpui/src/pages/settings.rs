@@ -2018,7 +2018,7 @@ impl CenterApp {
                 ),
         );
 
-        self.page_scrolls[5].wrap("settings-scroll", col)
+        self.page_scrolls[6].wrap("settings-scroll", col)
     }
 }
 

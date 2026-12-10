@@ -2035,7 +2035,7 @@ impl CenterApp {
             );
         }
 
-        self.page_scrolls[1].wrap("gpu-scroll", col)
+        self.page_scrolls[2].wrap("gpu-scroll", col)
     }
 }
 

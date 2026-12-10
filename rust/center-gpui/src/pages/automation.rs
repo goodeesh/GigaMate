@@ -2139,7 +2139,7 @@ impl CenterApp {
         }
         col = col.child(bc);
 
-        self.page_scrolls[4].wrap("automation-scroll", col)
+        self.page_scrolls[5].wrap("automation-scroll", col)
     }
 }
 
