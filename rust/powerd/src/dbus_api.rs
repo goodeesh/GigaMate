@@ -252,6 +252,7 @@ impl Engine {
                 JsonValue::Int(self.policy.active_profile_id),
             ),
             ("capabilities", knobs::probe_capabilities(&self.policy)),
+            ("policy", self.policy.to_json()),
             ("enabled", JsonValue::Bool(self.policy.enabled)),
             ("ppd_owned", JsonValue::Bool(self.ppd_owned)),
             ("knobs", self.tracker.statuses_json()),

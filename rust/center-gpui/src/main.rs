@@ -58,6 +58,8 @@ pub struct CenterApp {
     pub battery_limit_slider: Entity<SliderState>,
     pub rgb_brightness_slider: Entity<SliderState>,
     pub rgb_hex_input: Entity<InputState>,
+    pub sp_vidpid_input: Entity<InputState>,
+    pub sp_freq_slider: Entity<SliderState>,
     pub cpu_unified_slider: Entity<SliderState>,
     pub cpu_stapm_slider: Entity<SliderState>,
     pub cpu_slow_slider: Entity<SliderState>,
@@ -179,6 +181,42 @@ impl CenterApp {
                         this.apply_rgb_hex(norm, cx);
                     }
                 }
+            }
+        })
+        .detach();
+
+        let sp_vidpid_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("0b95:1790")
+        });
+        cx.subscribe(&sp_vidpid_input, |this, input, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                let raw = input.read(cx).value().to_string();
+                this.add_system_power_usb_exclude(raw, cx);
+            }
+        })
+        .detach();
+
+        let sp_freq_slider = cx.new(|_| {
+            SliderState::new()
+                .min(0.0)
+                .max(6_000_000.0)
+                .step(100_000.0)
+                .default_value(6_000_000.0)
+        });
+        cx.subscribe(&sp_freq_slider, |this, _slider, event: &SliderEvent, cx| {
+            if this.syncing_sliders {
+                return;
+            }
+            match event {
+                SliderEvent::Change(SliderValue::Single(v)) => {
+                    this.system_power.freq_draft_khz = Some((*v).round() as u32);
+                    cx.notify();
+                }
+                SliderEvent::Release(SliderValue::Single(v)) => {
+                    this.system_power.freq_draft_khz = Some((*v).round() as u32);
+                    this.apply_system_power_freq(cx);
+                }
+                _ => {}
             }
         })
         .detach();
@@ -579,6 +617,8 @@ impl CenterApp {
             battery_limit_slider,
             rgb_brightness_slider,
             rgb_hex_input,
+            sp_vidpid_input,
+            sp_freq_slider,
             cpu_unified_slider,
             cpu_stapm_slider,
             cpu_slow_slider,
@@ -653,6 +693,9 @@ impl CenterApp {
         let rgb_hex = pages::rgb::effective_hex(&self.rgb.config);
         self.rgb_hex_input
             .update(cx, |inp, cx| inp.set_value(rgb_hex, window, cx));
+        let freq_val = self.system_power.freq_slider_value();
+        self.sp_freq_slider
+            .update(cx, |s, cx| s.set_value(freq_val, window, cx));
         let (sh, sm) = self.automation.lights_time("lights_off_start", "23:00");
         let start_slot = SharedString::from(format!("{sh:02}:{:02}", if sm < 30 { 0 } else { 30 }));
         self.lights_off_start_select
@@ -770,7 +813,11 @@ impl CenterApp {
         self.selected = index.min(NAV_ITEMS.len() - 1);
         match self.selected {
             0 => self.dashboard.refresh(true),
-            1 => self.system_power.refresh(),
+            1 => {
+                self.system_power.refresh();
+                self.gpu.refresh(false);
+                self.sliders_dirty = true;
+            }
             2 => {
                 self.gpu.refresh(false);
                 self.sliders_dirty = true;

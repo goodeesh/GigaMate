@@ -172,6 +172,9 @@ pub struct GpuState {
     pub cpu_usbc_clamp: Option<i32>,
     pub snap_ecores_preferred: Option<bool>,
     pub ecores_manual: bool,
+    /// Per-profile e-core preference for `cpu_pid` (System Power writes it
+    /// through the same Apply flow as the PPT limits).
+    pub cpu_ecores_pref: Option<bool>,
     // Gate card
     pub gate_supported: bool,
     pub gate_mode: String,
@@ -243,6 +246,7 @@ impl GpuState {
             cpu_usbc_clamp: None,
             snap_ecores_preferred: None,
             ecores_manual: false,
+            cpu_ecores_pref: None,
             gate_supported: false,
             gate_mode: "optimus".to_string(),
             gate_busy: false,
@@ -531,7 +535,7 @@ impl GpuState {
         }
     }
 
-    fn cpu_settings_for(&self, pid: i64) -> (bool, bool, i32, i32, i32, i32) {
+    fn cpu_settings_for(&self, pid: i64) -> (bool, bool, i32, i32, i32, i32, Option<bool>) {
         let entry = match self
             .config
             .get("cpu_power_profiles")
@@ -565,6 +569,10 @@ impl GpuState {
                 .unwrap_or(d),
             _ => d,
         };
+        let ecores_pref = entry.and_then(|e| {
+            e.get_bool("prefer_efficiency_cores")
+                .or_else(|| e.get_bool("prefer_ecores"))
+        });
         (
             get_b("enabled", false),
             get_b("advanced", false),
@@ -572,6 +580,7 @@ impl GpuState {
             get_i("stapm_w", 45),
             get_i("slow_ppt_w", 45),
             get_i("fast_ppt_w", 45),
+            ecores_pref,
         )
     }
 
@@ -589,10 +598,12 @@ impl GpuState {
                 self.cpu_pid = first;
             }
         }
-        let (en, adv, uni, stapm, slow, fast) = self.cpu_settings_for(self.cpu_pid);
+        let (en, adv, uni, stapm, slow, fast, ecores_pref) =
+            self.cpu_settings_for(self.cpu_pid);
         let (min_w, max_w) = self.cpu_bounds();
         let clamp = |v: i32| v.clamp(min_w, max_w);
         if !self.cpu_dirty {
+            self.cpu_ecores_pref = ecores_pref;
             self.cpu_enabled = en;
             self.cpu_advanced = adv;
             self.cpu_unified = clamp(uni);
@@ -1062,14 +1073,22 @@ impl CenterApp {
         self.gpu.cpu_err = false;
         cx.notify();
 
-        let settings = JsonValue::obj(vec![
-            ("enabled", JsonValue::Bool(enabled)),
-            ("unified_w", JsonValue::Int(unified as i64)),
-            ("advanced", JsonValue::Bool(advanced)),
-            ("stapm_w", JsonValue::Int(stapm as i64)),
-            ("slow_ppt_w", JsonValue::Int(slow as i64)),
-            ("fast_ppt_w", JsonValue::Int(fast as i64)),
-        ]);
+        let ecores_pref = self.gpu.cpu_ecores_pref;
+        let mut settings_pairs = vec![
+            ("enabled".to_string(), JsonValue::Bool(enabled)),
+            ("unified_w".to_string(), JsonValue::Int(unified as i64)),
+            ("advanced".to_string(), JsonValue::Bool(advanced)),
+            ("stapm_w".to_string(), JsonValue::Int(stapm as i64)),
+            ("slow_ppt_w".to_string(), JsonValue::Int(slow as i64)),
+            ("fast_ppt_w".to_string(), JsonValue::Int(fast as i64)),
+        ];
+        if let Some(pref) = ecores_pref {
+            settings_pairs.push((
+                "prefer_efficiency_cores".to_string(),
+                JsonValue::Bool(pref),
+            ));
+        }
+        let settings = JsonValue::Object(settings_pairs);
 
         run_background(
             cx,
@@ -1093,14 +1112,21 @@ impl CenterApp {
                             Some(JsonValue::Object(p)) => p.clone(),
                             _ => Vec::new(),
                         };
-                        let s = JsonValue::obj(vec![
-                            ("enabled", JsonValue::Bool(enabled)),
-                            ("unified_w", JsonValue::Int(unified as i64)),
-                            ("advanced", JsonValue::Bool(advanced)),
-                            ("stapm_w", JsonValue::Int(stapm as i64)),
-                            ("slow_ppt_w", JsonValue::Int(slow as i64)),
-                            ("fast_ppt_w", JsonValue::Int(fast as i64)),
-                        ]);
+                        let mut s_pairs = vec![
+                            ("enabled".to_string(), JsonValue::Bool(enabled)),
+                            ("unified_w".to_string(), JsonValue::Int(unified as i64)),
+                            ("advanced".to_string(), JsonValue::Bool(advanced)),
+                            ("stapm_w".to_string(), JsonValue::Int(stapm as i64)),
+                            ("slow_ppt_w".to_string(), JsonValue::Int(slow as i64)),
+                            ("fast_ppt_w".to_string(), JsonValue::Int(fast as i64)),
+                        ];
+                        if let Some(pref) = ecores_pref {
+                            s_pairs.push((
+                                "prefer_efficiency_cores".to_string(),
+                                JsonValue::Bool(pref),
+                            ));
+                        }
+                        let s = JsonValue::Object(s_pairs);
                         profs.retain(|(k, _)| k != &pid.to_string());
                         profs.push((pid.to_string(), s));
                         pairs.retain(|(k, _)| k != "cpu_power_profiles");
