@@ -20,6 +20,9 @@ pub struct CpuProfilePowerConfig {
     pub stapm_w: u32,
     pub slow_ppt_w: u32,
     pub fast_ppt_w: u32,
+    /// Prefer efficiency cores under this profile (`None` = fall back to the
+    /// legacy global `prefer_ecores_manual` / `prefer_ecores_on_battery`).
+    pub prefer_efficiency_cores: Option<bool>,
 }
 
 impl Default for CpuProfilePowerConfig {
@@ -31,8 +34,19 @@ impl Default for CpuProfilePowerConfig {
             stapm_w: 35,
             slow_ppt_w: 45,
             fast_ppt_w: 55,
+            prefer_efficiency_cores: None,
         }
     }
+}
+
+/// Explicit per-profile e-core preference when the key is present.
+pub fn profile_ecores_pref(cfg: &JsonValue, profile_id: i64) -> Option<bool> {
+    let entry = cfg
+        .get("cpu_power_profiles")?
+        .get(&profile_id.to_string())?;
+    entry
+        .get_bool("prefer_efficiency_cores")
+        .or_else(|| entry.get_bool("prefer_ecores"))
 }
 
 impl CpuProfilePowerConfig {
@@ -66,6 +80,9 @@ impl CpuProfilePowerConfig {
                 .get_i64("fast_ppt_w")
                 .map(|v| clamp_w(v as u32))
                 .unwrap_or(def.fast_ppt_w),
+            prefer_efficiency_cores: entry
+                .get_bool("prefer_efficiency_cores")
+                .or_else(|| entry.get_bool("prefer_ecores")),
         }
     }
 
@@ -151,6 +168,25 @@ pub fn should_enable_ecores(hybrid_supported: bool, cfg: &JsonValue, on_battery:
     manual || (on_bat_cfg && on_battery)
 }
 
+/// Per-profile decision: an explicit `cpu_power_profiles.<id>
+/// .prefer_efficiency_cores` wins; otherwise the legacy global keys apply.
+pub fn should_enable_ecores_for_profile(
+    hybrid_supported: bool,
+    cfg: &JsonValue,
+    profile_id: Option<i64>,
+    on_battery: bool,
+) -> bool {
+    if !hybrid_supported {
+        return false;
+    }
+    if let Some(id) = profile_id {
+        if let Some(pref) = profile_ecores_pref(cfg, id) {
+            return pref;
+        }
+    }
+    should_enable_ecores(hybrid_supported, cfg, on_battery)
+}
+
 /// Manages `AllowedCPUs=` on `app.slice` and `background.slice` via
 /// `systemctl --user set-property --runtime` (no root/polkit required).
 pub struct EfficiencyCoreController {
@@ -174,10 +210,31 @@ impl EfficiencyCoreController {
         &self.topology
     }
 
+    /// Reconcile for an explicit profile id (per-profile e-core preference).
+    pub fn sync_for_profile(
+        &mut self,
+        cfg: &JsonValue,
+        profile_id: Option<i64>,
+        on_battery: bool,
+    ) -> bool {
+        let want = should_enable_ecores_for_profile(
+            self.topology.hybrid_supported,
+            cfg,
+            profile_id,
+            on_battery,
+        );
+        self.reconcile_to(want)
+    }
+
     /// Reconcile the user systemd slice `AllowedCPUs` with current config and
     /// power state. Returns `true` if `AllowedCPUs` is currently restricted.
+    /// The profile comes from `cfg["acpi_profile"]` so profile switches that
+    /// call `sync` pick up that profile's e-core preference.
     pub fn sync(&mut self, cfg: &JsonValue, on_battery: bool) -> bool {
-        let want = should_enable_ecores(self.topology.hybrid_supported, cfg, on_battery);
+        self.sync_for_profile(cfg, cfg.get_i64("acpi_profile"), on_battery)
+    }
+
+    fn reconcile_to(&mut self, want: bool) -> bool {
         if want == self.active {
             return self.active;
         }
@@ -325,5 +382,20 @@ mod tests {
         assert!(!should_enable_ecores(false, &bat_cfg, true));
 
         assert!(!should_enable_ecores(true, &off_cfg, true));
+
+        // Per-profile preference wins over the legacy globals: profile 0
+        // pins e-cores even on AC, profile 1 never does (even on battery).
+        let prof_cfg = JsonValue::parse(
+            r#"{"prefer_ecores_on_battery": true, "cpu_power_profiles": {
+                "0": {"prefer_efficiency_cores": true},
+                "1": {"prefer_efficiency_cores": false}
+            }}"#,
+        )
+        .unwrap();
+        assert!(should_enable_ecores_for_profile(true, &prof_cfg, Some(0), false));
+        assert!(!should_enable_ecores_for_profile(true, &prof_cfg, Some(1), true));
+        // Unconfigured profile falls back to the legacy battery rule.
+        assert!(should_enable_ecores_for_profile(true, &prof_cfg, Some(2), true));
+        assert!(!should_enable_ecores_for_profile(true, &prof_cfg, Some(2), false));
     }
 }

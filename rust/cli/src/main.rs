@@ -297,10 +297,25 @@ fn print_power_status(resp: &str) {
     if let Some(engine) = v.get("native_engine") {
         if !matches!(engine, JsonValue::Null) {
             println!(
-                "  PPD owned by GigaMate: {}   active profile: {}",
+                "  PPD owned by GigaMate: {}   active profile: {} (id {})",
                 yes_no(engine.get_bool("ppd_owned")),
-                engine.get_str("active_profile").unwrap_or("?")
+                engine.get_str("active_profile").unwrap_or("?"),
+                engine.get_i64("active_profile_id").unwrap_or(-1)
             );
+            if let Some(id) = engine.get_i64("active_profile_id") {
+                let split = v
+                    .get("config")
+                    .and_then(|c| c.get("profiles"))
+                    .and_then(|p| p.get(&id.to_string()))
+                    .and_then(|e| e.get_bool("split_ac_dc"));
+                println!(
+                    "  Active profile AC/DC split: {}",
+                    match split {
+                        Some(true) => "separate AC/battery tuning",
+                        _ => "common tuning",
+                    }
+                );
+            }
             if let Some(knobs) = engine.get_array("knobs") {
                 println!(
                     "  {:<34} {:<16} {:<16} {:<10} Suspected actor",
@@ -333,13 +348,27 @@ fn print_power_status(resp: &str) {
         }
     }
     if let Some(display) = v.get("display_refresh") {
+        let available: Vec<String> = display
+            .get_array("available_hz")
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|hz| match hz {
+                        JsonValue::Int(n) => Some(n.to_string()),
+                        _ => None,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         println!(
-            "  Display refresh: {} enabled={} AC={} Hz battery={} Hz observed={} Hz{}",
+            "  Display refresh: {} enabled={} AC={} Hz battery={} Hz observed={} Hz connector={} available=[{}]{}",
             display.get_str("backend").unwrap_or("?"),
             yes_no(display.get_bool("enabled")),
             opt_num(display, "ac_hz"),
             opt_num(display, "battery_hz"),
             opt_num(display, "observed_hz"),
+            display.get_str("connector").unwrap_or("-"),
+            available.join(", "),
             display
                 .get_str("last_error")
                 .map(|e| format!(" error: {e}"))

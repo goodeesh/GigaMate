@@ -508,8 +508,11 @@ fn restore_ac_conflicts() -> Result<String, String> {
 }
 
 /// `system_power.status`: the existing manager/conflict view plus the native
-/// engine status, display refresh controller and daemon reachability.
-fn system_power_merged(rt: &Runtime) -> JsonValue {
+/// engine status, display refresh controller, the persisted per-profile
+/// `system_power` config (so the UI always renders saved intent), the
+/// per-profile CPU power config, and daemon reachability.
+fn system_power_merged(rt: &mut Runtime) -> JsonValue {
+    rt.display_refresh.probe();
     let mut base = discovery::system_power_status();
     let reachable = powerd_client::daemon_reachable();
     let engine = if reachable {
@@ -517,6 +520,18 @@ fn system_power_merged(rt: &Runtime) -> JsonValue {
     } else {
         None
     };
+    let display = rt.display_refresh.status_json();
+    let config = rt
+        .cfg
+        .get("system_power")
+        .cloned()
+        .unwrap_or(JsonValue::Object(Vec::new()));
+    let cpu_power_profiles = rt
+        .cfg
+        .get("cpu_power_profiles")
+        .cloned()
+        .unwrap_or(JsonValue::Object(Vec::new()));
+    let ecores_active = rt.ecores.is_active();
     if let Some(pairs) = base.as_object_mut() {
         pairs.push((
             "daemon_reachable".to_string(),
@@ -526,9 +541,13 @@ fn system_power_merged(rt: &Runtime) -> JsonValue {
             "native_engine".to_string(),
             engine.unwrap_or(JsonValue::Null),
         ));
+        pairs.push(("display_refresh".to_string(), display.clone()));
+        pairs.push(("display".to_string(), display));
+        pairs.push(("config".to_string(), config));
+        pairs.push(("cpu_power_profiles".to_string(), cpu_power_profiles));
         pairs.push((
-            "display_refresh".to_string(),
-            rt.display_refresh.status_json(),
+            "efficiency_cores_active".to_string(),
+            JsonValue::Bool(ecores_active),
         ));
     }
     base
@@ -1085,12 +1104,23 @@ pub(crate) fn handle_rpc(rt: &mut Runtime, cmd: &str, payload: &JsonValue) -> St
             handle_system_power_handoff(rt, action)
         }
         "system_power.set" => {
-            let Some(settings @ JsonValue::Object(_)) = payload.get("settings") else {
+            // Accept "settings" (canonical) and "patch" (legacy alias), then
+            // deep-merge into config.json["system_power"] so partial profile
+            // updates never wipe sibling knobs, exclusions or display keys.
+            let Some(settings @ JsonValue::Object(_)) =
+                payload.get("settings").or_else(|| payload.get("patch"))
+            else {
                 return err_response("missing settings object");
             };
+            let mut merged = rt
+                .cfg
+                .get("system_power")
+                .cloned()
+                .unwrap_or(JsonValue::Object(Vec::new()));
+            merged.deep_merge(settings.clone());
             let _ = config_store::patch_config(&JsonValue::obj(vec![(
                 "system_power",
-                settings.clone(),
+                merged,
             )]));
             rt.reload_config();
             rt.push_powerd_config();

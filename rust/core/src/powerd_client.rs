@@ -77,16 +77,17 @@ pub fn ppd_owned_by_powerd() -> bool {
 }
 
 /// The JSON object pushed to the daemon: the user's `system_power` intent plus
-/// the current GigaMate profile mapped to a PPD profile name.
+/// the current ACPI profile id (the daemon's primary axis). Only the id is
+/// sent — `powerd` derives the PPD name itself, and a legacy
+/// `active_profile` string would override the id on merge.
 pub fn policy_from_config(cfg: &JsonValue) -> JsonValue {
     let mut pairs = match cfg.get("system_power") {
         Some(JsonValue::Object(pairs)) => pairs.clone(),
         _ => Vec::new(),
     };
+    pairs.retain(|(k, _)| k != "active_profile" && k != "active_profile_id");
     if let Some(profile) = cfg.get_i64("acpi_profile") {
-        let name = crate::ppd::name_for_fan_profile(profile);
-        pairs.retain(|(k, _)| k != "active_profile");
-        pairs.push(("active_profile".into(), JsonValue::Str(name.into())));
+        pairs.push(("active_profile_id".into(), JsonValue::Int(profile)));
     }
     JsonValue::Object(pairs)
 }
