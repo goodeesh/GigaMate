@@ -1427,7 +1427,7 @@ impl CenterApp {
                         false,
                         &t,
                         cx.listener(|this, _e: &ClickEvent, _window, cx| {
-                            this.select_page(1, cx);
+                            this.navigate_to("system_power", cx);
                         }),
                     )),
                 );

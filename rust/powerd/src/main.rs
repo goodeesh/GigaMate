@@ -214,7 +214,9 @@ fn run_daemon() -> Result<(), Box<dyn std::error::Error>> {
             } else if !want && owned {
                 release_bus_name(&conn, PPD_DEST);
                 release_bus_name(&conn, LEGACY_PPD_DEST);
-                engine.lock().unwrap_or_else(|p| p.into_inner()).ppd_owned = false;
+                let mut e = engine.lock().unwrap_or_else(|p| p.into_inner());
+                e.ppd_owned = false;
+                e.refresh_status();
             }
         }
 

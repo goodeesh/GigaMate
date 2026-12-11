@@ -402,9 +402,8 @@ impl Runtime {
                 .map(|v| v.render())
                 .unwrap_or_default()
         );
-        if sig != self.last_powerd_sig {
+        if sig != self.last_powerd_sig && powerd_client::push_config(&self.cfg) {
             self.last_powerd_sig = sig;
-            powerd_client::push_config(&self.cfg);
         }
         if mono - self.last_powerd_check >= 30.0 {
             self.last_powerd_check = mono;

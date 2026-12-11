@@ -164,6 +164,10 @@ if command -v systemctl >/dev/null 2>&1; then
     # Native power engine: enable and (re)start, but never stop TLP/PPD here.
     # gigamate-powerd detects an existing UPower.PowerProfiles owner and stays
     # in safe coexist mode until the user opts into takeover from Center.
+    # Reload D-Bus and NetworkManager so org.gigamate.Power1.conf and
+    # 99-gigamate-wifi-ps.conf take effect immediately on fresh install.
+    systemctl reload dbus.service >/dev/null 2>&1 || systemctl reload dbus-broker.service >/dev/null 2>&1 || true
+    systemctl reload NetworkManager.service >/dev/null 2>&1 || true
     systemctl enable gigamate-powerd.service >/dev/null 2>&1 || true
     systemctl restart gigamate-powerd.service >/dev/null 2>&1 || true
 fi

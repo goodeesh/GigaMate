@@ -1,8 +1,7 @@
 [Unit]
 Description=GigaMate System Power Engine
 Documentation=https://github.com/gigabyte-linux/gigamate
-After=dbus.service
-Before=power-profiles-daemon.service tlp.service tlp-pd.service
+After=dbus.service power-profiles-daemon.service tlp.service tlp-pd.service
 ConditionPathExists=/usr/lib/gigamate/gigamate-powerd
 
 [Service]

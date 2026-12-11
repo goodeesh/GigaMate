@@ -375,14 +375,17 @@ fn print_power_status(resp: &str) {
                 .unwrap_or_default()
         );
     }
-    if let Some(idle) = v.get("idle_diag") {
+    let idle_obj = v
+        .get("native_engine")
+        .and_then(|p| p.get("idle_diag"))
+        .or_else(|| v.get("idle_diag"));
+    if let Some(idle) = idle_obj {
         println!(
-            "  Deep idle: S0ix={} s2idle={} last_hw_sleep={} ms deepest={} C-state={} stuck_devices={}",
+            "  Deep idle: S0ix={} s2idle={} deepest={} ({}) stuck_devices={}",
             yes_no(idle.get_bool("s0ix_supported")),
             yes_no(idle.get_bool("s2idle_available")),
-            opt_num(idle, "last_s0ix_residency_ms"),
             idle.get_str("deepest_cstate").unwrap_or("?"),
-            opt_num(idle, "pc_cstate_pct"),
+            idle.get_str("cstate_verdict").unwrap_or("-"),
             idle.get_i64("stuck_count").unwrap_or(0)
         );
     }

@@ -610,7 +610,7 @@ impl GpuState {
             self.cpu_stapm = clamp(stapm);
             self.cpu_slow = clamp(slow);
             self.cpu_fast = clamp(fast);
-            self.cpu_msg = "Changes apply only when you press Apply.".to_string();
+            self.cpu_msg = "Changes apply automatically.".to_string();
             self.cpu_err = false;
         }
         self.ecores_manual = self

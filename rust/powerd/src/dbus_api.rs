@@ -454,13 +454,13 @@ pub fn emit_pending(
     last_profile_rev: &mut u64,
 ) {
     let (status_rev, status_json, profile_rev, profile, request, ppd_owned) = {
-        let e = lock(engine);
+        let mut e = lock(engine);
         (
             e.status_revision,
             e.status_json(),
             e.profile_revision,
             e.profile.clone(),
-            e.pending_profile_request.clone(),
+            e.take_profile_request(),
             e.ppd_owned,
         )
     };
@@ -500,7 +500,6 @@ pub fn emit_pending(
             "ProfileRequested",
             &(profile.as_str(),),
         );
-        lock(engine).take_profile_request();
     }
 }
 

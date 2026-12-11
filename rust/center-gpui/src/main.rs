@@ -907,6 +907,7 @@ impl CenterApp {
                     let core_status = ipc::core_status_line();
                     let settings = pages::settings::SettingsState::load();
                     let dashboard = pages::dashboard::DashboardState::load();
+                    let system_power = pages::system_power::SystemPowerState::load();
                     let gpu = pages::gpu::GpuState::load();
                     let battery = pages::battery::BatteryState::load();
                     let rgb = pages::rgb::RgbState::load();
@@ -915,6 +916,7 @@ impl CenterApp {
                         core_status,
                         settings,
                         dashboard,
+                        system_power,
                         gpu,
                         battery,
                         rgb,
@@ -926,10 +928,12 @@ impl CenterApp {
                 this.core_status = loaded.0.into();
                 this.settings = loaded.1;
                 this.dashboard = loaded.2;
-                this.gpu = loaded.3;
-                this.battery = loaded.4;
-                this.rgb = loaded.5;
-                this.automation = loaded.6;
+                this.system_power = loaded.3;
+                this.gpu = loaded.4;
+                this.gpu.set_cpu_pid(this.system_power.editing_id());
+                this.battery = loaded.5;
+                this.rgb = loaded.6;
+                this.automation = loaded.7;
                 this.hydrating = false;
                 this.sliders_dirty = true;
                 this.sync_theme(cx);
