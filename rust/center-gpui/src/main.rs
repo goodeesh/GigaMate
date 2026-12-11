@@ -230,13 +230,16 @@ impl CenterApp {
             if this.syncing_sliders {
                 return;
             }
-            let raw = match *event {
+            let (raw, released) = match *event {
                 SliderEvent::Change(SliderValue::Single(v))
-                | SliderEvent::Change(SliderValue::Range(_, v))
-                | SliderEvent::Release(SliderValue::Single(v))
-                | SliderEvent::Release(SliderValue::Range(_, v)) => v.round() as i32,
+                | SliderEvent::Change(SliderValue::Range(_, v)) => (v.round() as i32, false),
+                SliderEvent::Release(SliderValue::Single(v))
+                | SliderEvent::Release(SliderValue::Range(_, v)) => (v.round() as i32, true),
             };
             this.gpu.set_cpu_value("unified", raw);
+            if released {
+                this.apply_cpu_bg(cx);
+            }
             cx.notify();
         })
         .detach();
@@ -248,13 +251,16 @@ impl CenterApp {
             if this.syncing_sliders {
                 return;
             }
-            let raw = match *event {
+            let (raw, released) = match *event {
                 SliderEvent::Change(SliderValue::Single(v))
-                | SliderEvent::Change(SliderValue::Range(_, v))
-                | SliderEvent::Release(SliderValue::Single(v))
-                | SliderEvent::Release(SliderValue::Range(_, v)) => v.round() as i32,
+                | SliderEvent::Change(SliderValue::Range(_, v)) => (v.round() as i32, false),
+                SliderEvent::Release(SliderValue::Single(v))
+                | SliderEvent::Release(SliderValue::Range(_, v)) => (v.round() as i32, true),
             };
             this.gpu.set_cpu_value("stapm", raw);
+            if released {
+                this.apply_cpu_bg(cx);
+            }
             cx.notify();
         })
         .detach();
@@ -266,13 +272,16 @@ impl CenterApp {
             if this.syncing_sliders {
                 return;
             }
-            let raw = match *event {
+            let (raw, released) = match *event {
                 SliderEvent::Change(SliderValue::Single(v))
-                | SliderEvent::Change(SliderValue::Range(_, v))
-                | SliderEvent::Release(SliderValue::Single(v))
-                | SliderEvent::Release(SliderValue::Range(_, v)) => v.round() as i32,
+                | SliderEvent::Change(SliderValue::Range(_, v)) => (v.round() as i32, false),
+                SliderEvent::Release(SliderValue::Single(v))
+                | SliderEvent::Release(SliderValue::Range(_, v)) => (v.round() as i32, true),
             };
             this.gpu.set_cpu_value("slow", raw);
+            if released {
+                this.apply_cpu_bg(cx);
+            }
             cx.notify();
         })
         .detach();
@@ -284,13 +293,16 @@ impl CenterApp {
             if this.syncing_sliders {
                 return;
             }
-            let raw = match *event {
+            let (raw, released) = match *event {
                 SliderEvent::Change(SliderValue::Single(v))
-                | SliderEvent::Change(SliderValue::Range(_, v))
-                | SliderEvent::Release(SliderValue::Single(v))
-                | SliderEvent::Release(SliderValue::Range(_, v)) => v.round() as i32,
+                | SliderEvent::Change(SliderValue::Range(_, v)) => (v.round() as i32, false),
+                SliderEvent::Release(SliderValue::Single(v))
+                | SliderEvent::Release(SliderValue::Range(_, v)) => (v.round() as i32, true),
             };
             this.gpu.set_cpu_value("fast", raw);
+            if released {
+                this.apply_cpu_bg(cx);
+            }
             cx.notify();
         })
         .detach();
@@ -818,6 +830,7 @@ impl CenterApp {
             1 => {
                 self.system_power.refresh();
                 self.gpu.refresh(false);
+                self.gpu.set_cpu_pid(self.system_power.editing_id());
                 self.sliders_dirty = true;
             }
             2 => {
@@ -1019,6 +1032,11 @@ impl CenterApp {
                             this.overlays.transition.apply_snapshot(s);
                             this.overlays.gate_confirm.apply_snapshot(s);
                             if this.gpu.apply_snapshot(s) {
+                                this.sliders_dirty = true;
+                            }
+                            let editing_id = this.system_power.editing_id();
+                            if !this.gpu.cpu_dirty && this.gpu.cpu_pid != editing_id {
+                                this.gpu.set_cpu_pid(editing_id);
                                 this.sliders_dirty = true;
                             }
                             if this.battery.apply_snapshot(s) {

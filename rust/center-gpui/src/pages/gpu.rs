@@ -620,7 +620,10 @@ impl GpuState {
     }
 
     pub fn set_cpu_pid(&mut self, pid: i64) {
-        if self.cpu_profiles.iter().any(|(p, _)| *p == pid) && !self.cpu_dirty {
+        if !self.cpu_dirty
+            && (self.cpu_profiles.is_empty()
+                || self.cpu_profiles.iter().any(|(p, _)| *p == pid))
+        {
             self.cpu_pid = pid;
             self.sync_cpu_card();
         }

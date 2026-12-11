@@ -26,7 +26,6 @@ use gpui_component::slider::Slider;
 use gpui_component::switch::Switch;
 
 use crate::theme::{ThemeTokens, Tone};
-use crate::widgets;
 use crate::{ipc, jobs, ui, CenterApp};
 
 #[derive(Clone, Default)]
@@ -110,9 +109,13 @@ pub struct SystemPowerState {
     pub s0ix_supported: bool,
     pub s2idle_available: bool,
     pub last_sleep_ms: Option<i64>,
+    pub suspend_success_count: i64,
     pub deepest_cstate: Option<String>,
     pub pc_cstate_pct: Option<f64>,
     pub stuck_devices: Vec<String>,
+    pub cstate_residency: Vec<(String, f64)>,
+    pub cstate_verdict: Option<String>,
+    pub cstate_verdict_tone: String,
     // editing state
     pub editing_profile: Option<String>,
     pub editing_ac: bool,
@@ -168,9 +171,13 @@ impl SystemPowerState {
             s0ix_supported: false,
             s2idle_available: false,
             last_sleep_ms: None,
+            suspend_success_count: 0,
             deepest_cstate: None,
             pc_cstate_pct: None,
             stuck_devices: Vec::new(),
+            cstate_residency: Vec::new(),
+            cstate_verdict: None,
+            cstate_verdict_tone: "neutral".into(),
             editing_profile: None,
             editing_ac: true,
             confirm_takeover: false,
@@ -321,11 +328,35 @@ impl SystemPowerState {
                 .unwrap_or_default();
             self.display_error = d.get_str("last_error").map(str::to_string);
         }
-        if let Some(i) = v.get("idle_diag") {
+        let idle_obj = v
+            .get("native_engine")
+            .and_then(|p| p.get("idle_diag"))
+            .or_else(|| v.get("powerd").and_then(|p| p.get("idle_diag")))
+            .or_else(|| v.get("idle_diag"));
+        if let Some(i) = idle_obj {
             self.s0ix_supported = i.get_bool("s0ix_supported").unwrap_or(false);
             self.s2idle_available = i.get_bool("s2idle_available").unwrap_or(false);
             self.last_sleep_ms = i.get_i64("last_s0ix_residency_ms");
+            self.suspend_success_count = i.get_i64("suspend_success_count").unwrap_or(0);
             self.deepest_cstate = i.get_str("deepest_cstate").map(str::to_string);
+            self.cstate_verdict = i.get_str("cstate_verdict").map(str::to_string);
+            self.cstate_verdict_tone = i
+                .get_str("cstate_verdict_tone")
+                .unwrap_or("neutral")
+                .to_string();
+            self.cstate_residency = i
+                .get_array("cstate_residency")
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(|item| {
+                            let name = item.get_str("name")?.to_string();
+                            let pct = item.get_f64("pct")?;
+                            Some((name, pct))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
             self.pc_cstate_pct = i.get_f64("pc_cstate_pct");
             self.stuck_devices = i
                 .get_array("stuck_pci_devices")
@@ -436,13 +467,13 @@ impl SystemPowerState {
     }
 
     pub fn display_enabled(&self) -> bool {
-        matches!(
-            cfg_path(&self.config, &["system_power", "display_refresh_enabled"]),
-            Some(JsonValue::Bool(true))
-        ) || matches!(
-            cfg_path(&self.config, &["system_power", "display", "enabled"]),
-            Some(JsonValue::Bool(true))
-        )
+        match cfg_path(&self.config, &["system_power", "display_refresh_enabled"]) {
+            Some(JsonValue::Bool(b)) => *b,
+            _ => matches!(
+                cfg_path(&self.config, &["system_power", "display", "enabled"]),
+                Some(JsonValue::Bool(true))
+            ),
+        }
     }
 
     pub fn usb_exclude_list(&self) -> Vec<String> {
@@ -897,7 +928,6 @@ impl CenterApp {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let t = self.tokens();
-        let p = self.pal();
         let s = &self.system_power;
         let entity = cx.entity().downgrade();
 
@@ -1200,17 +1230,10 @@ impl CenterApp {
                     .hover(move |st| st.bg(rgb(t.surface_container_highest)))
                     .on_click(move |_, _, app| {
                         let _ = entity_cb.update(app, |this, cx| {
-                            if this.gpu.cpu_dirty {
-                                this.system_power.feedback = Some((
-                                    "Apply or Discard the CPU power changes first.".to_string(),
-                                    false,
-                                ));
-                                cx.notify();
-                                return;
-                            }
                             this.system_power.editing_profile = Some(pid_v.to_string());
                             this.system_power.editing_ac = true;
                             this.system_power.freq_draft_khz = None;
+                            this.gpu.cpu_dirty = false;
                             this.gpu.set_cpu_pid(pid_v);
                             this.sliders_dirty = true;
                             cx.notify();
@@ -1223,105 +1246,6 @@ impl CenterApp {
             );
         }
         prof_card = prof_card.child(chips);
-        // Separate AC/Battery toggle + sub-tabs + Activate.
-        let split_row = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .justify_between()
-            .gap_3()
-            .pt_2()
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_size(px(13.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(t.text_primary))
-                            .child("Separate AC / Battery tuning"),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.0))
-                            .text_color(rgb(t.text_secondary))
-                            .child("Give this profile different settings on AC and on battery (e.g. Balanced AC vs Balanced DC)."),
-                    ),
-            )
-            .child(
-                Switch::new("sp-split-sw")
-                    .checked(split)
-                    .disabled(busy)
-                    .on_click(cx.listener({
-                        let id_s = id_s.clone();
-                        move |this, on: &bool, _, cx| {
-                            if *on {
-                                this.system_power.editing_ac = true;
-                            }
-                            let patch = JsonValue::obj(vec![(
-                                "profiles",
-                                JsonValue::obj(vec![(
-                                    id_s.as_str(),
-                                    JsonValue::obj(vec![(
-                                        "split_ac_dc",
-                                        JsonValue::Bool(*on),
-                                    )]),
-                                )]),
-                            )]);
-                            this.system_power_patch(patch, cx);
-                        }
-                    })),
-            );
-        prof_card = prof_card.child(split_row);
-        if split {
-            let mut sub = div().flex().flex_row().items_center().gap_1().pt_1();
-            for (label, is_ac) in [("On AC", true), ("On Battery", false)] {
-                let selected = ac_sub == is_ac;
-                let entity_cb = entity.clone();
-                sub = sub.child(
-                    div()
-                        .id(if is_ac { "sp-sub-ac" } else { "sp-sub-bat" })
-                        .px(px(10.0))
-                        .py(px(4.0))
-                        .rounded(px(8.0))
-                        .bg(rgb(if selected {
-                            t.primary_container
-                        } else {
-                            t.surface_container_high
-                        }))
-                        .border_1()
-                        .border_color(rgb(if selected {
-                            t.primary
-                        } else {
-                            t.outline_variant
-                        }))
-                        .text_size(px(12.0))
-                        .font_weight(if selected {
-                            FontWeight::SEMIBOLD
-                        } else {
-                            FontWeight::MEDIUM
-                        })
-                        .text_color(rgb(if selected {
-                            t.on_primary_container
-                        } else {
-                            t.text_secondary
-                        }))
-                        .cursor_pointer()
-                        .on_click(move |_, _, app| {
-                            let _ = entity_cb.update(app, |this, cx| {
-                                this.system_power.editing_ac = is_ac;
-                                this.system_power.freq_draft_khz = None;
-                                this.sliders_dirty = true;
-                                cx.notify();
-                            });
-                        })
-                        .child(label),
-                );
-            }
-            prof_card = prof_card.child(sub);
-        }
         if editing_id != s.active_profile_id {
             let act_entity = entity.clone();
             prof_card = prof_card.child(
@@ -1354,20 +1278,47 @@ impl CenterApp {
         });
 
         if g.cpu_supported {
-            cpu = cpu.child(widgets::toggle_row(
-                "cpu-enable-sw",
-                "Custom Power Cap".to_string(),
-                format!(
-                    "Override firmware CPU power limits for {editing_name}."
-                ),
-                g.cpu_enabled,
-                !g.cpu_busy,
-                p,
-                cx,
-                |this, on| {
-                    this.gpu.set_cpu_toggle("enabled", on);
-                },
-            ));
+            cpu = cpu.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .text_size(px(13.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(t.text_primary))
+                                    .child("Custom Power Cap"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(rgb(t.text_secondary))
+                                    .child(format!(
+                                        "Override firmware CPU power limits for {editing_name}."
+                                    )),
+                            ),
+                    )
+                    .child(
+                        Switch::new("cpu-enable-sw")
+                            .checked(g.cpu_enabled)
+                            .disabled(g.cpu_busy)
+                            .on_click(cx.listener(|this, on: &bool, _window, cx| {
+                                this.gpu.set_cpu_toggle("enabled", *on);
+                                this.apply_cpu_bg(cx);
+                                cx.notify();
+                            })),
+                    ),
+            );
             if g.cpu_enabled && !g.cpu_advanced {
                 cpu = cpu.child(
                     div()
@@ -1398,19 +1349,45 @@ impl CenterApp {
                         ),
                 );
             }
-            cpu = cpu.child(widgets::toggle_row(
-                "cpu-adv-sw",
-                "Advanced (STAPM / Slow PPT / Fast PPT)".to_string(),
-                "Expose the full monotonic SMU power ladder (Fast >= Slow >= STAPM)."
-                    .to_string(),
-                g.cpu_advanced,
-                g.cpu_enabled && !g.cpu_busy,
-                p,
-                cx,
-                |this, on| {
-                    this.gpu.set_cpu_toggle("advanced", on);
-                },
-            ));
+            cpu = cpu.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .text_size(px(13.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(t.text_primary))
+                                    .child("Advanced (STAPM / Slow PPT / Fast PPT)"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(rgb(t.text_secondary))
+                                    .child("Expose the full monotonic SMU power ladder (Fast >= Slow >= STAPM)."),
+                            ),
+                    )
+                    .child(
+                        Switch::new("cpu-adv-sw")
+                            .checked(g.cpu_advanced)
+                            .disabled(!g.cpu_enabled || g.cpu_busy)
+                            .on_click(cx.listener(|this, on: &bool, _window, cx| {
+                                this.gpu.set_cpu_toggle("advanced", *on);
+                                this.apply_cpu_bg(cx);
+                                cx.notify();
+                            })),
+                    ),
+            );
             if g.cpu_enabled && g.cpu_advanced {
                 let adv_row = |label: &'static str, value: i32, slider: &gpui::Entity<gpui_component::slider::SliderState>| {
                     div()
@@ -1464,127 +1441,22 @@ impl CenterApp {
                         )),
                 );
             }
-            cpu = cpu.child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .gap_3()
-                    .pt_3()
-                    .border_t_1()
-                    .border_color(rgb(t.outline_variant))
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_size(px(12.0))
-                            .text_color(rgb(if g.cpu_err {
-                                t.tone(Tone::Error).fg
-                            } else {
-                                t.text_secondary
-                            }))
-                            .child(g.cpu_msg.clone()),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap_2()
-                            .child(ui::action_button(
-                                "cpu-apply-btn",
-                                if g.cpu_busy { "Applying…" } else { "Apply" },
-                                ui::ButtonVariant::Primary,
-                                !g.cpu_dirty || g.cpu_busy,
-                                &t,
-                                cx.listener(|this, _ev, _window, cx| {
-                                    this.apply_cpu_bg(cx);
-                                }),
-                            ))
-                            .child(ui::action_button(
-                                "cpu-discard-btn",
-                                "Discard",
-                                ui::ButtonVariant::Secondary,
-                                !g.cpu_dirty || g.cpu_busy,
-                                &t,
-                                cx.listener(|this, _ev, window, cx| {
-                                    this.gpu.discard_cpu();
-                                    this.sync_gpu_sliders(window, cx);
-                                    cx.notify();
-                                }),
-                            )),
-                    ),
-            );
-        }
-
-        if g.ecores_supported {
-            let pref = g.cpu_ecores_pref.unwrap_or(g.ecores_manual);
-            cpu = cpu.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .pt_3()
-                    .border_t_1()
-                    .border_color(rgb(t.outline_variant))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .justify_between()
-                            .gap_3()
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_1()
-                                    .flex_1()
-                                    .child(
-                                        div()
-                                            .text_size(px(13.0))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(rgb(t.text_primary))
-                                            .child("Prefer Efficiency Cores"),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(12.0))
-                                            .text_color(rgb(t.text_secondary))
-                                            .child(format!(
-                                                "Restrict foreground workloads to efficiency cores under {editing_name}."
-                                            )),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_row()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(ui::status_pill(
-                                        if pref { "Active" } else { "Default" },
-                                        if pref { Tone::Accent } else { Tone::Neutral },
-                                        &t,
-                                    ))
-                                    .child(
-                                        Switch::new("sp-ecores-sw")
-                                            .checked(pref)
-                                            .disabled(g.cpu_busy)
-                                            .on_click(cx.listener(
-                                                |this, on: &bool, _window, cx| {
-                                                    this.gpu.cpu_ecores_pref = Some(*on);
-                                                    this.gpu.cpu_dirty = true;
-                                                    this.gpu.cpu_msg =
-                                                        "Unapplied CPU power changes. Apply or Discard to switch profiles."
-                                                            .to_string();
-                                                    cx.notify();
-                                                },
-                                            )),
-                                    ),
-                            ),
-                    ),
-            );
+            if g.cpu_err || g.cpu_busy {
+                cpu = cpu.child(
+                    div()
+                        .text_size(px(12.0))
+                        .text_color(rgb(if g.cpu_err {
+                            t.tone(Tone::Error).fg
+                        } else {
+                            t.text_muted
+                        }))
+                        .child(if g.cpu_busy {
+                            "Applying CPU power limits…".to_string()
+                        } else {
+                            g.cpu_msg.clone()
+                        }),
+                );
+            }
         }
 
         cpu = cpu.child(ui::divider(&t));
@@ -1660,60 +1532,8 @@ impl CenterApp {
             );
         }
 
-        // Max frequency cap: slider + Unlimited chip.
-        let freq_draft = s.freq_draft_khz;
-        let freq_stored = s.knob_json(editing_id, ac_sub, "cpu_max_freq_khz");
-        let freq_label = if let Some(d) = freq_draft {
-            format!("{:.1} GHz", d as f64 / 1_000_000.0)
-        } else {
-            match freq_stored {
-                Some(JsonValue::Int(n)) if n > 0 => {
-                    format!("{:.1} GHz", n as f64 / 1_000_000.0)
-                }
-                _ => "Unlimited".to_string(),
-            }
-        };
-        let unlimited_active = freq_draft.is_none()
-            && !matches!(freq_stored, Some(JsonValue::Int(n)) if n > 0);
-        cpu = cpu.child(
-            div()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .child(tiny_label("Max Frequency Cap", &t))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .gap_2()
-                                .child(ui::status_pill(freq_label, Tone::Neutral, &t))
-                                .child(chips_row(
-                                    "sp-freq-unlim",
-                                    &[("unlimited".to_string(), "Unlimited".to_string())],
-                                    if unlimited_active { "unlimited" } else { "" },
-                                    &t,
-                                    entity.clone(),
-                                    {
-                                        let pk = Arc::new(patch_knob.clone());
-                                        move |_key: String| {
-                                            pk("cpu_max_freq_khz", JsonValue::Null)
-                                        }
-                                    },
-                                )),
-                        ),
-                )
-                .child(Slider::new(&self.sp_freq_slider).disabled(busy)),
-        );
-
         // Drift dots for the CPU knobs in this card.
-        for knob_id in ["cpu_epp", "cpu_governor", "cpu_boost", "cpu_max_freq"] {
+        for knob_id in ["cpu_epp", "cpu_governor", "cpu_boost"] {
             if let Some(row) = s.knob(knob_id) {
                 if row.needs_badge() {
                     cpu = cpu.child(
@@ -1769,6 +1589,7 @@ impl CenterApp {
                         .flex_col()
                         .gap_1()
                         .flex_1()
+                        .min_w_0()
                         .child(
                             div()
                                 .text_size(px(13.0))
@@ -1971,6 +1792,7 @@ impl CenterApp {
                         .flex_col()
                         .gap_1()
                         .flex_1()
+                        .min_w_0()
                         .child(
                             div()
                                 .flex()
@@ -2009,6 +1831,7 @@ impl CenterApp {
                         .flex()
                         .flex_row()
                         .items_center()
+                        .flex_shrink_0()
                         .gap_2()
                         .when(row.is_some(), |el| {
                             let r = row.as_ref().unwrap();
@@ -2016,7 +1839,7 @@ impl CenterApp {
                                 div()
                                     .text_size(px(11.5))
                                     .text_color(rgb(t.text_muted))
-                                    .child(format!("{} → {}", r.desired, r.observed)),
+                                    .child(compact_knob_status(knob_id, r)),
                             )
                         })
                         .child(
@@ -2058,17 +1881,14 @@ impl CenterApp {
             let row = s.knob("pcie_aspm").cloned();
             let mut aspm_div = div()
                 .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap_3()
-                .py(px(3.0))
+                .flex_col()
+                .gap_2()
+                .pt_2()
                 .child(
                     div()
                         .flex()
                         .flex_col()
                         .gap_1()
-                        .flex_1()
                         .child(
                             div()
                                 .flex()
@@ -2167,6 +1987,7 @@ impl CenterApp {
                             .flex_col()
                             .gap_1()
                             .flex_1()
+                            .min_w_0()
                             .child(
                                 div()
                                     .text_size(px(12.5))
@@ -2189,12 +2010,16 @@ impl CenterApp {
                             ),
                     )
                     .child(
-                        Switch::new(SharedString::from(format!("sp-usb-{}", dev.vid_pid)))
-                            .checked(excluded)
-                            .disabled(busy)
-                            .on_click(cx.listener(move |this, on_v: &bool, _, cx| {
-                                this.set_usb_excluded(&vid_pid, *on_v, cx);
-                            })),
+                        div()
+                            .flex_shrink_0()
+                            .child(
+                                Switch::new(SharedString::from(format!("sp-usb-{}", dev.vid_pid)))
+                                    .checked(excluded)
+                                    .disabled(busy)
+                                    .on_click(cx.listener(move |this, on_v: &bool, _, cx| {
+                                        this.set_usb_excluded(&vid_pid, *on_v, cx);
+                                    })),
+                            ),
                     ),
             );
         }
@@ -2237,13 +2062,61 @@ impl CenterApp {
         }
 
         glob = glob.child(ui::divider(&t));
-        for (label, value) in [
-            ("s2idle sleep", if s.s2idle_available { "available".to_string() } else { "unavailable".to_string() }),
-            ("Last hardware sleep", s.last_sleep_ms.map(|ms| format!("{ms} ms")).unwrap_or_else(|| "unavailable".into())),
-            ("Deepest C-state", s.deepest_cstate.clone().unwrap_or_else(|| "unavailable".into())),
-            ("Package C-state", s.pc_cstate_pct.map(|pct| format!("{pct:.0}%")).unwrap_or_else(|| "unavailable".into())),
-            ("Devices blocking suspend", s.stuck_devices.len().to_string()),
-        ] {
+        let last_sleep_text = match s.last_sleep_ms {
+            None => "unavailable".to_string(),
+            Some(0) if s.suspend_success_count > 0 => {
+                format!("0 ms ({} sleeps — S0i3 counter 0)", s.suspend_success_count)
+            }
+            Some(0) => "No sleep since boot".to_string(),
+            Some(ms) if ms >= 60_000 => format!("{:.1} min", ms as f64 / 60_000.0),
+            Some(ms) if ms >= 1000 => format!("{:.1} s", ms as f64 / 1000.0),
+            Some(ms) => format!("{ms} ms"),
+        };
+        let mut diag_rows: Vec<(&str, String)> = vec![
+            (
+                "s2idle sleep",
+                if s.s2idle_available {
+                    "available".to_string()
+                } else {
+                    "unavailable".to_string()
+                },
+            ),
+            ("Last hardware sleep", last_sleep_text),
+            (
+                "Deepest C-state",
+                s.deepest_cstate
+                    .clone()
+                    .unwrap_or_else(|| "unavailable".into()),
+            ),
+        ];
+        if let Some(pct) = s.pc_cstate_pct {
+            diag_rows.push(("Package C-state", format!("{pct:.0}%")));
+        }
+        diag_rows.push(("Devices blocking suspend", s.stuck_devices.len().to_string()));
+        for (label, value) in diag_rows {
+            let mut right = div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .justify_end()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .text_color(rgb(t.text_primary))
+                        .child(value),
+                );
+            if label == "Deepest C-state" {
+                if let Some(verdict) = &s.cstate_verdict {
+                    let vtone = match s.cstate_verdict_tone.as_str() {
+                        "ok" => Tone::Success,
+                        "warning" => Tone::Warning,
+                        _ => Tone::Neutral,
+                    };
+                    right = right.child(ui::status_pill(verdict.clone(), vtone, &t));
+                }
+            }
             glob = glob.child(
                 div()
                     .flex()
@@ -2252,18 +2125,70 @@ impl CenterApp {
                     .justify_between()
                     .gap_3()
                     .child(tiny_label(label, &t))
-                    .child(
+                    .child(right),
+            );
+        }
+        if !s.cstate_residency.is_empty() {
+            let bar_colors = [
+                t.tone(Tone::Warning).fg,
+                t.tone(Tone::Neutral).fg,
+                t.tone(Tone::Success).fg,
+                t.primary,
+            ];
+            let mut bar = div()
+                .w_full()
+                .h(px(7.0))
+                .rounded(px(4.0))
+                .overflow_hidden()
+                .bg(rgb(t.surface_container_high))
+                .flex()
+                .flex_row();
+            let mut legend = div().flex().flex_row().flex_wrap().gap_3();
+            let last_idx = s.cstate_residency.len().saturating_sub(1);
+            for (idx, (name, pct)) in s.cstate_residency.iter().enumerate() {
+                let color = if idx == last_idx {
+                    t.tone(Tone::Success).fg
+                } else {
+                    bar_colors[idx % bar_colors.len()]
+                };
+                if *pct >= 0.5 {
+                    bar = bar.child(
                         div()
-                            .text_size(px(12.0))
-                            .text_color(rgb(t.text_primary))
-                            .child(value),
-                    ),
+                            .h_full()
+                            .w(gpui::relative((*pct / 100.0) as f32))
+                            .bg(rgb(color)),
+                    );
+                }
+                legend = legend.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_1()
+                        .child(dot(color))
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(rgb(t.text_secondary))
+                                .child(format!("{name} {pct:.1}%")),
+                        ),
+                );
+            }
+            glob = glob.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .pt_1()
+                    .child(tiny_label("CPU C-STATE IDLE RESIDENCY", &t))
+                    .child(bar)
+                    .child(legend),
             );
         }
         if !s.stuck_devices.is_empty() {
             glob = glob.child(ui::banner(
-                "Runtime-PM blockers on battery",
-                s.stuck_devices.join(", "),
+                "Unexpected runtime-PM blockers on battery",
+                s.stuck_devices.join(" · "),
                 Tone::Warning,
                 &t,
             ));
@@ -2272,12 +2197,40 @@ impl CenterApp {
                 div()
                     .text_size(px(11.5))
                     .text_color(rgb(t.text_muted))
-                    .child("No PCI/USB device is blocking runtime suspend."),
+                    .child("No unexpected PCI/USB device is blocking runtime suspend."),
             );
         }
         col = col.child(glob);
 
         self.page_scrolls[1].wrap("system-power-scroll", col)
+    }
+}
+
+fn compact_knob_status(knob_id: &str, row: &KnobRow) -> String {
+    let short = |raw: &str| -> String {
+        match knob_id {
+            "kernel_vm" => {
+                if raw.contains("laptop_mode=5") || raw.contains("dirty_writeback_centisecs=6000") {
+                    "battery".to_string()
+                } else if raw.contains("laptop_mode=0") {
+                    "performance".to_string()
+                } else {
+                    "custom".to_string()
+                }
+            }
+            "audio_ps" => match raw {
+                "1" => "1 s".to_string(),
+                "0" => "off".to_string(),
+                other => other.to_string(),
+            },
+            _ => raw.to_string(),
+        }
+    };
+    let obs = short(&row.observed);
+    if row.state == "ok" {
+        obs
+    } else {
+        format!("{} → {}", short(&row.desired), obs)
     }
 }
 

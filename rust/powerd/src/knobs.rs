@@ -412,22 +412,16 @@ fn read_kernel_vm() -> Result<String, KnobError> {
 
 // ─────────────────────────────────────────────── device selection ──
 
-/// PCIe devices managed by the dGPU gate / NVIDIA RTD3, which must never have
-/// their `power/control` overwritten.
-fn dgpu_bus_prefixes() -> Vec<String> {
+/// Exact PCIe BDFs of the dGPU display function (`0000:64:00.0`) managed by
+/// `gigamate-dgpu-gate` / NVIDIA RTD3. Never overwrite `power/control` on `.0`.
+fn dgpu_display_bdfs() -> Vec<String> {
     let mut out = Vec::new();
     if let Some(state) = world::read_json(&world::gate_state_path()) {
         if let Some(bdf) = state.get_str("bdf") {
-            if let Some((bus, _)) = bdf.rsplit_once('.') {
-                out.push(bus.to_string());
-            }
             out.push(bdf.to_string());
         }
     }
     if let Some(bdf) = world::dgpu_bdf() {
-        if let Some((bus, _)) = bdf.rsplit_once('.') {
-            out.push(bus.to_string());
-        }
         out.push(bdf);
     }
     out.sort();
@@ -435,12 +429,48 @@ fn dgpu_bus_prefixes() -> Vec<String> {
     out
 }
 
-fn pci_excluded(bdf: &str, policy: &PowerPolicy) -> bool {
-    let prefixes = dgpu_bus_prefixes();
-    if prefixes
+/// Non-display sibling functions on the same PCIe slot as the dGPU (e.g.
+/// NVIDIA HDMI audio `0000:64:00.1`, USB-C `.2`, UCSI `.3`). These MUST be
+/// kept in runtime-PM `auto` so they never block the dGPU from entering D3cold.
+fn dgpu_sibling_power_control_paths() -> Vec<PathBuf> {
+    let display = dgpu_display_bdfs();
+    if display.is_empty() {
+        return Vec::new();
+    }
+    let slots: Vec<String> = display
         .iter()
-        .any(|p| bdf == p || bdf.starts_with(&format!("{p}.")))
-    {
+        .filter_map(|bdf| bdf.rsplit_once('.').map(|(slot, _)| format!("{slot}.")))
+        .collect();
+    let mut out = Vec::new();
+    let Ok(entries) = std::fs::read_dir("/sys/bus/pci/devices") else {
+        return out;
+    };
+    for entry in entries.flatten() {
+        let bdf = entry.file_name().to_string_lossy().to_string();
+        if display.iter().any(|d| d == &bdf) {
+            continue;
+        }
+        if slots.iter().any(|slot| bdf.starts_with(slot)) {
+            let path = entry.path().join("power/control");
+            if path.exists() {
+                out.push(path);
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+pub(crate) fn pci_excluded(bdf: &str, policy: &PowerPolicy) -> bool {
+    let display = dgpu_display_bdfs();
+    if display.iter().any(|d| {
+        if bdf == d {
+            return true;
+        }
+        d.rsplit_once('.')
+            .map(|(slot, _)| bdf.starts_with(&format!("{slot}.")))
+            .unwrap_or(false)
+    }) {
         return true;
     }
     let bdf_l = bdf.to_ascii_lowercase();
@@ -448,6 +478,21 @@ fn pci_excluded(bdf: &str, policy: &PowerPolicy) -> bool {
         .pci_exclude
         .iter()
         .any(|ex| !ex.is_empty() && (bdf_l == *ex || bdf_l.starts_with(&format!("{ex}."))))
+}
+
+/// Ensure non-display dGPU sibling functions (e.g. NVIDIA HDMI audio `.1`)
+/// are always set to runtime-PM `auto` so they never hold the dGPU active and
+/// block RTD3 / `gigamate-dgpu-gate`.
+pub fn ensure_dgpu_siblings_auto() {
+    let siblings = dgpu_sibling_power_control_paths();
+    if !siblings.is_empty() {
+        let _ = write_all(&siblings, "auto");
+    }
+}
+
+fn apply_pci_runtime_pm(value: &str, policy: &PowerPolicy) -> Result<(), KnobError> {
+    ensure_dgpu_siblings_auto();
+    write_all(&pci_power_control_paths(policy), value)
 }
 
 fn pci_power_control_paths(policy: &PowerPolicy) -> Vec<PathBuf> {
@@ -470,7 +515,7 @@ fn pci_power_control_paths(policy: &PowerPolicy) -> Vec<PathBuf> {
     out
 }
 
-fn usb_excluded(vid: &str, pid: &str, policy: &PowerPolicy) -> bool {
+pub(crate) fn usb_excluded(vid: &str, pid: &str, policy: &PowerPolicy) -> bool {
     let vid = vid.trim_start_matches("0x").to_ascii_lowercase();
     let pid = pid.trim_start_matches("0x").to_ascii_lowercase();
     // Gigabyte keyboard/RGB devices must never autosuspend.
@@ -484,7 +529,7 @@ fn usb_excluded(vid: &str, pid: &str, policy: &PowerPolicy) -> bool {
         .any(|ex| ex == &vid || ex == &pair)
 }
 
-fn usb_device_has_hid_interface(dev_name: &str) -> bool {
+pub(crate) fn usb_device_has_hid_interface(dev_name: &str) -> bool {
     let Ok(entries) = std::fs::read_dir("/sys/bus/usb/devices") else {
         return false;
     };
@@ -555,7 +600,7 @@ pub fn apply(knob: &str, value: &str, policy: &PowerPolicy) -> Result<(), KnobEr
         "cpu_max_freq" => apply_cpu_max_freq(value),
         "wifi_ps" => apply_wifi_ps(value),
         "pcie_aspm" => apply_aspm(value),
-        "pci_runtime_pm" => write_all(&pci_power_control_paths(policy), value),
+        "pci_runtime_pm" => apply_pci_runtime_pm(value, policy),
         "usb_autosuspend" => write_all(&usb_power_control_paths(policy), value),
         "audio_ps" => write_all(&audio_paths(), value),
         "kernel_vm" => apply_kernel_vm(value),
@@ -765,15 +810,33 @@ pub fn probe_capabilities(policy: &PowerPolicy) -> JsonValue {
     let boost_supported = Path::new("/sys/devices/system/cpu/cpufreq/boost").exists()
         || Path::new("/sys/devices/system/cpu/intel_pstate/no_turbo").exists();
     let aspm_tokens = tokens(read_trim(aspm_path()));
+    let raw_epp = tokens(cpu0_cpufreq("energy_performance_available_preferences"));
+    // Present the 4 standard, writable EPP presets in quiet→fast order.
+    // Excludes `custom` (read-only status token, EINVAL on write), `default`
+    // (redundant BIOS reset), and `dynamic` (unpredictable inside fixed profiles).
+    const STANDARD_EPP: [&str; 4] = [
+        "power",
+        "balance_power",
+        "balance_performance",
+        "performance",
+    ];
+    let epp_tokens: Vec<String> = STANDARD_EPP
+        .iter()
+        .filter(|p| raw_epp.iter().any(|r| r == *p))
+        .map(|p| (*p).to_string())
+        .collect();
+    let epp_tokens = if epp_tokens.is_empty() {
+        raw_epp
+            .into_iter()
+            .filter(|t| t != "custom" && t != "default")
+            .collect()
+    } else {
+        epp_tokens
+    };
     JsonValue::obj(vec![
         (
             "available_epp",
-            JsonValue::Array(
-                tokens(cpu0_cpufreq("energy_performance_available_preferences"))
-                    .into_iter()
-                    .map(JsonValue::Str)
-                    .collect(),
-            ),
+            JsonValue::Array(epp_tokens.into_iter().map(JsonValue::Str).collect()),
         ),
         (
             "available_governors",

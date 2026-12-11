@@ -17,7 +17,7 @@ use zbus::object_server::SignalContext;
 use zbus::zvariant::{OwnedValue, Value};
 
 use crate::drift::{scan_static_conflicts, StaticConflict, DriftTracker};
-use crate::idle_diag::read_idle_diag;
+use crate::idle_diag::{read_idle_diag, CpuIdleSnapshot};
 use crate::knobs::{self, KNOBS};
 use crate::policy::{ppd_name_for_id, profile_id_for_ppd, PowerPolicy, PROFILES};
 
@@ -71,6 +71,7 @@ pub struct Engine {
     last_reconcile_unix: i64,
     last_reason: String,
     last_static_scan: Option<Instant>,
+    prev_cpuidle: Option<CpuIdleSnapshot>,
 }
 
 impl Engine {
@@ -95,9 +96,10 @@ impl Engine {
             last_reconcile_unix: 0,
             last_reason: "init".into(),
             last_static_scan: None,
+            prev_cpuidle: None,
         };
         engine.refresh_readonly();
-        engine.idle_diag = read_idle_diag();
+        engine.idle_diag = read_idle_diag(&engine.policy, &mut engine.prev_cpuidle);
         engine.static_conflicts = scan_static_conflicts();
         engine.last_static_scan = Some(Instant::now());
         engine.refresh_status();
@@ -123,13 +125,19 @@ impl Engine {
         self.last_reason = reason.to_string();
         self.last_reconcile_unix = unix_now();
         if self.policy.enabled {
+            knobs::ensure_dgpu_siblings_auto();
+            let planned = matches!(
+                reason,
+                "startup" | "resume" | "apply_policy" | "profile_change" | "reapply"
+            );
             for (knob, _) in KNOBS {
                 let desired = knobs::desired(&self.policy, self.ac_online, knob);
                 let observed = knobs::read(knob, &self.policy);
                 let policy = &self.policy;
-                self.tracker.evaluate(knob, &desired, observed, policy, |value| {
-                    knobs::apply(knob, value, policy)
-                });
+                self.tracker
+                    .evaluate(knob, &desired, observed, policy, planned, |value| {
+                        knobs::apply(knob, value, policy)
+                    });
             }
         } else {
             self.refresh_readonly();
@@ -143,7 +151,7 @@ impl Engine {
             self.static_conflicts = scan_static_conflicts();
             self.last_static_scan = Some(now);
         }
-        self.idle_diag = read_idle_diag();
+        self.idle_diag = read_idle_diag(&self.policy, &mut self.prev_cpuidle);
         self.refresh_status();
     }
 
@@ -234,7 +242,7 @@ impl Engine {
         }
     }
 
-    fn refresh_status(&mut self) {
+    pub fn refresh_status(&mut self) {
         let rendered = self.build_status_json().render();
         if rendered != self.last_status_json {
             self.last_status_json = rendered;

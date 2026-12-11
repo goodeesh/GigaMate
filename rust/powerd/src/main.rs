@@ -96,7 +96,11 @@ fn run_daemon() -> Result<(), Box<dyn std::error::Error>> {
                     },
                 );
             }
-            engine.lock().unwrap_or_else(|p| p.into_inner()).ppd_owned = true;
+            {
+                let mut e = engine.lock().unwrap_or_else(|p| p.into_inner());
+                e.ppd_owned = true;
+                e.refresh_status();
+            }
         }
     } else if want_ppd {
         eprintln!(
@@ -201,7 +205,11 @@ fn run_daemon() -> Result<(), Box<dyn std::error::Error>> {
                             },
                         );
                     }
-                    engine.lock().unwrap_or_else(|p| p.into_inner()).ppd_owned = true;
+                    {
+                let mut e = engine.lock().unwrap_or_else(|p| p.into_inner());
+                e.ppd_owned = true;
+                e.refresh_status();
+            }
                 }
             } else if !want && owned {
                 release_bus_name(&conn, PPD_DEST);

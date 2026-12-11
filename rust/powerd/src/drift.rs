@@ -221,7 +221,25 @@ pub fn attribute_conflict(knob: &str) -> String {
                 continue;
             }
             if let Ok(text) = std::fs::read_to_string(&path) {
-                if text.contains(fragment) {
+                let matches_rule = text.lines().any(|raw| {
+                    let line = raw.trim();
+                    if line.is_empty() || line.starts_with('#') || !line.contains(fragment) {
+                        return false;
+                    }
+                    match knob {
+                        // Don't blame USB-only rules (e.g. 51-xow-power.rules) for PCI runtime PM.
+                        "pci_runtime_pm" => !line.contains("SUBSYSTEM==\"usb\""),
+                        // Don't blame PCI-only rules or single-device VID/PID USB keep-awake rules
+                        // for global USB autosuspend drift.
+                        "usb_autosuspend" => {
+                            !line.contains("SUBSYSTEM==\"pci\"")
+                                && !line.contains("ATTR{idVendor}")
+                                && !line.contains("ATTRS{idVendor}")
+                        }
+                        _ => true,
+                    }
+                });
+                if matches_rule {
                     actors.push(format!(
                         "udev rule {}",
                         path.file_name().and_then(|n| n.to_str()).unwrap_or("?")
@@ -336,6 +354,7 @@ impl DriftTracker {
         desired: &str,
         observed: Result<String, KnobError>,
         policy: &PowerPolicy,
+        planned: bool,
         apply: impl FnOnce(&str) -> Result<(), KnobError>,
     ) -> KnobStatus {
         let now = Instant::now();
@@ -414,10 +433,17 @@ impl DriftTracker {
                 match recheck {
                     Ok(after) if knobs::matches(knob, &after, desired) => {
                         status.observed = after;
-                        status.state = KnobState::Healed;
-                        status.suspected_actor = attribute_conflict(knob);
-                        status.remediation_hint = default_hint(knob).to_string();
-                        self.healed_at.insert(knob.to_string(), now);
+                        if planned {
+                            status.state = KnobState::Ok;
+                            status.suspected_actor.clear();
+                            status.remediation_hint.clear();
+                            self.healed_at.remove(knob);
+                        } else {
+                            status.state = KnobState::Healed;
+                            status.suspected_actor = attribute_conflict(knob);
+                            status.remediation_hint = default_hint(knob).to_string();
+                            self.healed_at.insert(knob.to_string(), now);
+                        }
                     }
                     Ok(after) => {
                         status.observed = after;

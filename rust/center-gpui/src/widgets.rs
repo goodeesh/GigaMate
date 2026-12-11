@@ -17,6 +17,7 @@ use crate::Palette;
 /// Kit Switch row: label + sub left, switch right. `apply` receives the
 /// switch's requested state (no read-modify-write in handlers).
 #[allow(clippy::too_many_arguments)] // one row = one call; bundling hurts readability
+#[allow(dead_code)]
 pub fn toggle_row(
     id: impl Into<ElementId>,
     label: String,
