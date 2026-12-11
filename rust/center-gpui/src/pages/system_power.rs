@@ -2089,13 +2089,7 @@ impl CenterApp {
                 .flex_wrap()
                 .justify_end()
                 .items_center()
-                .gap_2()
-                .child(
-                    div()
-                        .text_size(px(12.0))
-                        .text_color(rgb(t.text_primary))
-                        .child(value),
-                );
+                .gap_2();
             if label == "Deepest C-state" {
                 if let Some(verdict) = &s.cstate_verdict {
                     let vtone = match s.cstate_verdict_tone.as_str() {
@@ -2106,6 +2100,12 @@ impl CenterApp {
                     right = right.child(ui::status_pill(verdict.clone(), vtone, &t));
                 }
             }
+            right = right.child(
+                div()
+                    .text_size(px(12.0))
+                    .text_color(rgb(t.text_primary))
+                    .child(value),
+            );
             glob = glob.child(
                 div()
                     .flex()
