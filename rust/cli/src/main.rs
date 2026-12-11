@@ -302,20 +302,6 @@ fn print_power_status(resp: &str) {
                 engine.get_str("active_profile").unwrap_or("?"),
                 engine.get_i64("active_profile_id").unwrap_or(-1)
             );
-            if let Some(id) = engine.get_i64("active_profile_id") {
-                let split = v
-                    .get("config")
-                    .and_then(|c| c.get("profiles"))
-                    .and_then(|p| p.get(&id.to_string()))
-                    .and_then(|e| e.get_bool("split_ac_dc"));
-                println!(
-                    "  Active profile AC/DC split: {}",
-                    match split {
-                        Some(true) => "separate AC/battery tuning",
-                        _ => "common tuning",
-                    }
-                );
-            }
             if let Some(knobs) = engine.get_array("knobs") {
                 println!(
                     "  {:<34} {:<16} {:<16} {:<10} Suspected actor",

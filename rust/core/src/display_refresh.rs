@@ -1,8 +1,7 @@
 //! Per-profile internal display refresh-rate controller (KDE/GNOME Wayland).
 //!
 //! Applies the active ACPI profile's `display_hz` (from
-//! `system_power.profiles.<id>.{common,ac,battery}` respecting
-//! `split_ac_dc`, falling back to the legacy flat
+//! `system_power.profiles.<id>.common`, falling back to the legacy flat
 //! `system_power.display.{ac_hz,battery_hz}`) to the internal panel (`eDP-*`)
 //! on profile/power-source changes. The internal panel's real modes are
 //! probed read-only on startup and on demand — even when the feature is
@@ -42,10 +41,7 @@ impl Backend {
 /// Per-profile display intent parsed from `system_power.profiles.<id>`.
 #[derive(Clone, Debug, Default, PartialEq)]
 struct ProfileDisplay {
-    split_ac_dc: bool,
     common: Option<u32>,
-    ac: Option<u32>,
-    battery: Option<u32>,
 }
 
 pub struct DisplayRefresh {
@@ -126,10 +122,7 @@ fn parse_profile_display(cfg: &JsonValue) -> HashMap<String, ProfileDisplay> {
         out.insert(
             id.clone(),
             ProfileDisplay {
-                split_ac_dc: entry.get_bool("split_ac_dc").unwrap_or(false),
                 common: hz_of(entry.get("common").and_then(|c| c.get("display_hz"))),
-                ac: hz_of(entry.get("ac").and_then(|c| c.get("display_hz"))),
-                battery: hz_of(entry.get("battery").and_then(|c| c.get("display_hz"))),
             },
         );
     }
@@ -194,13 +187,8 @@ impl DisplayRefresh {
     /// to the legacy flat fields when the profile sets none.
     pub fn desired_for(&self, ac: bool) -> Option<u32> {
         if let Some(p) = self.profiles.get(&self.active_profile_id.to_string()) {
-            let v = if p.split_ac_dc {
-                if ac { p.ac } else { p.battery }
-            } else {
-                p.common
-            };
-            if v.is_some() {
-                return v;
+            if p.common.is_some() {
+                return p.common;
             }
         }
         if ac { self.ac_hz } else { self.battery_hz }

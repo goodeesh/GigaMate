@@ -1432,34 +1432,6 @@ impl CenterApp {
                     )),
                 );
             }
-        } else if s
-            .power_info
-            .get_bool("tlp_handoff_installed")
-            .unwrap_or(false)
-            || s.power_info.get_bool("has_user_backup").unwrap_or(false)
-        {
-            let busy = s.busy.clone();
-            ac = ac.child(
-                div().flex().flex_row().child(ui::action_button(
-                    "btn-restore",
-                    if busy.as_deref() == Some("restore") {
-                        "Working…"
-                    } else {
-                        "Restore Paused Power Managers"
-                    },
-                    ButtonVariant::Secondary,
-                    busy.is_some(),
-                    &t,
-                    cx.listener(move |this, _e: &ClickEvent, _window, cx| {
-                        if this.automation.busy.is_some() {
-                            return;
-                        }
-                        this.automation.busy = Some("restore".to_string());
-                        cx.notify();
-                        AutomationState::restore_handoff_job(cx);
-                    }),
-                )),
-            );
         }
 
         if !s.action_status.is_empty() {
@@ -1543,40 +1515,8 @@ impl CenterApp {
             ac = ac.child(switch_sub);
         }
 
-        {
-            let locked = is_switch;
-            let on = if locked {
-                true
-            } else {
-                s.config.get_bool("sync_system_power").unwrap_or(false)
-            };
-            ac = ac.child(ui::divider(&t)).child(toggle_row_ctx(
-                "sync-power",
-                "Synchronize system power profile with fan profile".to_string(),
-                if locked {
-                    "Always active in GigaMate-Driven mode.".to_string()
-                } else {
-                    "Aligns Linux power-profiles-daemon and NVIDIA/AMD Dynamic Boost with your active fan mode.".to_string()
-                },
-                on,
-                !locked,
-                p,
-                cx,
-                move |this, on, cx| {
-                    if this.automation.ac_mode == "switch" {
-                        return;
-                    }
-                    set_cfg_key(&mut this.automation.config, "sync_system_power", JsonValue::Bool(on));
-                    Self::automation_patch_bg(
-                        cx,
-                        vec![("sync_system_power".to_string(), JsonValue::Bool(on))],
-                    );
-                },
-            ));
-        }
-
-        // Efficiency-core preference is per-profile now (System Power →
-        // CPU & Silicon); Automation no longer carries a global battery rule.
+        // Efficiency-core preference and PPD/power-manager ownership controls
+        // live in System Power now.
         col = col.child(ac);
 
         // ── Card 2: ON PROFILE SWITCH ──

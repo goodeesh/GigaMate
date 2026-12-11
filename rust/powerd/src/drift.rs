@@ -115,7 +115,7 @@ fn unix_now() -> i64 {
 
 fn default_hint(knob: &str) -> &'static str {
     match knob {
-        "cpu_epp" | "cpu_governor" | "cpu_boost" | "cpu_max_freq" => {
+        "cpu_epp" | "cpu_governor" | "cpu_boost" => {
             "Another power manager (TLP, PPD, tuned, udev) is rewriting CPU settings. Stop it or click Re-apply."
         }
         "amdgpu_abm" => {

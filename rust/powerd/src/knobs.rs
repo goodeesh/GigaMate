@@ -12,11 +12,10 @@ use gigamate_common::world;
 
 use crate::policy::PowerPolicy;
 
-pub const KNOBS: [(&str, &str); 11] = [
+pub const KNOBS: [(&str, &str); 10] = [
     ("cpu_epp", "CPU Energy Performance Preference"),
     ("cpu_governor", "CPU Frequency Governor"),
     ("cpu_boost", "CPU Turbo / Boost"),
-    ("cpu_max_freq", "CPU Max Frequency Cap"),
     ("wifi_ps", "Wi-Fi Power Save"),
     ("pcie_aspm", "PCIe ASPM Policy"),
     ("pci_runtime_pm", "PCI Runtime PM"),
@@ -145,21 +144,16 @@ fn write_all(paths: &[PathBuf], value: &str) -> Result<(), KnobError> {
 
 /// Wanted value for `knob` given the current power source and policy. The
 /// active ACPI profile is resolved from `policy.active_profile_id` (synced by
-/// `gigamate-core` / PPD requests), including the per-profile `split_ac_dc`
-/// AC/Battery variance. Always recomputed from level state (P1), never from
-/// the last write. Every knob honors its profile config on both power
-/// sources — deciding "only on battery" is the profile's job, not the knob's.
+/// `gigamate-core` / PPD requests). Always recomputed from level state (P1),
+/// never from the last write. Every knob honors its profile config on both
+/// power sources — deciding "only on battery" is the profile's job, not the
+/// knob's.
 pub fn desired(policy: &PowerPolicy, ac: bool, knob: &str) -> String {
     let s = policy.effective_knobs(ac);
     match knob {
         "cpu_epp" => s.cpu_epp,
         "cpu_governor" => s.cpu_governor,
         "cpu_boost" => bool_token(s.cpu_boost),
-        "cpu_max_freq" => {
-            let (min_khz, max_khz) = cpu_freq_bounds_khz();
-            let want = s.cpu_max_freq_khz.filter(|v| *v > 0).unwrap_or(max_khz);
-            want.clamp(min_khz, max_khz.max(min_khz)).to_string()
-        }
         "wifi_ps" => bool_token(s.wifi_ps),
         "pcie_aspm" => s.pcie_aspm,
         "pci_runtime_pm" => {
@@ -270,7 +264,6 @@ pub fn read(knob: &str, policy: &PowerPolicy) -> Result<String, KnobError> {
         "cpu_epp" => read_uniform(&cpu_paths("energy_performance_preference")),
         "cpu_governor" => read_uniform(&cpu_paths("scaling_governor")),
         "cpu_boost" => read_cpu_boost(),
-        "cpu_max_freq" => read_cpu_max_freq(),
         "wifi_ps" => read_wifi_ps(),
         "pcie_aspm" => read_aspm(),
         "pci_runtime_pm" => read_aggregate(&pci_power_control_paths(policy)),
@@ -597,7 +590,6 @@ pub fn apply(knob: &str, value: &str, policy: &PowerPolicy) -> Result<(), KnobEr
         "cpu_epp" => apply_cpu_epp(value),
         "cpu_governor" => write_all(&cpu_paths("scaling_governor"), value),
         "cpu_boost" => apply_cpu_boost(value),
-        "cpu_max_freq" => apply_cpu_max_freq(value),
         "wifi_ps" => apply_wifi_ps(value),
         "pcie_aspm" => apply_aspm(value),
         "pci_runtime_pm" => apply_pci_runtime_pm(value, policy),
@@ -712,68 +704,6 @@ fn apply_kernel_vm(value: &str) -> Result<(), KnobError> {
         return Err(KnobError::Unsupported("procfs sysctls unavailable".into()));
     }
     Ok(())
-}
-
-fn apply_cpu_max_freq(value: &str) -> Result<(), KnobError> {
-    let parsed: u32 = value
-        .trim()
-        .parse()
-        .map_err(|_| KnobError::Io(format!("invalid cpu_max_freq value '{value}'")))?;
-    let (min_khz, max_khz) = cpu_freq_bounds_khz();
-    // `0` / out-of-range means hardware max; otherwise clamp into range so a
-    // stale stored cap can never exceed what this CPU advertises.
-    let clamped = if parsed == 0 {
-        max_khz
-    } else {
-        parsed.clamp(min_khz, max_khz.max(min_khz))
-    };
-    let paths = cpu_paths("scaling_max_freq");
-    if paths.is_empty() {
-        return Err(KnobError::Unsupported("interface not present".into()));
-    }
-    // Per-core hardware maxima can differ (e.g. 4.85 vs 5.09 GHz); each core
-    // must be capped to the smaller of the requested ceiling and its own max,
-    // otherwise the kernel clamps and the aggregate read never matches.
-    let own_max = |path: &Path| -> u32 {
-        read_trim(&path.with_file_name("cpuinfo_max_freq"))
-            .and_then(|v| v.parse::<u32>().ok())
-            .filter(|v| *v > 0)
-            .unwrap_or(max_khz)
-    };
-    let mut written = 0usize;
-    for path in &paths {
-        let want = clamped.min(own_max(path));
-        match write_sysfs(path, &want.to_string()) {
-            Ok(()) => written += 1,
-            Err(KnobError::Unsupported(_)) => continue,
-            Err(e) => return Err(e),
-        }
-    }
-    if written == 0 {
-        return Err(KnobError::Unsupported("no writable interface".into()));
-    }
-    Ok(())
-}
-
-/// Effective frequency ceiling: the highest `scaling_max_freq` among online
-/// CPUs. Per-core maxima legitimately differ, so a uniform read would report
-/// `"mixed"` on healthy hardware; the least-throttled core is what shows
-/// whether the requested cap is actually applied (an external actor resetting
-/// the cap raises this value).
-fn read_cpu_max_freq() -> Result<String, KnobError> {
-    let paths = cpu_paths("scaling_max_freq");
-    if paths.is_empty() {
-        return Err(KnobError::Unsupported("interface not present".into()));
-    }
-    let mut best: Option<u32> = None;
-    for path in &paths {
-        let Some(v) = read_trim(path).and_then(|v| v.parse::<u32>().ok()) else {
-            continue;
-        };
-        best = Some(best.map_or(v, |b| b.max(v)));
-    }
-    best.map(|v| v.to_string())
-        .ok_or_else(|| KnobError::Unsupported("interface not readable".into()))
 }
 
 // ─────────────────────────────────────────────── capabilities ──

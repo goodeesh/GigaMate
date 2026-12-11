@@ -59,7 +59,6 @@ pub struct CenterApp {
     pub rgb_brightness_slider: Entity<SliderState>,
     pub rgb_hex_input: Entity<InputState>,
     pub sp_vidpid_input: Entity<InputState>,
-    pub sp_freq_slider: Entity<SliderState>,
     pub cpu_unified_slider: Entity<SliderState>,
     pub cpu_stapm_slider: Entity<SliderState>,
     pub cpu_slow_slider: Entity<SliderState>,
@@ -75,7 +74,6 @@ pub struct CenterApp {
     pub app_picker_custom_input: Entity<InputState>,
     pub lights_off_start_select: Entity<SelectState<Vec<SharedString>>>,
     pub lights_off_end_select: Entity<SelectState<Vec<SharedString>>>,
-    pub gpu_cpu_profile_select: Entity<SelectState<Vec<String>>>,
     pub auto_ac_profile_select: Entity<SelectState<Vec<String>>>,
     pub auto_bat_profile_select: Entity<SelectState<Vec<String>>>,
     pub auto_game_profile_select: Entity<SelectState<Vec<String>>>,
@@ -192,33 +190,6 @@ impl CenterApp {
             if matches!(event, InputEvent::PressEnter { .. }) {
                 let raw = input.read(cx).value().to_string();
                 this.add_system_power_usb_exclude(raw, cx);
-            }
-        })
-        .detach();
-
-        let sp_freq_slider = cx.new(|_| {
-            SliderState::new()
-                .min(0.0)
-                .max(1000.0)
-                .step(1.0)
-                .default_value(1000.0)
-        });
-        cx.subscribe(&sp_freq_slider, |this, _slider, event: &SliderEvent, cx| {
-            if this.syncing_sliders {
-                return;
-            }
-            match event {
-                SliderEvent::Change(SliderValue::Single(v)) => {
-                    let khz = this.system_power.freq_from_pct(*v);
-                    this.system_power.freq_draft_khz = Some(khz);
-                    cx.notify();
-                }
-                SliderEvent::Release(SliderValue::Single(v)) => {
-                    let khz = this.system_power.freq_from_pct(*v);
-                    this.system_power.freq_draft_khz = Some(khz);
-                    this.apply_system_power_freq(cx);
-                }
-                _ => {}
             }
         })
         .detach();
@@ -489,26 +460,6 @@ impl CenterApp {
             "Performance".into(),
             "Gaming".into(),
         ];
-        let gpu_cpu_profile_select = cx.new(|cx| {
-            SelectState::new(default_profiles.clone(), None, window, cx)
-        });
-        cx.subscribe(
-            &gpu_cpu_profile_select,
-            |this, _sel, event: &SelectEvent<Vec<String>>, cx| {
-                if this.syncing_sliders {
-                    return;
-                }
-                if let SelectEvent::Confirm(Some(val)) = event {
-                    if let Some(idx) = this.gpu.cpu_profiles.iter().position(|(_, n)| n == val) {
-                        this.gpu.select_cpu_profile(idx);
-                        this.sliders_dirty = true;
-                        cx.notify();
-                    }
-                }
-            },
-        )
-        .detach();
-
         let auto_ac_profile_select = cx.new(|cx| {
             SelectState::new(default_profiles.clone(), None, window, cx)
         });
@@ -632,7 +583,6 @@ impl CenterApp {
             rgb_brightness_slider,
             rgb_hex_input,
             sp_vidpid_input,
-            sp_freq_slider,
             cpu_unified_slider,
             cpu_stapm_slider,
             cpu_slow_slider,
@@ -648,7 +598,6 @@ impl CenterApp {
             app_picker_custom_input,
             lights_off_start_select,
             lights_off_end_select,
-            gpu_cpu_profile_select,
             auto_ac_profile_select,
             auto_bat_profile_select,
             auto_game_profile_select,
@@ -694,8 +643,8 @@ impl CenterApp {
         self.syncing_sliders = prev;
     }
 
-    /// Synchronize all slider/input entities across Battery, RGB, and CPU & GPU
-    /// pages with their loaded state. Called only when `sliders_dirty` is set.
+    /// Synchronize all slider/input entities across Battery, RGB, System Power,
+    /// and GPU pages with their loaded state. Called only when `sliders_dirty` is set.
     fn sync_all_sliders(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.syncing_sliders = true;
         let bat_val = self.battery.slider_val.clamp(40, 100) as f32;
@@ -707,9 +656,6 @@ impl CenterApp {
         let rgb_hex = pages::rgb::effective_hex(&self.rgb.config);
         self.rgb_hex_input
             .update(cx, |inp, cx| inp.set_value(rgb_hex, window, cx));
-        let freq_val = self.system_power.freq_slider_pct();
-        self.sp_freq_slider
-            .update(cx, |s, cx| s.set_value(freq_val, window, cx));
         let (sh, sm) = self.automation.lights_time("lights_off_start", "23:00");
         let start_slot = SharedString::from(format!("{sh:02}:{:02}", if sm < 30 { 0 } else { 30 }));
         self.lights_off_start_select
@@ -718,13 +664,6 @@ impl CenterApp {
         let end_slot = SharedString::from(format!("{eh:02}:{:02}", if em < 30 { 0 } else { 30 }));
         self.lights_off_end_select
             .update(cx, |sel, cx| sel.set_selected_value(&end_slot, window, cx));
-
-        let cpu_prof_items = self.gpu.cpu_profile_names();
-        let cpu_prof_val = self.gpu.cpu_profile_name();
-        self.gpu_cpu_profile_select.update(cx, |sel, cx| {
-            sel.set_items(cpu_prof_items, window, cx);
-            sel.set_selected_value(&cpu_prof_val, window, cx);
-        });
 
         let ac_items: Vec<String> = self
             .automation

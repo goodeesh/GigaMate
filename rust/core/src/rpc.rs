@@ -541,8 +541,7 @@ fn system_power_merged(rt: &mut Runtime) -> JsonValue {
             "native_engine".to_string(),
             engine.unwrap_or(JsonValue::Null),
         ));
-        pairs.push(("display_refresh".to_string(), display.clone()));
-        pairs.push(("display".to_string(), display));
+        pairs.push(("display_refresh".to_string(), display));
         pairs.push(("config".to_string(), config));
         pairs.push(("cpu_power_profiles".to_string(), cpu_power_profiles));
         pairs.push((

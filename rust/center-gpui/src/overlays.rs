@@ -222,7 +222,6 @@ pub struct DesktopAppPickerState {
 pub enum ConfirmAction {
     GpuGateDisclaimer { target_mode: String },
     UsbcDisclaimer,
-    AutomationHandoff,
     SettingsAcpiPg00Fix,
 }
 
@@ -513,9 +512,6 @@ impl CenterApp {
                                 }
                                 Some(ConfirmAction::UsbcDisclaimer) => {
                                     this.confirm_usbc_disclaimer(cx);
-                                }
-                                Some(ConfirmAction::AutomationHandoff) => {
-                                    this.confirm_automation_handoff(cx);
                                 }
                                 Some(ConfirmAction::SettingsAcpiPg00Fix) => {
                                     this.confirm_settings_acpi_pg00_fix(cx);

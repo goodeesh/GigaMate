@@ -91,8 +91,6 @@ pub struct SystemPowerState {
     // capabilities (hardware-probed by gigamate-powerd)
     pub available_epp: Vec<String>,
     pub available_governors: Vec<String>,
-    pub cpu_min_khz: u32,
-    pub cpu_max_khz: u32,
     pub boost_supported: bool,
     pub available_aspm: Vec<String>,
     pub abm_supported: bool,
@@ -108,7 +106,6 @@ pub struct SystemPowerState {
     // deep idle
     pub s0ix_supported: bool,
     pub s2idle_available: bool,
-    pub last_sleep_ms: Option<i64>,
     pub suspend_success_count: i64,
     pub deepest_cstate: Option<String>,
     pub pc_cstate_pct: Option<f64>,
@@ -118,9 +115,8 @@ pub struct SystemPowerState {
     pub cstate_verdict_tone: String,
     // editing state
     pub editing_profile: Option<String>,
-    pub editing_ac: bool,
+    pub has_paused_managers: bool,
     pub confirm_takeover: bool,
-    pub freq_draft_khz: Option<u32>,
     pub load_error: Option<String>,
     pub busy: bool,
     pub feedback: Option<(String, bool)>,
@@ -155,8 +151,6 @@ impl SystemPowerState {
             engine_policy: JsonValue::Object(vec![]),
             available_epp: Vec::new(),
             available_governors: Vec::new(),
-            cpu_min_khz: 0,
-            cpu_max_khz: 0,
             boost_supported: false,
             available_aspm: Vec::new(),
             abm_supported: false,
@@ -170,7 +164,6 @@ impl SystemPowerState {
             display_error: None,
             s0ix_supported: false,
             s2idle_available: false,
-            last_sleep_ms: None,
             suspend_success_count: 0,
             deepest_cstate: None,
             pc_cstate_pct: None,
@@ -179,9 +172,8 @@ impl SystemPowerState {
             cstate_verdict: None,
             cstate_verdict_tone: "neutral".into(),
             editing_profile: None,
-            editing_ac: true,
+            has_paused_managers: false,
             confirm_takeover: false,
-            freq_draft_khz: None,
             load_error: None,
             busy: false,
             feedback: None,
@@ -270,8 +262,6 @@ impl SystemPowerState {
                     self.available_epp = list("available_epp");
                     self.available_governors = list("available_governors");
                     self.available_aspm = list("available_aspm");
-                    self.cpu_min_khz = caps.get_i64("cpu_min_freq_khz").unwrap_or(0).max(0) as u32;
-                    self.cpu_max_khz = caps.get_i64("cpu_max_freq_khz").unwrap_or(0).max(0) as u32;
                     self.boost_supported = caps.get_bool("boost_supported").unwrap_or(false);
                     self.abm_supported = caps.get_bool("amdgpu_abm_supported").unwrap_or(false);
                     self.usb_devices = caps
@@ -295,6 +285,8 @@ impl SystemPowerState {
                 }
             }
         }
+        self.has_paused_managers = v.get_bool("tlp_handoff_installed").unwrap_or(false)
+            || v.get_bool("has_user_backup").unwrap_or(false);
         self.conflict_count += self.static_conflicts.len();
 
         // Merged status carries the persisted system_power intent; fold it
@@ -336,7 +328,6 @@ impl SystemPowerState {
         if let Some(i) = idle_obj {
             self.s0ix_supported = i.get_bool("s0ix_supported").unwrap_or(false);
             self.s2idle_available = i.get_bool("s2idle_available").unwrap_or(false);
-            self.last_sleep_ms = i.get_i64("last_s0ix_residency_ms");
             self.suspend_success_count = i.get_i64("suspend_success_count").unwrap_or(0);
             self.deepest_cstate = i.get_str("deepest_cstate").map(str::to_string);
             self.cstate_verdict = i.get_str("cstate_verdict").map(str::to_string);
@@ -383,60 +374,23 @@ impl SystemPowerState {
             .unwrap_or(self.active_profile_id)
     }
 
-    fn split_ac_dc(&self, profile_id: i64) -> bool {
-        let key = profile_id.to_string();
-        cfg_path(&self.config, &["system_power", "profiles", &key, "split_ac_dc"])
-            .and_then(|v| match v {
-                JsonValue::Bool(b) => Some(*b),
-                _ => None,
-            })
-            .or_else(|| {
-                cfg_path(&self.engine_policy, &["profiles", &key, "split_ac_dc"])
-                    .and_then(|v| match v {
-                        JsonValue::Bool(b) => Some(*b),
-                        _ => None,
-                    })
-            })
-            .unwrap_or(false)
-    }
-
-    /// Config slot for the editing profile/sub-state.
-    pub fn editing_slot(&self) -> (String, String) {
-        let id = self.editing_id();
-        let slot = if self.split_ac_dc(id) {
-            if self.editing_ac { "ac" } else { "battery" }
-        } else {
-            "common"
-        };
-        (id.to_string(), slot.to_string())
-    }
-
-    fn slot_for(&self, profile_id: i64, ac_sub: bool) -> String {
-        if self.split_ac_dc(profile_id) {
-            if ac_sub { "ac" } else { "battery" }.to_string()
-        } else {
-            "common".to_string()
-        }
-    }
-
     /// Raw stored knob value: user config wins, then the daemon's effective
     /// policy, then the per-profile default mirroring `powerd`.
-    fn knob_json(&self, profile_id: i64, ac_sub: bool, key: &str) -> Option<JsonValue> {
+    fn knob_json(&self, profile_id: i64, key: &str) -> Option<JsonValue> {
         let key_s = profile_id.to_string();
-        let slot = self.slot_for(profile_id, ac_sub);
         cfg_path(
             &self.config,
-            &["system_power", "profiles", &key_s, &slot, key],
+            &["system_power", "profiles", &key_s, "common", key],
         )
         .cloned()
         .or_else(|| {
-            cfg_path(&self.engine_policy, &["profiles", &key_s, &slot, key]).cloned()
+            cfg_path(&self.engine_policy, &["profiles", &key_s, "common", key]).cloned()
         })
         .or_else(|| default_knob(profile_id, key))
     }
 
-    fn knob_str(&self, profile_id: i64, ac_sub: bool, key: &str) -> Option<String> {
-        match self.knob_json(profile_id, ac_sub, key)? {
+    fn knob_str(&self, profile_id: i64, key: &str) -> Option<String> {
+        match self.knob_json(profile_id, key)? {
             JsonValue::Str(s) => Some(s),
             JsonValue::Int(n) => Some(n.to_string()),
             JsonValue::Bool(b) => Some(if b { "on".into() } else { "off".into() }),
@@ -444,8 +398,8 @@ impl SystemPowerState {
         }
     }
 
-    fn knob_bool(&self, profile_id: i64, ac_sub: bool, key: &str) -> bool {
-        match self.knob_json(profile_id, ac_sub, key) {
+    fn knob_bool(&self, profile_id: i64, key: &str) -> bool {
+        match self.knob_json(profile_id, key) {
             Some(JsonValue::Bool(b)) => b,
             Some(JsonValue::Str(s)) => s == "on" || s == "true" || s == "1",
             Some(JsonValue::Int(n)) => n != 0,
@@ -453,12 +407,11 @@ impl SystemPowerState {
         }
     }
 
-    fn display_hz(&self, profile_id: i64, ac_sub: bool) -> Option<i64> {
+    fn display_hz(&self, profile_id: i64) -> Option<i64> {
         let key_s = profile_id.to_string();
-        let slot = self.slot_for(profile_id, ac_sub);
         cfg_path(
             &self.config,
-            &["system_power", "profiles", &key_s, &slot, "display_hz"],
+            &["system_power", "profiles", &key_s, "common", "display_hz"],
         )
         .and_then(|v| match v {
             JsonValue::Int(n) if *n > 0 => Some(*n),
@@ -488,58 +441,6 @@ impl SystemPowerState {
             _ => Vec::new(),
         }
     }
-
-    /// Slider position (kHz) for the editing profile's frequency cap.
-    pub fn freq_slider_value(&self) -> f32 {
-        if let Some(d) = self.freq_draft_khz {
-            return (d.min(6_000_000) as f32).max(0.0);
-        }
-        let (id, slot) = self.editing_slot();
-        let stored = cfg_path(
-            &self.config,
-            &["system_power", "profiles", &id, &slot, "cpu_max_freq_khz"],
-        )
-        .and_then(|v| match v {
-            JsonValue::Int(n) if *n > 0 => Some(*n as u32),
-            _ => None,
-        })
-        .or_else(|| {
-            cfg_path(&self.engine_policy, &["profiles", &id, &slot, "cpu_max_freq_khz"])
-                .and_then(|v| match v {
-                    JsonValue::Int(n) if *n > 0 => Some(*n as u32),
-                    _ => None,
-                })
-        });
-        let want = stored.unwrap_or(self.cpu_max_khz);
-        ((want.min(6_000_000)) as f32).max(0.0)
-    }
-
-    /// Slider position (0–1000) normalized over the probed hardware range, so
-    /// the track has no dead zones.
-    pub fn freq_slider_pct(&self) -> f32 {
-        let (min, max) = (self.cpu_min_khz, self.cpu_max_khz);
-        if max <= min {
-            return 1000.0;
-        }
-        let khz = self.freq_slider_value() as u32;
-        let span = (max - min) as f32;
-        (((khz.min(max).saturating_sub(min)) as f32 / span) * 1000.0).clamp(0.0, 1000.0)
-    }
-
-    /// kHz for a normalized slider position (0–1000), rounded to 100 MHz and
-    /// clamped to the probed hardware bounds.
-    pub fn freq_from_pct(&self, pct: f32) -> u32 {
-        let (min, max) = (self.cpu_min_khz, self.cpu_max_khz);
-        if max <= min {
-            return max;
-        }
-        let span = (max - min) as f32;
-        let khz = min as f32 + (pct.clamp(0.0, 1000.0) / 1000.0) * span;
-        let step = 100_000u32;
-        let rounded = ((khz as u32 + step / 2) / step) * step;
-        rounded.clamp(min, max)
-    }
-
 }
 
 /// Per-profile knob defaults mirroring `powerd`'s seeded policy (last
@@ -860,28 +761,42 @@ impl CenterApp {
         );
     }
 
-    /// Apply the frequency-slider draft for the editing profile/slot.
-    pub fn apply_system_power_freq(&mut self, cx: &mut Context<Self>) {
-        let Some(draft) = self.system_power.freq_draft_khz else {
+    fn system_power_restore_managers(&mut self, cx: &mut Context<Self>) {
+        if self.system_power.busy {
             return;
-        };
-        let (id, slot) = self.system_power.editing_slot();
-        let (min, max) = (
-            self.system_power.cpu_min_khz,
-            self.system_power.cpu_max_khz,
+        }
+        self.system_power.busy = true;
+        self.system_power.feedback = Some(("Restoring paused power managers…".into(), true));
+        cx.notify();
+        jobs::run_background(
+            cx,
+            || match ipc::system_power_handoff("restore") {
+                Ok(v) if v.get_bool("ok") == Some(true) => {
+                    let msg = v
+                        .get_str("detail")
+                        .or_else(|| v.get_str("message"))
+                        .unwrap_or("Paused power managers restored.");
+                    format!("ok:{msg}")
+                }
+                Ok(v) => format!(
+                    "err:{}",
+                    v.get_str("error").unwrap_or("restore failed")
+                ),
+                Err(e) => format!("err:Restore failed: {e}"),
+            },
+            |this, cx, out| {
+                this.system_power.busy = false;
+                if let Some(msg) = out.strip_prefix("ok:") {
+                    this.system_power.feedback = Some((msg.to_string(), true));
+                } else {
+                    let msg = out.strip_prefix("err:").unwrap_or(&out);
+                    this.system_power.feedback = Some((msg.to_string(), false));
+                }
+                this.system_power.refresh();
+                this.automation.refresh();
+                cx.notify();
+            },
         );
-        let clamped = if max > 0 {
-            draft.clamp(min, max)
-        } else {
-            draft
-        };
-        let value = if max > 0 && clamped >= max {
-            JsonValue::Null // at hardware max == Unlimited
-        } else {
-            JsonValue::Int(clamped as i64)
-        };
-        self.system_power.freq_draft_khz = None;
-        self.system_power_patch(profile_patch(&id, &slot, "cpu_max_freq_khz", value), cx);
     }
 
     fn set_usb_excluded(&mut self, vid_pid: &str, excluded: bool, cx: &mut Context<Self>) {
@@ -942,17 +857,13 @@ impl CenterApp {
             .find(|(id, _)| *id == editing_id)
             .map(|(_, n)| n.clone())
             .unwrap_or_else(|| format!("Profile {editing_id}"));
-        let split = s.split_ac_dc(editing_id);
-        let ac_sub = s.editing_ac;
-        let slot = s.slot_for(editing_id, ac_sub);
         let id_s = editing_id.to_string();
         let busy = s.busy;
 
         // ── ▸ editing-scope helpers (closures over resolved profile/slot) ──
         let patch_knob = {
             let id_s = id_s.clone();
-            let slot = slot.clone();
-            move |key: &str, value: JsonValue| profile_patch(&id_s, &slot, key, value)
+            move |key: &str, value: JsonValue| profile_patch(&id_s, "common", key, value)
         };
 
         let mut col = div()
@@ -1165,7 +1076,101 @@ impl CenterApp {
                 ));
             }
         }
+        if s.has_paused_managers {
+            let restore_entity = entity.clone();
+            actions = actions.child(ui::action_button(
+                "sp-restore-managers",
+                "Restore Paused Power Managers",
+                ui::ButtonVariant::Secondary,
+                busy,
+                &t,
+                move |_, _, app| {
+                    let _ = restore_entity
+                        .update(app, |this, cx| this.system_power_restore_managers(cx));
+                },
+            ));
+        }
         health = health.child(actions);
+        {
+            let locked = self.automation.ac_mode == "switch";
+            let on = if locked {
+                true
+            } else {
+                s.config.get_bool("sync_system_power").unwrap_or(false)
+            };
+            let sync_entity = entity.clone();
+            health = health.child(ui::divider(&t)).child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .gap_0p5()
+                            .child(
+                                div()
+                                    .text_size(px(13.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(t.text_primary))
+                                    .child("Synchronize system power profile with fan profile"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(rgb(t.text_muted))
+                                    .child(if locked {
+                                        "Always active in GigaMate-Driven AC/Battery mode."
+                                    } else {
+                                        "Aligns Linux power-profiles-daemon and NVIDIA/AMD Dynamic Boost with your active fan mode."
+                                    }),
+                            ),
+                    )
+                    .child(
+                        Switch::new("sp-sync-system-power")
+                            .checked(on)
+                            .disabled(locked || busy)
+                            .on_click(move |checked, _, app| {
+                                let val = *checked;
+                                let _ = sync_entity.update(app, |this, cx| {
+                                    if this.automation.ac_mode == "switch" {
+                                        return;
+                                    }
+                                    if let Some(pairs) = this.system_power.config.as_object_mut() {
+                                        pairs.retain(|(k, _)| k != "sync_system_power");
+                                        pairs.push((
+                                            "sync_system_power".to_string(),
+                                            JsonValue::Bool(val),
+                                        ));
+                                    }
+                                    if let Some(pairs) = this.automation.config.as_object_mut() {
+                                        pairs.retain(|(k, _)| k != "sync_system_power");
+                                        pairs.push((
+                                            "sync_system_power".to_string(),
+                                            JsonValue::Bool(val),
+                                        ));
+                                    }
+                                    cx.notify();
+                                    jobs::run_background(
+                                        cx,
+                                        move || {
+                                            let _ = ipc::patch_config(&[(
+                                                "sync_system_power",
+                                                JsonValue::Bool(val),
+                                            )]);
+                                            String::new()
+                                        },
+                                        |_, _, _| {},
+                                    );
+                                });
+                            }),
+                    ),
+            );
+        }
         if let Some((msg, ok)) = s.feedback.clone() {
             health = health.child(
                 div()
@@ -1231,8 +1236,6 @@ impl CenterApp {
                     .on_click(move |_, _, app| {
                         let _ = entity_cb.update(app, |this, cx| {
                             this.system_power.editing_profile = Some(pid_v.to_string());
-                            this.system_power.editing_ac = true;
-                            this.system_power.freq_draft_khz = None;
                             this.gpu.cpu_dirty = false;
                             this.gpu.set_cpu_pid(pid_v);
                             this.sliders_dirty = true;
@@ -1454,7 +1457,7 @@ impl CenterApp {
         cpu = cpu.child(ui::divider(&t));
 
         // EPP / Governor (probed) + Boost + Max frequency cap.
-        let epp_cur = s.knob_str(editing_id, ac_sub, "cpu_epp");
+        let epp_cur = s.knob_str(editing_id, "cpu_epp");
         cpu = cpu.child(
             div()
                 .flex()
@@ -1475,7 +1478,7 @@ impl CenterApp {
                     },
                 )),
         );
-        let gov_cur = s.knob_str(editing_id, ac_sub, "cpu_governor");
+        let gov_cur = s.knob_str(editing_id, "cpu_governor");
         cpu = cpu.child(
             div()
                 .flex()
@@ -1498,7 +1501,7 @@ impl CenterApp {
         );
 
         if s.boost_supported || s.available_governors.is_empty() {
-            let boost_on = s.knob_bool(editing_id, ac_sub, "cpu_boost");
+            let boost_on = s.knob_bool(editing_id, "cpu_boost");
             cpu = cpu.child(
                 div()
                     .flex()
@@ -1616,7 +1619,7 @@ impl CenterApp {
             }
             v
         };
-        let hz_cur = s.display_hz(editing_id, ac_sub);
+        let hz_cur = s.display_hz(editing_id);
         if s.display_available_hz.is_empty() {
             disp = disp.child(
                 div()
@@ -1666,7 +1669,7 @@ impl CenterApp {
             );
         }
         if s.abm_supported {
-            let abm_cur = s.knob_str(editing_id, ac_sub, "amdgpu_abm");
+            let abm_cur = s.knob_str(editing_id, "amdgpu_abm");
             let abm_opts: Vec<(String, String)> = vec![
                 ("".to_string(), "Untouched".to_string()),
                 ("0".to_string(), "Off (0)".to_string()),
@@ -1713,12 +1716,7 @@ impl CenterApp {
                     .text_size(px(11.5))
                     .text_color(rgb(t.text_muted))
                     .child(format!(
-                        "Settings for {editing_name}{}. Hover a warning badge for drift details.",
-                        if split {
-                            if ac_sub { " on AC" } else { " on battery" }
-                        } else {
-                            ""
-                        }
+                        "Settings for {editing_name}. Hover a warning badge for drift details."
                     )),
             );
 
@@ -1755,7 +1753,7 @@ impl CenterApp {
             ),
         ];
         for (idx, (knob_id, label, sub, _)) in switch_defs.iter().enumerate() {
-            let on = s.knob_bool(editing_id, ac_sub, knob_id);
+            let on = s.knob_bool(editing_id, knob_id);
             let row = s.knob(knob_id).cloned();
             let hovered = s.hovered_knob == Some(idx);
             let mut row_div = div()
@@ -1869,7 +1867,7 @@ impl CenterApp {
 
         // PCIe ASPM (probed tokens).
         {
-            let aspm_cur = s.knob_str(editing_id, ac_sub, "pcie_aspm");
+            let aspm_cur = s.knob_str(editing_id, "pcie_aspm");
             let row = s.knob("pcie_aspm").cloned();
             let mut aspm_div = div()
                 .flex()

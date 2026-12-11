@@ -75,8 +75,6 @@ pub struct KnobProfileConfig {
     pub cpu_epp: String,
     pub cpu_governor: String,
     pub cpu_boost: bool,
-    /// `None` (or `0` / `null` on the wire) means hardware max / unlimited.
-    pub cpu_max_freq_khz: Option<u32>,
     pub wifi_ps: bool,
     pub pcie_aspm: String,
     /// `true` = `"auto"`, `false` = `"on"`.
@@ -102,7 +100,6 @@ impl KnobProfileConfig {
             cpu_epp: "power".into(),
             cpu_governor: "powersave".into(),
             cpu_boost: false,
-            cpu_max_freq_khz: None,
             wifi_ps: true,
             // `powersupersave` can cause Wi-Fi/NVMe latency spikes on some
             // SKUs; `powersave` is the safe quiet default.
@@ -122,7 +119,6 @@ impl KnobProfileConfig {
             // is the safe fallback on Intel HWP systems.
             cpu_governor: "powersave".into(),
             cpu_boost: true,
-            cpu_max_freq_khz: None,
             wifi_ps: false,
             pcie_aspm: "default".into(),
             pci_runtime_pm: false,
@@ -142,7 +138,6 @@ impl KnobProfileConfig {
             // EPP; it is also the safe fallback on Intel HWP systems.
             cpu_governor: "powersave".into(),
             cpu_boost: true,
-            cpu_max_freq_khz: None,
             wifi_ps: false,
             pcie_aspm: "performance".into(),
             pci_runtime_pm: false,
@@ -174,7 +169,6 @@ impl KnobProfileConfig {
 
     fn normalize(&mut self) {
         self.pcie_aspm = normalize_aspm(&self.pcie_aspm);
-        self.cpu_max_freq_khz = self.cpu_max_freq_khz.filter(|v| *v > 0);
         self.amdgpu_abm = self.amdgpu_abm.filter(|v| *v <= 4);
     }
 
@@ -200,15 +194,6 @@ impl KnobProfileConfig {
         }
         if let Some(b) = v.get_bool("cpu_boost") {
             out.cpu_boost = b;
-        }
-        match v.get("cpu_max_freq_khz") {
-            Some(JsonValue::Null) => out.cpu_max_freq_khz = None,
-            _ => {
-                if let Some(n) = v.get_i64("cpu_max_freq_khz") {
-                    out.cpu_max_freq_khz =
-                        u32::try_from(n).ok().filter(|v| *v > 0);
-                }
-            }
         }
         if let Some(b) = v.get_bool("wifi_ps") {
             out.wifi_ps = b;
@@ -250,12 +235,6 @@ impl KnobProfileConfig {
             ("cpu_epp", JsonValue::Str(self.cpu_epp.clone())),
             ("cpu_governor", JsonValue::Str(self.cpu_governor.clone())),
             ("cpu_boost", JsonValue::Bool(self.cpu_boost)),
-            (
-                "cpu_max_freq_khz",
-                self.cpu_max_freq_khz
-                    .map(|v| JsonValue::Int(v as i64))
-                    .unwrap_or(JsonValue::Null),
-            ),
             ("wifi_ps", JsonValue::Bool(self.wifi_ps)),
             ("pcie_aspm", JsonValue::Str(self.pcie_aspm.clone())),
             ("pci_runtime_pm", JsonValue::Bool(self.pci_runtime_pm)),
@@ -272,14 +251,10 @@ impl KnobProfileConfig {
     }
 }
 
-/// One ACPI profile's power tuning: a single `common` config, or separate
-/// `ac` / `battery` configs when `split_ac_dc` is set.
+/// One ACPI profile's power tuning.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ProfilePowerEntry {
-    pub split_ac_dc: bool,
     pub common: KnobProfileConfig,
-    pub ac: KnobProfileConfig,
-    pub battery: KnobProfileConfig,
 }
 
 impl Default for ProfilePowerEntry {
@@ -289,22 +264,14 @@ impl Default for ProfilePowerEntry {
 }
 
 impl ProfilePowerEntry {
-    /// Defaults seeded from the profile's default config in all three slots,
-    /// so toggling `split_ac_dc` later starts from the common values.
     pub fn default_for(id: i64) -> Self {
-        let config = KnobProfileConfig::default_for(id);
         Self {
-            split_ac_dc: false,
-            common: config.clone(),
-            ac: config.clone(),
-            battery: config,
+            common: KnobProfileConfig::default_for(id),
         }
     }
 
     fn normalize(&mut self) {
         self.common.normalize();
-        self.ac.normalize();
-        self.battery.normalize();
     }
 
     /// Overlay the fields present in `value` on `base` (see
@@ -315,23 +282,12 @@ impl ProfilePowerEntry {
             return base;
         }
         Self {
-            split_ac_dc: v.get_bool("split_ac_dc").unwrap_or(base.split_ac_dc),
             common: KnobProfileConfig::from_json_with_base(base.common, v.get("common")),
-            ac: KnobProfileConfig::from_json_with_base(base.ac, v.get("ac")),
-            battery: KnobProfileConfig::from_json_with_base(
-                base.battery,
-                v.get("battery"),
-            ),
         }
     }
 
     fn to_json(&self) -> JsonValue {
-        JsonValue::obj(vec![
-            ("split_ac_dc", JsonValue::Bool(self.split_ac_dc)),
-            ("common", self.common.to_json()),
-            ("ac", self.ac.to_json()),
-            ("battery", self.battery.to_json()),
-        ])
+        JsonValue::obj(vec![("common", self.common.to_json())])
     }
 }
 
@@ -510,23 +466,14 @@ impl PowerPolicy {
         ])
     }
 
-    /// Knob config for `profile_id` and power source: the profile's
-    /// `common` config unless `split_ac_dc` selects `ac` / `battery`.
-    /// Falls back to [`KnobProfileConfig::default_for`] when the id has no
-    /// entry (normally unreachable: [`Self::from_json`] seeds ids `0..=3`).
-    pub fn effective_knobs_for(&self, profile_id: i64, ac_online: bool) -> KnobProfileConfig {
+    /// Knob config for `profile_id`. Falls back to
+    /// [`KnobProfileConfig::default_for`] when the id has no entry (normally
+    /// unreachable: [`Self::from_json`] seeds ids `0..=3`).
+    pub fn effective_knobs_for(&self, profile_id: i64, _ac_online: bool) -> KnobProfileConfig {
         let Some(entry) = self.profiles.get(&profile_id.to_string()) else {
             return KnobProfileConfig::default_for(profile_id);
         };
-        if entry.split_ac_dc {
-            if ac_online {
-                entry.ac.clone()
-            } else {
-                entry.battery.clone()
-            }
-        } else {
-            entry.common.clone()
-        }
+        entry.common.clone()
     }
 
     /// Knob config for the active profile and power source.
