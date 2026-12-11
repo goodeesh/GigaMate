@@ -8,8 +8,13 @@ version = "7.0.0"
 # xattr 0.2.3 is incompatible with libc >= 0.2.17x on Linux (`libc::ENOATTR`
 # removed; ENODATA is the same errno). One-line vendored fix in
 # rust/patches/xattr; unpin if upstream zed-async-tar moves off xattr 0.2.
+#
+# gpui-pre-linux 0.3.15 ignores Wayland `wl_pointer::Event::AxisStop`, lacks
+# `zwp_pointer_gesture_hold_v1` (finger-down kinetic cancel), and multiplies
+# continuous touchpad deltas by 3.0. Vendored fix in rust/patches/gpui-pre-linux.
 [patch.crates-io]
 xattr = { path = "patches/xattr" }
+gpui-pre-linux = { path = "patches/gpui-pre-linux" }
 
 [profile.release]
 lto = true

@@ -1533,6 +1533,12 @@ fn main() {
                         titlebar: None,
                         app_id: Some("gigamate-center".into()),
                         window_min_size: Some(size(px(920.0), px(640.0))),
+                        // Keep full native refresh rate when focused even on
+                        // power-saver / battery (gpui-pre's default 33.3ms cap
+                        // interacts with Wayland's 16.7ms retry timer to drop
+                        // scrolling to ~22.5 FPS).
+                        low_power_frame_interval: None,
+                        thermal_frame_interval: None,
                         ..Default::default()
                     },
                     |window, cx| {

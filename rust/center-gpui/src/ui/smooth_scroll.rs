@@ -1,33 +1,24 @@
 //! Frame-rate-independent smooth scrolling for GPUI scroll containers.
 //!
-//! Modeled on the scroll stacks of GTK4 (`GtkKineticScrolling`) and Chromium
-//! (`ScrollOffsetAnimationCurve`):
+//! Modeled on the scroll stacks of GTK4 (`GtkKineticScrolling`) and macOS:
 //!
 //! * **Mouse wheel** — exponential glide toward the accumulated target
 //!   (rate 18/s, ~90% of each notch in ~125ms): crisp and mechanical, the
-//!   way a wheel should feel. A slower critically damped spring
-//!   (τ ≈ 143ms) with velocity chaining read as touch-inertia and was
-//!   dropped.
-//! * **Touchpad, fingers down** — frame-clock servo follow: input deltas
-//!   integrate into a target, and the shown offset approaches it every
-//!   display frame (τ ≈ 50ms + velocity feedforward). Motion stays even at
-//!   165Hz even though libinput emits at ~120Hz, which removes the
-//!   event/frame-rate beat pattern of direct 1:1 application.
-//! * **Touchpad lift** — kinetic fling with GTK4's exponential deceleration
-//!   (`y'' = −4·y'`, τ = 250ms), launched from a 150ms recency window, with
-//!   GTK-style velocity chaining for consecutive flicks in the same
-//!   direction.
-//! * **Page edges** — flings stop dead at page edges (the optional GTK4-style
-//!   rubber-band overshoot — 100px, critically damped — is implemented but
-//!   disabled via [`OVERSHOOT_ENTRY_VELOCITY`]; GPUI clamps scroll offsets
-//!   during prepaint, so when enabled it is painted by translating a
-//!   clip-window wrapper around the GPUI viewport instead of moving the
-//!   scroll offset itself).
-//!
-//! Wayland note: `gpui-pre-linux` hardcodes `TouchPhase::Moved` and never
-//! emits `TouchPhase::Ended`, so finger lift-off is detected by a short input
-//! silence ([`TOUCH_LIFT_SECS`]). Phases are honored where the platform
-//! delivers them.
+//!   way a wheel should feel.
+//! * **Touchpad, fingers down** — direct 1:1 tracking (zero servo lag, zero
+//!   feedforward overshoot). Content stays physically anchored to the user's
+//!   fingers, matching GTK4, Chromium, and macOS.
+//! * **Touchpad lift (`TouchPhase::Ended` via Wayland `wl_pointer.axis_stop`)** —
+//!   exact analytical exponential kinetic fling (`y'' = −k·y'`), launched
+//!   from a 100ms recency window with a 45ms stillness cutoff (so stopping
+//!   your fingers before lifting never launches a false fling) and GTK4-style
+//!   velocity chaining for consecutive flicks in the same direction.
+//! * **Two-finger hold (`TouchPhase::Started` via Wayland
+//!   `zwp_pointer_gesture_hold_v1`)** — immediately halts a coasting fling
+//!   the instant two fingers rest on the touchpad.
+//! * **Page edges** — flings stop cleanly at page edges (optional GTK4-style
+//!   rubber-band overshoot is implemented but disabled via
+//!   [`OVERSHOOT_ENTRY_VELOCITY`]).
 //!
 //! Set `GIGAMATE_SCROLL_DEBUG=1` to log input events and frame cadence.
 
@@ -44,45 +35,41 @@ use gpui::{
 
 // --- Tuning knobs (all frame-rate independent) -------------------------------
 
-/// Wheel glide: exponential approach rate (1/s), matching the v1 tuning the
-/// user approved — ~90% of a notch in ~125ms. Snappy and mechanical; a
-/// slower critically damped spring (τ ≈ 143ms, Zed/Chromium-style) read as
-/// touch-inertia and was dropped.
+/// Wheel glide: exponential approach rate (1/s) — ~90% of a notch in ~125ms.
+/// Crisp and mechanical for discrete mouse wheels.
 const WHEEL_RATE: f32 = 18.0;
 
-/// Touch servo: first-order follow rate (1/s). τ ≈ 50ms; even motion every
-/// display frame while filtering the ~120Hz input / 165Hz frame beat pattern.
-const TOUCH_FOLLOW_RATE: f32 = 20.0;
-
-/// Touch servo feedforward horizon (s) = 1 / [`TOUCH_FOLLOW_RATE`]: cancels
-/// the first-order lag while the finger moves at constant speed. Capped so a
-/// stale velocity after the finger plants creeps at most a few px.
-const TOUCH_FEEDFORWARD_SECS: f32 = 1.0 / TOUCH_FOLLOW_RATE;
-const FEEDFORWARD_MAX_PX: f32 = 32.0;
-
-/// Fling deceleration `m` in `y'' = −m·y'` — GTK4's `DECELERATION_FRICTION`
-/// (4), a 250ms glide tail. Browsers coast even longer (~325ms).
-const FLING_FRICTION: f32 = 4.0;
+/// Fling deceleration `k` in `y'' = −k·y'` (1/s). GTK4 uses 4.0 (τ = 250ms);
+/// browsers use ~3.0–3.5. 3.8 gives a silky, controlled coast at 1:1 logical px.
+const FLING_FRICTION: f32 = 3.8;
 
 /// Fling stops when velocity decays below this (px/s).
-const FLING_STOP_VELOCITY: f32 = 30.0;
+const FLING_STOP_VELOCITY: f32 = 15.0;
 
-/// Minimum flick velocity to launch a fling (px/s).
-const FLING_MIN_LAUNCH_VELOCITY: f32 = 40.0;
+/// Minimum flick velocity to launch a fling (px/s, at 1:1 logical pixels).
+const FLING_MIN_LAUNCH_VELOCITY: f32 = 60.0;
 
 /// Fling velocity cap (px/s).
-const FLING_MAX_VELOCITY: f32 = 6000.0;
+const FLING_MAX_VELOCITY: f32 = 5000.0;
 
 /// Consecutive-flick chaining: fraction of the remembered coast velocity
 /// added to a same-direction flick (GTK4-style velocity accumulation).
-const FLING_CHAIN_BOOST: f32 = 0.35;
+const FLING_CHAIN_BOOST: f32 = 0.45;
 
-/// Velocity estimation window for the fling (s) — GTK4/~browser standard.
-const VELOCITY_WINDOW_SECS: f32 = 0.150;
+/// Max pause (s) between grabbing a fling and launching the next flick for
+/// chaining to apply.
+const FLING_CHAIN_WINDOW_SECS: f32 = 0.250;
 
-/// Input silence that means finger lift-off on Wayland (s). Typical touchpad
-/// event interval is ~8ms at 120Hz, so 35ms is four missed events.
-const TOUCH_LIFT_SECS: f32 = 0.035;
+/// Velocity estimation window for the fling (s).
+const VELOCITY_WINDOW_SECS: f32 = 0.100;
+
+/// If fingers were motionless for longer than this (s) before lifting, treat
+/// the release as a deliberate stop rather than a flick.
+const STILLNESS_CUTOFF_SECS: f32 = 0.045;
+
+/// Fallback lift timeout (s) ONLY for platforms that do not emit
+/// `TouchPhase::Ended` (e.g. X11). Wayland uses real `wl_pointer.axis_stop`.
+const FALLBACK_LIFT_SECS: f32 = 0.055;
 
 /// Rubber-band overshoot: max travel (px) and critically damped spring rate
 /// (rad/s). GTK4: `MAX_OVERSHOOT_DISTANCE 100`, `OVERSHOOT_FRICTION 20 / 2`.
@@ -94,14 +81,13 @@ const OVERSHOOT_OMEGA: f32 = 10.0;
 /// rubber-band entirely — set back to ~300.0 (GTK4's feel) to re-enable.
 const OVERSHOOT_ENTRY_VELOCITY: f32 = f32::INFINITY;
 
-/// Rubber-band spring entry velocity cap (px/s) so a violent fling does not
-/// slam the band to its limit.
+/// Rubber-band spring entry velocity cap (px/s).
 const OVERSHOOT_ENTRY_VELOCITY_CAP: f32 = 3000.0;
 
 /// How fast a canceled (grabbed) rubber band retracts (1/s).
 const OVERSHOOT_CANCEL_RATE: f32 = 20.0;
 
-/// Glide settle thresholds: within ε px of target and below this velocity.
+/// Wheel glide settle thresholds: within ε px of target and below this velocity.
 const SETTLE_EPS_PX: f32 = 0.25;
 const SETTLE_VELOCITY: f32 = 20.0;
 
@@ -113,9 +99,11 @@ const COMMIT_EPS_PX: f32 = 0.05;
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum ScrollMode {
     Idle,
-    /// Servo-follow of an input-driven target (wheel or fingers down).
-    Glide,
-    /// Kinetic coast after finger lift.
+    /// Exponential glide for discrete mouse-wheel notches.
+    WheelGlide,
+    /// Fallback waiting-for-lift state on non-Wayland backends without AxisStop.
+    TouchWaitLift,
+    /// Kinetic coast after touchpad finger lift.
     Fling,
     /// Rubber-band spring back past a bound.
     Overshoot,
@@ -124,21 +112,18 @@ enum ScrollMode {
 struct SmoothScrollState {
     mode: ScrollMode,
     animating: bool,
-    /// True while a Glide is driven by the mouse wheel (spring profile);
-    /// false = touchpad servo profile.
-    glide_wheel: bool,
-    /// Input target: integral of all deltas, clamped to bounds.
+    /// Input target: integral of deltas, clamped to bounds.
     target_y: f32,
     /// Offset we last committed to the handle.
     displayed_y: f32,
-    /// Display velocity (px/s), kept for continuity between modes.
+    /// Display velocity (px/s), for debug/settle checks.
     velocity_y: f32,
-    /// Smoothed touch input stream velocity (px/s), for servo feedforward.
-    input_velocity_y: f32,
     /// Current fling velocity (px/s, down = negative).
     fling_velocity_y: f32,
     /// Coast velocity remembered when a fling is grabbed, for chaining.
     chain_velocity_y: f32,
+    /// When the fling was grabbed (chaining expires after FLING_CHAIN_WINDOW_SECS).
+    chain_time: Option<Instant>,
     /// Rubber-band translation (px; + = past top bound, − = past bottom).
     overshoot_y: f32,
     /// Rubber-band translation velocity (px/s).
@@ -159,13 +144,12 @@ impl Default for SmoothScrollState {
         Self {
             mode: ScrollMode::Idle,
             animating: false,
-            glide_wheel: false,
             target_y: 0.0,
             displayed_y: 0.0,
             velocity_y: 0.0,
-            input_velocity_y: 0.0,
             fling_velocity_y: 0.0,
             chain_velocity_y: 0.0,
+            chain_time: None,
             overshoot_y: 0.0,
             overshoot_velocity_y: 0.0,
             history: VecDeque::new(),
@@ -204,18 +188,7 @@ impl SmoothScroll {
     }
 
     /// Wrap `content` in a vertical scroll viewport with wheel smoothing,
-    /// touchpad servo follow, kinetic fling and rubber-band overshoot.
-    ///
-    /// GPUI clamps scroll offsets to content bounds during prepaint, so the
-    /// rubber-band is painted by translating an `overflow_hidden` clip
-    /// window around the (still GPUI-managed) scroll viewport:
-    ///
-    /// ```text
-    /// clip window (relative, overflow_hidden, flex_1)
-    /// └─ translated pane (absolute, top = ±overshoot, size_full)
-    ///    └─ GPUI scroll viewport (id, overflow_y_scroll, track_scroll)
-    ///      └─ content (on_scroll intercepted, stop_propagation)
-    /// ```
+    /// direct 1:1 touchpad tracking, kinetic fling and optional rubber-band.
     pub fn wrap(&self, id: impl Into<ElementId>, content: Div) -> Div {
         let controller = self.clone();
         let translation = self.translation_y();
@@ -258,23 +231,43 @@ impl SmoothScroll {
         self.state.borrow().overshoot_y
     }
 
-    /// Window-average flick velocity over the recent history (px/s).
-    fn window_velocity(history: &VecDeque<(Instant, f32)>, fallback: f32) -> f32 {
-        if history.len() < 2 {
-            return fallback;
+    /// Estimate touchpad release velocity (px/s) at `now` from recent deltas.
+    ///
+    /// Returns `0.0` if the fingers were stationary for longer than
+    /// [`STILLNESS_CUTOFF_SECS`] before lifting, and trims samples before any
+    /// direction reversal so quick back-and-forth adjustments stay clean.
+    fn release_velocity(history: &VecDeque<(Instant, f32)>, now: Instant) -> f32 {
+        let Some(&(newest_t, newest_d)) = history.back() else {
+            return 0.0;
+        };
+        if now.duration_since(newest_t).as_secs_f32() > STILLNESS_CUTOFF_SECS {
+            return 0.0;
         }
-        let mut sum = 0.0;
-        for &(_, delta) in history.iter() {
-            sum += delta;
+
+        let dir = newest_d.signum();
+        let mut sum = 0.0_f32;
+        let mut oldest_t = newest_t;
+        let mut count = 0_u32;
+
+        for &(t, d) in history.iter().rev() {
+            if now.duration_since(t).as_secs_f32() > VELOCITY_WINDOW_SECS {
+                break;
+            }
+            if d.abs() > f32::EPSILON && d.signum() != dir {
+                break;
+            }
+            sum += d;
+            oldest_t = t;
+            count += 1;
         }
-        let newest = history.back().map(|(t, _)| *t).unwrap();
-        let oldest = history.front().map(|(t, _)| *t).unwrap();
-        let span = newest.duration_since(oldest).as_secs_f32();
-        if span >= 0.01 {
-            sum / span
-        } else {
-            fallback
+
+        if count == 0 {
+            return 0.0;
         }
+        // Include `now` in the span so a brief deceleration before lift
+        // naturally tapers the launch velocity instead of over-flinging.
+        let span = now.duration_since(oldest_t).as_secs_f32().max(0.012);
+        sum / span
     }
 
     fn on_scroll(&self, event: &ScrollEvent, window: &mut Window, cx: &mut App) {
@@ -297,17 +290,16 @@ impl SmoothScroll {
 
                 let mut st = self.state.borrow_mut();
                 // The wheel takes over cleanly from any touch mode.
-                if !matches!(st.mode, ScrollMode::Glide) || !st.glide_wheel {
+                if !matches!(st.mode, ScrollMode::WheelGlide) {
                     st.target_y = current_y;
                     st.velocity_y = 0.0;
                 }
                 st.displayed_y = current_y;
-                st.mode = ScrollMode::Glide;
-                st.glide_wheel = true;
+                st.mode = ScrollMode::WheelGlide;
                 st.target_y = (st.target_y + delta_y).clamp(min_offset_y, 0.0);
                 st.fling_velocity_y = 0.0;
-                st.input_velocity_y = 0.0;
                 st.chain_velocity_y = 0.0;
+                st.chain_time = None;
                 st.last_touch = None;
                 st.history.clear();
                 let need_start = !st.animating;
@@ -329,84 +321,95 @@ impl SmoothScroll {
                 }
 
                 let mut st = self.state.borrow_mut();
+                let mut immediate_commit: Option<f32> = None;
+
                 // Grabbing a coasting fling remembers its velocity so a quick
                 // same-direction flick chains with it (GTK4-style).
                 if matches!(st.mode, ScrollMode::Fling) {
                     st.chain_velocity_y = st.fling_velocity_y;
+                    st.chain_time = Some(now);
                 }
                 st.displayed_y = current_y;
 
                 match event.touch_phase {
                     TouchPhase::Started => {
-                        st.mode = ScrollMode::Glide;
-                        st.glide_wheel = false;
+                        // Two-finger hold / touch-down: immediately halt any
+                        // coasting fling or wheel glide.
+                        st.mode = ScrollMode::Idle;
                         st.target_y = current_y;
                         st.velocity_y = 0.0;
-                        st.input_velocity_y = 0.0;
                         st.fling_velocity_y = 0.0;
                         st.history.clear();
                         st.last_touch = Some(now);
                     }
                     TouchPhase::Moved => {
-                        // Take over from wheel/fling/overshoot into the touch servo.
-                        if st.glide_wheel || !matches!(st.mode, ScrollMode::Glide) {
-                            st.mode = ScrollMode::Glide;
-                            st.glide_wheel = false;
+                        if !matches!(st.mode, ScrollMode::Idle | ScrollMode::TouchWaitLift) {
+                            st.mode = ScrollMode::Idle;
                             st.target_y = current_y;
                             st.velocity_y = 0.0;
                             st.fling_velocity_y = 0.0;
+                            st.history.clear();
                         }
+
                         if delta_y.abs() > f32::EPSILON {
-                            st.target_y = (st.target_y + delta_y).clamp(min_offset_y, 0.0);
-                            let prev = st.last_touch;
+                            // Direct 1:1 tracking while fingers are on the pad.
+                            let next_y = (current_y + delta_y).clamp(min_offset_y, 0.0);
+                            st.target_y = next_y;
+                            st.displayed_y = next_y;
                             st.last_touch = Some(now);
-                            if let Some(prev) = prev {
-                                let dt = now.duration_since(prev).as_secs_f32();
-                                if dt > 0.001 && dt < 0.1 {
-                                    let instantaneous = delta_y / dt;
-                                    st.input_velocity_y = st.input_velocity_y * 0.3
-                                        + instantaneous * 0.7;
-                                }
+                            if (next_y - current_y).abs() > COMMIT_EPS_PX {
+                                immediate_commit = Some(next_y);
                             }
+
                             st.history.push_back((now, delta_y));
                             while let Some((t, _)) = st.history.front() {
-                                if now.duration_since(*t).as_secs_f32()
-                                    > VELOCITY_WINDOW_SECS
-                                {
+                                if now.duration_since(*t).as_secs_f32() > VELOCITY_WINDOW_SECS {
                                     st.history.pop_front();
                                 } else {
                                     break;
                                 }
                             }
                         } else {
-                            // A zero-delta tick still counts as finger-down.
                             st.last_touch = Some(now);
+                        }
+
+                        // Only run a lift-timeout watcher on platforms without
+                        // native Wayland AxisStop (e.g. X11).
+                        if !has_native_axis_stop() {
+                            st.mode = ScrollMode::TouchWaitLift;
                         }
                     }
                     TouchPhase::Ended => {
                         st.last_touch = None;
-                        let v = Self::window_velocity(&st.history, st.input_velocity_y);
+                        let v = Self::release_velocity(&st.history, now);
                         st.history.clear();
-                        st.input_velocity_y = 0.0;
-                        self.launch_fling(&mut st, v);
+                        self.launch_fling(&mut st, v, now);
                     }
                     TouchPhase::Cancelled => {
                         st.mode = ScrollMode::Idle;
                         st.last_touch = None;
                         st.history.clear();
-                        st.input_velocity_y = 0.0;
                         st.fling_velocity_y = 0.0;
                         st.chain_velocity_y = 0.0;
+                        st.chain_time = None;
                     }
                 }
 
-                let need_start = !st.animating
-                    && matches!(st.mode, ScrollMode::Glide | ScrollMode::Fling);
+                let need_frame = matches!(
+                    st.mode,
+                    ScrollMode::Fling | ScrollMode::Overshoot | ScrollMode::TouchWaitLift
+                ) || st.overshoot_y.abs() > 1e-3;
+                let need_start = !st.animating && need_frame;
                 if need_start {
                     st.animating = true;
                     st.last_frame = Some(now);
                 }
                 drop(st);
+
+                if let Some(next_y) = immediate_commit {
+                    self.handle.set_offset(point(offset.x, px(next_y)));
+                    window.refresh();
+                }
 
                 if need_start {
                     self.schedule_frame(window);
@@ -415,30 +418,36 @@ impl SmoothScroll {
         }
     }
 
-    /// Launch a fling (if `v` is strong enough), applying the GTK-style
-    /// chaining boost from a remembered coast velocity. A weak velocity keeps
-    /// the servo running so it settles onto the target before going idle.
-    fn launch_fling(&self, st: &mut SmoothScrollState, v: f32) {
-        if v.abs() > FLING_MIN_LAUNCH_VELOCITY {
+    /// Launch a kinetic fling if `v` is strong enough, applying GTK4-style
+    /// chaining boost from a recently grabbed coast velocity.
+    fn launch_fling(&self, st: &mut SmoothScrollState, v: f32, now: Instant) {
+        let chain_fresh = st
+            .chain_time
+            .map(|t| now.duration_since(t).as_secs_f32() <= FLING_CHAIN_WINDOW_SECS)
+            .unwrap_or(false);
+        let chain_v = if chain_fresh { st.chain_velocity_y } else { 0.0 };
+        st.chain_velocity_y = 0.0;
+        st.chain_time = None;
+
+        if v.abs() >= FLING_MIN_LAUNCH_VELOCITY {
             let mut v0 = v.clamp(-FLING_MAX_VELOCITY, FLING_MAX_VELOCITY);
-            if st.chain_velocity_y * v0 > 0.0
-                && v0.abs() >= st.chain_velocity_y.abs() * 0.33
-            {
-                v0 = (v0 + FLING_CHAIN_BOOST * st.chain_velocity_y)
+            if chain_v * v0 > 0.0 && v0.abs() >= chain_v.abs() * 0.30 {
+                v0 = (v0 + FLING_CHAIN_BOOST * chain_v)
                     .clamp(-FLING_MAX_VELOCITY, FLING_MAX_VELOCITY);
                 if debug_enabled() {
                     eprintln!("[scroll] fling chain boost → v {v0:+.0}");
                 }
             }
-            st.chain_velocity_y = 0.0;
             st.mode = ScrollMode::Fling;
             st.fling_velocity_y = v0;
+            st.velocity_y = v0;
             if debug_enabled() {
                 eprintln!("[scroll] fling launch v {v0:+.0}");
             }
         } else {
-            st.chain_velocity_y = 0.0;
-            st.mode = ScrollMode::Glide;
+            st.mode = ScrollMode::Idle;
+            st.fling_velocity_y = 0.0;
+            st.velocity_y = 0.0;
         }
     }
 
@@ -496,65 +505,51 @@ impl SmoothScroll {
         match st.mode {
             ScrollMode::Idle => {}
 
-            ScrollMode::Glide => {
-                // Finger lift detection (Wayland never sends Ended).
-                if !st.glide_wheel {
-                    if let Some(last) = st.last_touch {
-                        if now.duration_since(last).as_secs_f32() >= TOUCH_LIFT_SECS {
-                            st.last_touch = None;
-                            let v =
-                                Self::window_velocity(&st.history, st.input_velocity_y);
-                            st.history.clear();
-                            st.input_velocity_y = 0.0;
-                            self.launch_fling(&mut st, v);
-                        }
-                    }
-                }
+            ScrollMode::WheelGlide => {
+                // Exponential approach toward the notch target — crisp and
+                // mechanical, with just enough glide to read as smooth.
+                let factor = 1.0 - (-WHEEL_RATE * dt).exp();
+                let move_y = (st.target_y - st.displayed_y) * factor;
+                st.displayed_y += move_y;
+                st.velocity_y = if dt > 1e-4 { move_y / dt } else { 0.0 };
 
-                if matches!(st.mode, ScrollMode::Glide) {
-                    if st.glide_wheel {
-                        // Exponential approach toward the notch target —
-                        // crisp and mechanical, with just enough glide to
-                        // read as smooth at 165Hz.
-                        let factor = 1.0 - (-WHEEL_RATE * dt).exp();
-                        let move_y = (st.target_y - st.displayed_y) * factor;
-                        st.displayed_y += move_y;
-                        st.velocity_y = if dt > 1e-4 { move_y / dt } else { 0.0 };
-                    } else {
-                        // First-order servo toward a velocity-predicted
-                        // target: even per-frame motion at display rate
-                        // regardless of input event cadence.
-                        let feedforward = (st.input_velocity_y * TOUCH_FEEDFORWARD_SECS)
-                            .clamp(-FEEDFORWARD_MAX_PX, FEEDFORWARD_MAX_PX);
-                        let predicted =
-                            (st.target_y + feedforward).clamp(min_offset_y, 0.0);
-                        let factor = 1.0 - (-TOUCH_FOLLOW_RATE * dt).exp();
-                        let move_y = (predicted - st.displayed_y) * factor;
-                        st.displayed_y += move_y;
-                        st.velocity_y = if dt > 1e-4 { move_y / dt } else { 0.0 };
-                    }
-
-                    let settled = (st.target_y - st.displayed_y).abs() < SETTLE_EPS_PX
-                        && st.velocity_y.abs() < SETTLE_VELOCITY
-                        && (st.glide_wheel || st.last_touch.is_none());
-                    if settled {
-                        st.displayed_y = st.target_y;
-                        st.velocity_y = 0.0;
-                        st.chain_velocity_y = 0.0;
-                        st.mode = ScrollMode::Idle;
-                    } else {
-                        keep_going = true;
-                    }
+                let settled = (st.target_y - st.displayed_y).abs() < SETTLE_EPS_PX
+                    && st.velocity_y.abs() < SETTLE_VELOCITY;
+                if settled {
+                    st.displayed_y = st.target_y;
+                    st.velocity_y = 0.0;
+                    st.mode = ScrollMode::Idle;
                 } else {
-                    // A fling launched this frame; keep the loop alive.
                     keep_going = true;
                 }
             }
 
+            ScrollMode::TouchWaitLift => {
+                // Fallback for non-Wayland backends without AxisStop.
+                if let Some(last) = st.last_touch {
+                    if now.duration_since(last).as_secs_f32() >= FALLBACK_LIFT_SECS {
+                        st.last_touch = None;
+                        let v = Self::release_velocity(&st.history, last);
+                        st.history.clear();
+                        self.launch_fling(&mut st, v, now);
+                        keep_going = matches!(st.mode, ScrollMode::Fling);
+                    } else {
+                        keep_going = true;
+                    }
+                } else {
+                    st.mode = ScrollMode::Idle;
+                }
+            }
+
             ScrollMode::Fling => {
+                // Exact analytical integral of v0 * exp(-k * t) over [0, dt]:
+                // dx = v0 * (1 - exp(-k * dt)) / k — 100% frame-rate independent.
                 let v = st.fling_velocity_y;
-                st.displayed_y += v * dt;
-                st.fling_velocity_y = v * (-FLING_FRICTION * dt).exp();
+                let decay = (-FLING_FRICTION * dt).exp();
+                let dx = v * (1.0 - decay) / FLING_FRICTION;
+                st.displayed_y += dx;
+                st.fling_velocity_y = v * decay;
+                st.velocity_y = st.fling_velocity_y;
                 let clamped = st.displayed_y.clamp(min_offset_y, 0.0);
 
                 if clamped != st.displayed_y {
@@ -565,15 +560,18 @@ impl SmoothScroll {
                         st.overshoot_velocity_y = v
                             .clamp(-OVERSHOOT_ENTRY_VELOCITY_CAP, OVERSHOOT_ENTRY_VELOCITY_CAP);
                         st.mode = ScrollMode::Overshoot;
+                        keep_going = true;
                         if debug_enabled() {
                             eprintln!("[scroll] overshoot entry v {v:+.0}");
                         }
                     } else {
-                        st.chain_velocity_y = 0.0;
+                        st.fling_velocity_y = 0.0;
+                        st.velocity_y = 0.0;
                         st.mode = ScrollMode::Idle;
                     }
                 } else if st.fling_velocity_y.abs() < FLING_STOP_VELOCITY {
-                    st.chain_velocity_y = 0.0;
+                    st.fling_velocity_y = 0.0;
+                    st.velocity_y = 0.0;
                     st.mode = ScrollMode::Idle;
                 } else {
                     keep_going = true;
@@ -641,6 +639,13 @@ impl SmoothScroll {
             self.schedule_frame(window);
         }
     }
+}
+
+/// True when running under Wayland, where our patched `gpui-pre-linux` emits
+/// real `TouchPhase::Ended` events from `wl_pointer::Event::AxisStop`.
+fn has_native_axis_stop() -> bool {
+    static NATIVE: OnceLock<bool> = OnceLock::new();
+    *NATIVE.get_or_init(|| std::env::var_os("WAYLAND_DISPLAY").is_some())
 }
 
 /// Whether scroll debug logging is enabled (`GIGAMATE_SCROLL_DEBUG=1`).
