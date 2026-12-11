@@ -188,7 +188,7 @@ fn nm_wifi_powersave_files() -> Vec<(String, String)> {
 }
 
 /// Best-effort culprit identification for a knob stuck in `Conflict`.
-pub fn attribute_conflict(knob: &str) -> String {
+pub fn attribute_conflict(knob: &str, desired: &str) -> String {
     let mut actors: Vec<String> = active_conflicting_units()
         .into_iter()
         .map(|u| u.trim_end_matches(".service").to_string())
@@ -227,14 +227,19 @@ pub fn attribute_conflict(knob: &str) -> String {
                         return false;
                     }
                     match knob {
-                        // Don't blame USB-only rules (e.g. 51-xow-power.rules) for PCI runtime PM.
-                        "pci_runtime_pm" => !line.contains("SUBSYSTEM==\"usb\""),
-                        // Don't blame PCI-only rules or single-device VID/PID USB keep-awake rules
-                        // for global USB autosuspend drift.
+                        // Don't blame USB-only rules (e.g. 51-xow-power.rules) or rules
+                        // that set the same power/control value GigaMate already wants.
+                        "pci_runtime_pm" => {
+                            !line.contains("SUBSYSTEM==\"usb\"")
+                                && !line.contains(&format!("ATTR{{power/control}}=\"{desired}\""))
+                        }
+                        // Don't blame PCI-only rules, single-device VID/PID USB keep-awake
+                        // rules, or rules setting the same value GigaMate wants.
                         "usb_autosuspend" => {
                             !line.contains("SUBSYSTEM==\"pci\"")
                                 && !line.contains("ATTR{idVendor}")
                                 && !line.contains("ATTRS{idVendor}")
+                                && !line.contains(&format!("ATTR{{power/control}}=\"{desired}\""))
                         }
                         _ => true,
                     }
@@ -421,7 +426,7 @@ impl DriftTracker {
         if count > MAX_AUTO_HEALS {
             // Write cap reached: stop writing, attribute the culprit (P8).
             status.state = KnobState::Conflict;
-            status.suspected_actor = attribute_conflict(knob);
+            status.suspected_actor = attribute_conflict(knob, desired);
             status.remediation_hint = default_hint(knob).to_string();
             return status.clone();
         }
@@ -440,7 +445,7 @@ impl DriftTracker {
                             self.healed_at.remove(knob);
                         } else {
                             status.state = KnobState::Healed;
-                            status.suspected_actor = attribute_conflict(knob);
+                            status.suspected_actor = attribute_conflict(knob, desired);
                             status.remediation_hint = default_hint(knob).to_string();
                             self.healed_at.insert(knob.to_string(), now);
                         }
@@ -503,7 +508,7 @@ impl DriftTracker {
                     status.remediation_hint.clear();
                 } else {
                     status.state = KnobState::Conflict;
-                    status.suspected_actor = attribute_conflict(knob);
+                    status.suspected_actor = attribute_conflict(knob, desired);
                     status.remediation_hint = default_hint(knob).to_string();
                     status.last_drifted_ts = unix_now();
                     status.drift_count += 1;
