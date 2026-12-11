@@ -176,4 +176,14 @@ if command -v update-desktop-database >/dev/null 2>&1; then
     update-desktop-database -q /usr/share/applications >/dev/null 2>&1 || true
 fi
 
+# Sanity-check root ownership of / and /usr (guards against ad-hoc cp -a installs)
+for sysdir in / /usr; do
+    if command -v stat >/dev/null 2>&1; then
+        owner="$(stat -c '%u:%g' "$sysdir" 2>/dev/null || true)"
+        if [[ -n "$owner" && "$owner" != "0:0" ]]; then
+            echo "WARNING: $sysdir is owned by $owner (expected 0:0)!" >&2
+        fi
+    fi
+done
+
 exit 0
