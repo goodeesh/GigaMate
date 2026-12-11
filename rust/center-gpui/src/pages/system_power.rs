@@ -1267,15 +1267,7 @@ impl CenterApp {
 
         // ── Card 1: CPU & Silicon (moved from the GPU page) ──
         let g = &self.gpu;
-        let mut cpu = ui::card(&t).child(if g.cpu_dirty {
-            ui::section_title_row(
-                "CPU & SILICON",
-                ui::status_pill("Unapplied", Tone::Warning, &t),
-                &t,
-            )
-        } else {
-            ui::section_title("CPU & SILICON", &t)
-        });
+        let mut cpu = ui::card(&t).child(ui::section_title("CPU & SILICON", &t));
 
         if g.cpu_supported {
             cpu = cpu.child(
