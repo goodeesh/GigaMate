@@ -2062,16 +2062,6 @@ impl CenterApp {
         }
 
         glob = glob.child(ui::divider(&t));
-        let last_sleep_text = match s.last_sleep_ms {
-            None => "unavailable".to_string(),
-            Some(0) if s.suspend_success_count > 0 => {
-                format!("0 ms ({} sleeps — S0i3 counter 0)", s.suspend_success_count)
-            }
-            Some(0) => "No sleep since boot".to_string(),
-            Some(ms) if ms >= 60_000 => format!("{:.1} min", ms as f64 / 60_000.0),
-            Some(ms) if ms >= 1000 => format!("{:.1} s", ms as f64 / 1000.0),
-            Some(ms) => format!("{ms} ms"),
-        };
         let mut diag_rows: Vec<(&str, String)> = vec![
             (
                 "s2idle sleep",
@@ -2081,7 +2071,6 @@ impl CenterApp {
                     "unavailable".to_string()
                 },
             ),
-            ("Last hardware sleep", last_sleep_text),
             (
                 "Deepest C-state",
                 s.deepest_cstate
