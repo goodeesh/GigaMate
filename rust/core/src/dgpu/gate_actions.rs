@@ -769,6 +769,12 @@ fn run_pw_cli_destroy(id: u32) -> bool {
 }
 
 pub fn release_nvidia_audio_card(audio_bdf: &str) -> bool {
+    // Fast path: if WirePlumber already disabled the NVIDIA HDMI card (or
+    // nothing holds `/dev/snd/controlC*` open), skip pw-cli/pactl and never
+    // trigger `pause_audio_units()`.
+    if !nvidia_audio_card_has_holders(audio_bdf) {
+        return true;
+    }
     // Prefer `pw-cli destroy <id>` on the exact PipeWire ALSA device matching
     // `device.bus-path = "pci-<audio_bdf>"`: unlike `pactl set-card-profile off`,
     // this makes both pipewire and wireplumber close `/dev/snd/controlC*`
