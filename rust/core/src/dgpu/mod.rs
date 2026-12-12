@@ -771,33 +771,10 @@ impl DgpuCoordinator {
                                 None,
                                 started_at,
                             );
-                            let my_uid = world::uid();
-                            let my_pid = std::process::id();
-                            let holders = list_gpu_holder_processes();
-                            if !holders.is_empty() {
-                                for h in &holders {
-                                    if h.uid == my_uid
-                                        && !h.protected
-                                        && h.pid > 1
-                                        && h.pid != my_pid
-                                    {
-                                        unsafe {
-                                            libc::kill(h.pid as libc::pid_t, libc::SIGTERM);
-                                        }
-                                    }
-                                }
-                                let deadline = Instant::now() + Duration::from_secs(6);
-                                while Instant::now() < deadline {
-                                    if list_gpu_holder_processes().is_empty() {
-                                        break;
-                                    }
-                                    std::thread::sleep(Duration::from_millis(250));
-                                }
-                            }
                         }
 
                         let mut ready_to_cut = true;
-                        if !allow_active {
+                        if !allow_active && !close_holders {
                             if let Some(bdf) = world::dgpu_bdf() {
                                 if let Some(st) = pci_runtime_status(&bdf) {
                                     if st != "suspended" {
@@ -849,7 +826,7 @@ impl DgpuCoordinator {
                                 None,
                                 started_at,
                             );
-                            gate_actions::gate_off(allow_active, false)
+                            gate_actions::gate_off(allow_active, close_holders)
                         }
                     }
                     GateKind::On { .. } => gate_actions::gate_on(),

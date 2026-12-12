@@ -546,6 +546,110 @@ fn close_gpu_holders() {
     }
 }
 
+fn nvidia_powerd_is_active() -> bool {
+    std::process::Command::new("systemctl")
+        .args(["is-active", "--quiet", "nvidia-powerd.service"])
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+fn audio_card_index(audio_bdf: &str) -> Option<String> {
+    let sound_dir = pci_sysfs_dir().join(audio_bdf).join("sound");
+    for entry in std::fs::read_dir(sound_dir).ok()?.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if let Some(suffix) = name.strip_prefix("card") {
+            if !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit()) {
+                return Some(suffix.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn nvidia_audio_card_has_holders(audio_bdf: &str) -> bool {
+    let Some(idx) = audio_card_index(audio_bdf) else {
+        return false;
+    };
+    let prefixes = [
+        format!("/dev/snd/controlC{idx}"),
+        format!("/dev/snd/pcmC{idx}"),
+    ];
+    let own_pid = std::process::id();
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        let Ok(pid) = name.parse::<u32>() else {
+            continue;
+        };
+        if pid == own_pid {
+            continue;
+        }
+        let Ok(fds) = std::fs::read_dir(entry.path().join("fd")) else {
+            continue;
+        };
+        for fd in fds.flatten() {
+            let Ok(target) = std::fs::read_link(fd.path()) else {
+                continue;
+            };
+            let target = target.to_string_lossy();
+            for prefix in &prefixes {
+                if let Some(rest) = target.strip_prefix(prefix.as_str()) {
+                    if rest.is_empty()
+                        || !rest.bytes().next().is_some_and(|b| b.is_ascii_digit())
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+fn run_pactl_card_off(card: &str) -> bool {
+    let mut child = match std::process::Command::new("pactl")
+        .args(["set-card-profile", card, "off"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+    {
+        Ok(child) => child,
+        Err(_) => return false,
+    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.success(),
+            Ok(None) => {
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    return false;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(_) => return false,
+        }
+    }
+}
+
+pub fn release_nvidia_audio_card(audio_bdf: &str) -> bool {
+    let card = format!("alsa_card.pci-{}", audio_bdf.replace(':', "_"));
+    if !run_pactl_card_off(&card) {
+        return false;
+    }
+    let deadline = std::time::Instant::now() + Duration::from_secs(1);
+    while std::time::Instant::now() < deadline {
+        if !nvidia_audio_card_has_holders(audio_bdf) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    !nvidia_audio_card_has_holders(audio_bdf)
+}
+
 fn wait_for_dgpu_suspend(bdf: &str, timeout: Duration) {
     let path = pci_sysfs_dir().join(bdf).join("power/runtime_status");
     let deadline = std::time::Instant::now() + timeout;
@@ -573,18 +677,32 @@ pub fn gate_off(allow_active: bool, close_holders: bool) -> Result<JsonValue, St
 
     let mut prepared = false;
     let mut stopped_powerd = spec.stopped_powerd;
-    let mut prep_args = vec![
-        "prepare-off".to_string(),
-        "--bdf".to_string(),
-        spec.bdf.clone(),
-    ];
-    if allow_active {
-        prep_args.push("--allow-active".to_string());
+    if nvidia_powerd_is_active() {
+        let mut prep_args = vec![
+            "prepare-off".to_string(),
+            "--bdf".to_string(),
+            spec.bdf.clone(),
+        ];
+        if allow_active {
+            prep_args.push("--allow-active".to_string());
+        }
+        if let Ok(prep_res) = run(&prep_args, 90) {
+            prepared = true;
+            if prep_res.get_bool("stopped_nvidia_powerd") == Some(true) {
+                stopped_powerd = true;
+            }
+            if !allow_active {
+                wait_for_dgpu_suspend(&spec.bdf, Duration::from_secs(20));
+            }
+        }
     }
-    if let Ok(prep_res) = run(&prep_args, 90) {
-        prepared = true;
-        if prep_res.get_bool("stopped_nvidia_powerd") == Some(true) {
-            stopped_powerd = true;
+
+    let audio_bdf = spec.audio_bdf.clone();
+
+    let mut paused: Vec<&'static str> = Vec::new();
+    if let Some(abdf) = &audio_bdf {
+        if !release_nvidia_audio_card(abdf) {
+            paused = pause_audio_units();
         }
     }
 
@@ -619,12 +737,14 @@ pub fn gate_off(allow_active: bool, close_holders: bool) -> Result<JsonValue, St
     if stopped_powerd {
         args.push("--stopped-nvidia-powerd".into());
     }
-    let paused = if spec.audio_bdf.is_some() {
-        pause_audio_units()
-    } else {
-        Vec::new()
-    };
-    let res = run(&args, 90);
+    let mut res = run(&args, 90);
+    let needs_retry = paused.is_empty()
+        && audio_bdf.is_some()
+        && matches!(&res, Err(e) if e.contains("audio_card_busy"));
+    if needs_retry {
+        paused = pause_audio_units();
+        res = run(&args, 90);
+    }
     if !paused.is_empty() {
         resume_audio_units(&paused);
     }
