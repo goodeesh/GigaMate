@@ -16,6 +16,7 @@ use gigamate_common::json::JsonValue;
 
 use crate::ipc;
 use crate::jobs::run_background;
+use crate::overlays::{parse_holder_list, HolderRow};
 use crate::theme::Tone;
 use crate::ui::{self, ButtonVariant};
 use crate::widgets;
@@ -147,7 +148,7 @@ pub struct GpuState {
     pub transitioning: bool,
     pub ac_online: bool,
     pub bdf: String,
-    pub holders: Vec<String>,
+    pub holders: Vec<HolderRow>,
     pub hw: JsonValue,
     pub tuning: JsonValue,
     pub ceiling: i32,
@@ -418,16 +419,10 @@ impl GpuState {
             .get("battery")
             .and_then(|b| b.get_bool("ac_online"))
             .unwrap_or(true);
-        self.holders = match policy.get("holders") {
-            Some(JsonValue::Array(items)) => items
-                .iter()
-                .filter_map(|v| match v {
-                    JsonValue::Str(s) if !s.is_empty() => Some(s.clone()),
-                    _ => None,
-                })
-                .collect(),
-            _ => Vec::new(),
-        };
+        self.holders = parse_holder_list(dgpu.get("holders"));
+        if self.holders.is_empty() {
+            self.holders = parse_holder_list(policy.get("holders"));
+        }
         if !self.awake || !self.vendor_nvidia {
             self.holders.clear();
         }
@@ -1606,7 +1601,14 @@ impl CenterApp {
                     div()
                         .text_size(px(12.0))
                         .text_color(rgb(t.tone(Tone::Warning).fg))
-                        .child(format!("Awake held by: {}", s.holders.join(", "))),
+                        .child(format!(
+                            "Awake held by: {}",
+                            s.holders
+                                .iter()
+                                .map(|h| h.name.as_str())
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        )),
                 );
             }
             if s.wedged {

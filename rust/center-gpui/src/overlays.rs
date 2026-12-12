@@ -112,19 +112,32 @@ impl TransitionOverlayState {
     }
 }
 
+/// One process currently holding the dGPU (`/dev/nvidia*`), as reported by
+/// the daemon snapshot / `gpu.gate.kill_holder` response.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HolderRow {
+    pub pid: u32,
+    pub name: String,
+    pub cmdline: String,
+    pub user_unit: Option<String>,
+    pub protected: bool,
+}
+
 /// State for the dGPU gate confirmation modal.
 #[derive(Default)]
 pub struct DgpuGateConfirmState {
     pub open: bool,
     pub busy: bool,
     pub displays: Vec<String>,
-    pub holders: Vec<String>,
+    pub holders: Vec<HolderRow>,
     pub message: String,
     pub pending_mode: Option<String>,
     pub accept_disclaimer: bool,
+    pub killing_pids: Vec<u32>,
+    pub kill_error: String,
 }
 
-fn gate_confirm_message(displays: &[String], holders: &[String]) -> String {
+fn gate_confirm_message(displays: &[String], holders: &[HolderRow]) -> String {
     if !displays.is_empty() {
         "An external display is wired directly to the discrete GPU.".to_string()
     } else if !holders.is_empty() {
@@ -166,6 +179,8 @@ impl DgpuGateConfirmState {
                 if let Some(h_val) = d.get("holders") {
                     let live_holders = parse_holder_list(Some(h_val));
                     if live_holders != self.holders {
+                        self.killing_pids
+                            .retain(|p| live_holders.iter().any(|h| h.pid == *p));
                         self.holders = live_holders;
                         changed = true;
                     }
@@ -406,7 +421,7 @@ impl CenterApp {
     /// Open `DgpuGateConfirmDialog` directly from UI pages (e.g. switching to `eco`/`auto` on battery).
     pub fn open_gate_confirm_dialog(
         &mut self,
-        holders: Vec<String>,
+        holders: Vec<HolderRow>,
         displays: Vec<String>,
         cx: &mut Context<Self>,
     ) {
@@ -421,6 +436,8 @@ impl CenterApp {
             message,
             pending_mode,
             accept_disclaimer,
+            killing_pids: Vec::new(),
+            kill_error: String::new(),
         };
         cx.notify();
     }
@@ -726,16 +743,147 @@ impl CenterApp {
                             .child("APPLICATIONS HOLDING /DEV/NVIDIA*"),
                     )
                     .children(g.holders.iter().map(|h| {
-                        ui::mono()
-                            .text_size(px(12.5))
-                            .text_color(rgb(t.text_primary))
-                            .child(format!("• {h}"))
+                        let pid = h.pid;
+                        let killing = g.killing_pids.contains(&pid);
+                        let mut left = div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(1.0))
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .text_size(px(12.5))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(rgb(t.text_primary))
+                                            .child(h.name.clone()),
+                                    )
+                                    .child(
+                                        ui::mono()
+                                            .text_size(px(11.0))
+                                            .text_color(rgb(t.text_muted))
+                                            .child(format!("PID {pid}")),
+                                    ),
+                            );
+                        if !h.cmdline.is_empty() && h.cmdline != h.name {
+                            left = left.child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .text_color(rgb(t.text_muted))
+                                    .child(h.cmdline.clone()),
+                            );
+                        }
+                        let right = if h.protected {
+                            div()
+                                .flex()
+                                .flex_col()
+                                .items_end()
+                                .gap(px(2.0))
+                                .child(ui::status_pill("Protected", Tone::Warning, t))
+                                .child(
+                                    div()
+                                        .text_size(px(10.0))
+                                        .text_color(rgb(t.text_muted))
+                                        .child("System/compositor process — close manually"),
+                                )
+                        } else {
+                            div().child(ui::action_button(
+                                ("gate-kill", pid),
+                                if killing { "Killing…" } else { "Kill" },
+                                ButtonVariant::Danger,
+                                killing || g.busy,
+                                t,
+                                cx.listener(move |this, _, _, cx| {
+                                    if this.overlays.gate_confirm.killing_pids.contains(&pid) {
+                                        return;
+                                    }
+                                    this.overlays.gate_confirm.killing_pids.push(pid);
+                                    this.overlays.gate_confirm.kill_error.clear();
+                                    cx.notify();
+                                    jobs::run_background(
+                                        cx,
+                                        move || match ipc::gpu_gate_kill_holder(pid) {
+                                            Ok(v) => format!("ok:{}", v.render()),
+                                            Err(e) => format!("err:{e}"),
+                                        },
+                                        move |this, _cx, out| {
+                                            this.overlays.gate_confirm.killing_pids.retain(|p| {
+                                                *p != pid
+                                            });
+                                            if let Some(json) = out.strip_prefix("ok:") {
+                                                if let Some(v) = JsonValue::parse(json) {
+                                                    if let Some(holders) =
+                                                        parse_kill_holders_response(&v)
+                                                    {
+                                                        this.overlays.gate_confirm.holders =
+                                                            holders;
+                                                        this.overlays.gate_confirm.message =
+                                                            if this
+                                                                .overlays
+                                                                .gate_confirm
+                                                                .holders
+                                                                .is_empty()
+                                                            {
+                                                                "Ready to power off dGPU"
+                                                                    .to_string()
+                                                            } else {
+                                                                gate_confirm_message(
+                                                                    &this
+                                                                        .overlays
+                                                                        .gate_confirm
+                                                                        .displays,
+                                                                    &this
+                                                                        .overlays
+                                                                        .gate_confirm
+                                                                        .holders,
+                                                                )
+                                                            };
+                                                    }
+                                                }
+                                            } else if let Some(e) = out.strip_prefix("err:") {
+                                                this.overlays.gate_confirm.kill_error =
+                                                    e.to_string();
+                                            }
+                                        },
+                                    );
+                                }),
+                            ))
+                        };
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .px(px(8.0))
+                            .py(px(6.0))
+                            .rounded(px(8.0))
+                            .bg(rgb(t.surface_container))
+                            .border_1()
+                            .border_color(rgb(t.outline_variant))
+                            .child(left)
+                            .child(right)
                     })),
             );
         }
 
+        if !g.kill_error.is_empty() {
+            card = card.child(ui::banner(
+                "Could not close app",
+                g.kill_error.clone(),
+                Tone::Error,
+                t,
+            ));
+        }
+
         let confirm_label = if has_holders {
-            "Close Apps & Power Off dGPU"
+            "Close All & Power Off dGPU"
         } else {
             "Power Off dGPU"
         };
@@ -779,7 +927,7 @@ impl CenterApp {
                 "gate-confirm",
                 confirm_label,
                 ButtonVariant::Danger,
-                g.busy,
+                g.busy || all_holders_protected(&g.holders),
                 t,
                 cx.listener(move |this, _, _, cx| {
                     this.overlays.gate_confirm.busy = true;
@@ -1079,7 +1227,7 @@ impl CenterApp {
 struct GateSnapshotData {
     ac_online: Option<bool>,
     displays: Vec<String>,
-    holders: Vec<String>,
+    holders: Vec<HolderRow>,
     theme_pref: Option<String>,
 }
 
@@ -1100,26 +1248,51 @@ fn parse_display_list(val: Option<&JsonValue>) -> Vec<String> {
         .collect()
 }
 
-fn parse_holder_list(val: Option<&JsonValue>) -> Vec<String> {
+pub(crate) fn parse_holder_list(val: Option<&JsonValue>) -> Vec<HolderRow> {
     let Some(JsonValue::Array(arr)) = val else {
         return Vec::new();
     };
     arr.iter()
         .filter_map(|v| match v {
-            JsonValue::Str(s) if !s.trim().is_empty() => Some(s.clone()),
+            // Legacy plain-name holders have no PID and are never killable.
+            JsonValue::Str(s) if !s.trim().is_empty() => Some(HolderRow {
+                pid: 0,
+                name: s.clone(),
+                cmdline: s.clone(),
+                user_unit: None,
+                protected: true,
+            }),
+            JsonValue::Str(_) => None,
             _ => {
                 let name = v
                     .get_str("label")
                     .or_else(|| v.get_str("name"))
                     .or_else(|| v.get_str("comm"))
                     .filter(|s| !s.trim().is_empty())?;
-                match v.get_i64("pid") {
-                    Some(pid) => Some(format!("{name} (PID {pid})")),
-                    None => Some(name.to_string()),
-                }
+                let pid = v.get_i64("pid").filter(|p| *p > 0).unwrap_or(0);
+                let cmdline = v
+                    .get_str("cmdline")
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or(name)
+                    .to_string();
+                Some(HolderRow {
+                    pid: pid as u32,
+                    name: name.to_string(),
+                    cmdline,
+                    user_unit: v.get_str("user_unit").map(str::to_string),
+                    protected: v.get_bool("protected").unwrap_or(false) || pid == 0,
+                })
             }
         })
         .collect()
+}
+
+fn all_holders_protected(holders: &[HolderRow]) -> bool {
+    !holders.is_empty() && holders.iter().all(|h| h.protected)
+}
+
+fn parse_kill_holders_response(val: &JsonValue) -> Option<Vec<HolderRow>> {
+    val.get("holders").map(|h| parse_holder_list(Some(h)))
 }
 
 fn extract_gate_snapshot(snap: &JsonValue) -> GateSnapshotData {
@@ -1172,7 +1345,9 @@ pub struct GateConfirmApp {
     window_appearance: WindowAppearance,
     theme_pref: String,
     displays: Vec<String>,
-    holders: Vec<String>,
+    holders: Vec<HolderRow>,
+    killing_pids: Vec<u32>,
+    kill_error: String,
     busy: bool,
     loading: bool,
 }
@@ -1210,6 +1385,8 @@ impl GateConfirmApp {
             theme_pref: "system".to_string(),
             displays: Vec::new(),
             holders: Vec::new(),
+            killing_pids: Vec::new(),
+            kill_error: String::new(),
             busy: false,
             loading: true,
         };
@@ -1257,8 +1434,40 @@ impl GateConfirmApp {
         .detach();
     }
 
+    fn kill_holder(&mut self, pid: u32, cx: &mut Context<Self>) {
+        if self.killing_pids.contains(&pid) {
+            return;
+        }
+        self.killing_pids.push(pid);
+        self.kill_error.clear();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let out = cx
+                .background_executor()
+                .spawn(async move {
+                    match ipc::gpu_gate_kill_holder(pid) {
+                        Ok(v) => v,
+                        Err(e) => {
+                            JsonValue::obj(vec![("error", JsonValue::Str(e))])
+                        }
+                    }
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.killing_pids.retain(|p| *p != pid);
+                if let Some(h) = parse_kill_holders_response(&out) {
+                    this.holders = h;
+                } else if let Some(e) = out.get_str("error") {
+                    this.kill_error = e.to_string();
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn confirm_and_quit(&mut self, cx: &mut Context<Self>) {
-        if self.busy || !self.displays.is_empty() {
+        if self.busy || !self.displays.is_empty() || all_holders_protected(&self.holders) {
             return;
         }
         let close_apps = !self.holders.is_empty();
@@ -1416,7 +1625,7 @@ impl Render for GateConfirmApp {
         };
 
         let confirm_label = if has_holders {
-            "Close Apps & Power Off dGPU"
+            "Close All & Power Off dGPU"
         } else {
             "Power Off dGPU"
         };
@@ -1467,12 +1676,92 @@ impl Render for GateConfirmApp {
                             .child("APPLICATIONS HOLDING /DEV/NVIDIA*"),
                     )
                     .children(self.holders.iter().map(|h| {
-                        ui::mono()
-                            .text_size(px(12.0))
-                            .text_color(rgb(t.text_primary))
-                            .child(format!("• {h}"))
+                        let pid = h.pid;
+                        let killing = self.killing_pids.contains(&pid);
+                        let mut left = div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(1.0))
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .text_size(px(12.5))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(rgb(t.text_primary))
+                                            .child(h.name.clone()),
+                                    )
+                                    .child(
+                                        ui::mono()
+                                            .text_size(px(11.0))
+                                            .text_color(rgb(t.text_muted))
+                                            .child(format!("PID {pid}")),
+                                    ),
+                            );
+                        if !h.cmdline.is_empty() && h.cmdline != h.name {
+                            left = left.child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .text_color(rgb(t.text_muted))
+                                    .child(h.cmdline.clone()),
+                            );
+                        }
+                        let right = if h.protected {
+                            div()
+                                .flex()
+                                .flex_col()
+                                .items_end()
+                                .gap(px(2.0))
+                                .child(ui::status_pill("Protected", Tone::Warning, &t))
+                                .child(
+                                    div()
+                                        .text_size(px(10.0))
+                                        .text_color(rgb(t.text_muted))
+                                        .child("System/compositor process — close manually"),
+                                )
+                        } else {
+                            div().child(ui::action_button(
+                                ("gate-standalone-kill", pid),
+                                if killing { "Killing…" } else { "Kill" },
+                                ButtonVariant::Danger,
+                                killing || self.busy,
+                                &t,
+                                cx.listener(move |this, _, _, cx| {
+                                    this.kill_holder(pid, cx);
+                                }),
+                            ))
+                        };
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .px(px(8.0))
+                            .py(px(6.0))
+                            .rounded(px(8.0))
+                            .bg(rgb(t.surface_container))
+                            .border_1()
+                            .border_color(rgb(t.outline_variant))
+                            .child(left)
+                            .child(right)
                     })),
             );
+        }
+
+        if !self.kill_error.is_empty() {
+            body = body.child(ui::banner(
+                "Could not close app",
+                self.kill_error.clone(),
+                Tone::Error,
+                &t,
+            ));
         }
 
         let card = ui::card(&t)
@@ -1507,7 +1796,7 @@ impl Render for GateConfirmApp {
                         "gate-standalone-confirm",
                         confirm_label,
                         ButtonVariant::Primary,
-                        has_displays || self.busy,
+                        has_displays || self.busy || all_holders_protected(&self.holders),
                         &t,
                         cx.listener(|this, _, _, cx| {
                             this.confirm_and_quit(cx);
