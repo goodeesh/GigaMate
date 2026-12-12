@@ -705,10 +705,81 @@ fn run_pactl_card_off(card: &str) -> bool {
     }
 }
 
+fn find_pipewire_alsa_device_ids(audio_bdf: &str) -> Vec<u32> {
+    let Ok(out) = std::process::Command::new("pw-cli")
+        .args(["ls", "Device"])
+        .stderr(std::process::Stdio::null())
+        .output()
+    else {
+        return Vec::new();
+    };
+    if !out.status.success() {
+        return Vec::new();
+    }
+    let needle = format!("device.bus-path = \"pci-{}\"", audio_bdf.to_ascii_lowercase());
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut ids = Vec::new();
+    let mut cur_id: Option<u32> = None;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("id ") {
+            cur_id = rest
+                .split(',')
+                .next()
+                .and_then(|s| s.trim().parse::<u32>().ok());
+        } else if trimmed.to_ascii_lowercase().contains(&needle) {
+            if let Some(id) = cur_id.take() {
+                ids.push(id);
+            }
+        }
+    }
+    ids
+}
+
+fn run_pw_cli_destroy(id: u32) -> bool {
+    let mut child = match std::process::Command::new("pw-cli")
+        .args(["destroy", &id.to_string()])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+    {
+        Ok(child) => child,
+        Err(_) => return false,
+    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.success(),
+            Ok(None) => {
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return false;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(_) => return false,
+        }
+    }
+}
+
 pub fn release_nvidia_audio_card(audio_bdf: &str) -> bool {
-    let card = format!("alsa_card.pci-{}", audio_bdf.replace(':', "_"));
-    if !run_pactl_card_off(&card) {
-        return false;
+    // Prefer `pw-cli destroy <id>` on the exact PipeWire ALSA device matching
+    // `device.bus-path = "pci-<audio_bdf>"`: unlike `pactl set-card-profile off`,
+    // this makes both pipewire and wireplumber close `/dev/snd/controlC*`
+    // immediately without touching speakers, Bluetooth AirPods, or kded6.
+    let pw_ids = find_pipewire_alsa_device_ids(audio_bdf);
+    let mut attempted = false;
+    for id in pw_ids {
+        if run_pw_cli_destroy(id) {
+            attempted = true;
+        }
+    }
+    if !attempted {
+        let card = format!("alsa_card.pci-{}", audio_bdf.replace(':', "_"));
+        if !run_pactl_card_off(&card) {
+            return false;
+        }
     }
     let deadline = std::time::Instant::now() + Duration::from_secs(1);
     while std::time::Instant::now() < deadline {
@@ -869,7 +940,10 @@ pub fn gate_on() -> Result<JsonValue, String> {
         args.push("--bridge-bdf".into());
         args.push(b.clone());
     }
-    if spec.stopped_powerd {
+    // NVIDIA Dynamic Boost is inactive on battery; skip restarting nvidia-powerd
+    // on battery so subsequent rail-offs don't have to wake the dGPU from D3cold
+    // just to stop an idle daemon.
+    if spec.stopped_powerd && world::ac_online() {
         args.push("--restart-nvidia-powerd".into());
     }
     let res = run(&args, 45);
