@@ -65,6 +65,21 @@ intent over `org.gigamate.Power1`.
 The core daemon routes all out-of-band policy writers (high-power profile
 step-down and USB-C budget restore) through the single owner.
 
+The dGPU rail-off sequence (core `gate_actions::gate_off` + `gigamate-dgpu-gate`)
+is ordered so audio never has to stop for the hardware hand-off: holders are
+closed first (user-unit stop → `SIGTERM` → `SIGKILL` escalation), then
+`prepare-off` runs only when `nvidia-powerd.service` is active — it wakes the
+GPU to `D0`, stops `nvidia-powerd`, drains holders, and immediately restores
+`power/control=auto` so runtime PM re-enters D3cold while audio keeps playing.
+Only once the GPU is `suspended` does core release the NVIDIA HDMI ALSA card
+alone (`pactl set-card-profile alsa_card.pci-<audio BDF> off`, verified against
+`/dev/snd/controlC<N>` holders); the full PipeWire pause (`pause_audio_units`)
+is a post-D3cold fallback only, retried once if the helper reports
+`audio_card_busy`. The interactive confirm modal lists live holders from
+`dgpu.holders` and can terminate one non-protected user PID at a time via the
+`gpu.gate.kill_holder` RPC, which re-verifies the PID is a current holder,
+owned by the daemon's euid, and not protected before every signal.
+
 ## 4. Efficiency budget (always-on code)
 
 `gigamate-core` and (when open) Center run 24/7 on battery. Steady-state costs
@@ -103,6 +118,7 @@ inventory in `gigamate-core` / `gigamate-dgpu-gate`:
 | `RETRY_BACKOFF_SEC` / `TRANSITION_LOCK_WAIT_SEC` | helper failure / cross-process lock waits | keep |
 | `ATTACH_SETTLE_SEC` / `ATTACH_REASSERT_SEC` | USB-C PD contract settlement | keep |
 | `GIGAMATE_GATE_SETTLE_SEC` | firmware power handshake after boot (45 s default) | keep |
+| `wait_for_dgpu_suspend` (12 s after holder close / 20 s after `prepare-off`) | dGPU D3cold entry after holders close and `nvidia-powerd` stops | keep (external runtime-PM process; actual state polled from sysfs, timeout only bounds the wait) |
 
 ## 6. Testing model
 
