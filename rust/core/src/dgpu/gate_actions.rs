@@ -716,7 +716,12 @@ fn find_pipewire_alsa_device_ids(audio_bdf: &str) -> Vec<u32> {
     if !out.status.success() {
         return Vec::new();
     }
-    let needle = format!("device.bus-path = \"pci-{}\"", audio_bdf.to_ascii_lowercase());
+    // `pw-cli ls Device` prints `device.name = "alsa_card.pci-0000_64_00.1"`,
+    // not `device.bus-path`. Match `device.name` (with `:` replaced by `_`).
+    let needle = format!(
+        "device.name = \"alsa_card.pci-{}\"",
+        audio_bdf.to_ascii_lowercase().replace(':', "_")
+    );
     let text = String::from_utf8_lossy(&out.stdout);
     let mut ids = Vec::new();
     let mut cur_id: Option<u32> = None;
