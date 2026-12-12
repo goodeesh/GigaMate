@@ -877,6 +877,17 @@ pub fn gate_off(allow_active: bool, close_holders: bool) -> Result<JsonValue, St
         }
     }
 
+    // If the GPU is mid-transition (`suspending` / `resuming`, e.g. right
+    // after `NvidiaPowerdOrchestrator` stopped `nvidia-powerd`), wait for
+    // D3cold to finish so `cmd_gate_off` never aborts with "currently suspending".
+    let rstatus_path = pci_sysfs_dir().join(&spec.bdf).join("power/runtime_status");
+    if matches!(
+        world::read_trim(&rstatus_path).as_deref(),
+        Some("suspending") | Some("resuming")
+    ) {
+        wait_for_dgpu_suspend(&spec.bdf, Duration::from_secs(15));
+    }
+
     let mut paused: Vec<&'static str> = Vec::new();
     if audio_bdf.is_some() && !audio_released {
         // Re-check once after D3cold before falling back to pausing PipeWire.

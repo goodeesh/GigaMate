@@ -9,18 +9,18 @@
 //! AC change so rapid profile cycling never thrashes `nvidia-powerd`, and
 //! defers whenever a dGPU gate transition or auto-gate-on-battery is pending.
 
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread;
+
+use gigamate_common::world;
 
 use super::gate_actions;
 
 /// Settle delay before starting/stopping `nvidia-powerd.service` after a
 /// profile or AC change (prevents thrashing during rapid profile cycling).
 pub const POWERD_SETTLE_SEC: f64 = 45.0;
-
-/// Minimum retry interval after an orchestration attempt (P8 bounded writes).
-const POWERD_BACKOFF_SEC: f64 = 60.0;
 
 #[derive(Debug, Clone, Copy)]
 pub struct PowerdOrchInputs<'a> {
@@ -38,7 +38,7 @@ pub struct PowerdOrchInputs<'a> {
 pub struct NvidiaPowerdOrchestrator {
     last_want: Option<bool>,
     changed_at: f64,
-    last_attempt_at: f64,
+    attempted_for_want: Option<bool>,
     in_flight: Arc<AtomicBool>,
 }
 
@@ -47,7 +47,7 @@ impl NvidiaPowerdOrchestrator {
         Self {
             last_want: None,
             changed_at: 0.0,
-            last_attempt_at: -POWERD_BACKOFF_SEC,
+            attempted_for_want: None,
             in_flight: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -70,31 +70,51 @@ impl NvidiaPowerdOrchestrator {
         if self.last_want != Some(want) {
             self.last_want = Some(want);
             self.changed_at = inputs.now;
+            self.attempted_for_want = None;
             return;
         }
 
         if inputs.now - self.changed_at < POWERD_SETTLE_SEC {
             return;
         }
-        if inputs.now - self.last_attempt_at < POWERD_BACKOFF_SEC {
+        // Only attempt once per settled `(profile, ac_online)` transition so a
+        // blocked stop (e.g. external display or active game) never spams pkexec.
+        if self.attempted_for_want == Some(want) {
+            return;
+        }
+
+        let rstatus_path = Path::new("/sys/bus/pci/devices")
+            .join(bdf)
+            .join("power/runtime_status");
+        let rstatus = world::read_trim(&rstatus_path);
+        if matches!(rstatus.as_deref(), Some("suspending") | Some("resuming")) {
             return;
         }
 
         let live = gate_actions::nvidia_powerd_is_active();
         if live == want {
+            self.attempted_for_want = Some(want);
             return;
         }
 
-        self.last_attempt_at = inputs.now;
+        self.attempted_for_want = Some(want);
         self.in_flight.store(true, Ordering::Release);
         let in_flight = self.in_flight.clone();
         let bdf_owned = bdf.to_string();
+        let gpu_active = rstatus.as_deref() == Some("active");
         let _ = thread::Builder::new()
             .name("gigamate-powerd-orch".into())
             .spawn(move || {
                 if want {
                     let _ = std::process::Command::new("systemctl")
                         .args(["start", "nvidia-powerd.service"])
+                        .status();
+                } else if gpu_active {
+                    // GPU is already in D0: stop nvidia-powerd directly via
+                    // systemd (passwordless via 50-gigamate.rules, no pkexec,
+                    // works even while apps/displays are using the dGPU).
+                    let _ = std::process::Command::new("systemctl")
+                        .args(["stop", "nvidia-powerd.service"])
                         .status();
                 } else {
                     let _ = gate_actions::stop_nvidia_powerd_safely(&bdf_owned);
