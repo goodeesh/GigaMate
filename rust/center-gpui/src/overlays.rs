@@ -137,6 +137,16 @@ pub struct DgpuGateConfirmState {
     pub kill_error: String,
 }
 
+fn truncate_cmdline(s: &str, max_chars: usize) -> String {
+    let mut chars = s.chars();
+    let taken: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{taken}…")
+    } else {
+        taken
+    }
+}
+
 fn gate_confirm_message(displays: &[String], holders: &[HolderRow]) -> String {
     if !displays.is_empty() {
         "An external display is wired directly to the discrete GPU.".to_string()
@@ -163,6 +173,8 @@ impl DgpuGateConfirmState {
             self.busy = false;
             self.pending_mode = None;
             self.accept_disclaimer = false;
+            self.killing_pids.clear();
+            self.kill_error.clear();
             return;
         }
 
@@ -201,6 +213,10 @@ impl DgpuGateConfirmState {
             || g.get_bool("needs_confirm").unwrap_or(false);
         if !pending {
             return;
+        }
+        if !self.open {
+            self.killing_pids.clear();
+            self.kill_error.clear();
         }
         self.open = true;
         let mut displays = parse_display_list(g.get("displays"));
@@ -764,19 +780,21 @@ impl CenterApp {
                                             .text_color(rgb(t.text_primary))
                                             .child(h.name.clone()),
                                     )
-                                    .child(
-                                        ui::mono()
-                                            .text_size(px(11.0))
-                                            .text_color(rgb(t.text_muted))
-                                            .child(format!("PID {pid}")),
-                                    ),
+                                    .when(pid > 0, |el| {
+                                        el.child(
+                                            ui::mono()
+                                                .text_size(px(11.0))
+                                                .text_color(rgb(t.text_muted))
+                                                .child(format!("PID {pid}")),
+                                        )
+                                    }),
                             );
                         if !h.cmdline.is_empty() && h.cmdline != h.name {
                             left = left.child(
                                 div()
                                     .text_size(px(11.0))
                                     .text_color(rgb(t.text_muted))
-                                    .child(h.cmdline.clone()),
+                                    .child(truncate_cmdline(&h.cmdline, 72)),
                             );
                         }
                         let right = if h.protected {
@@ -1507,9 +1525,18 @@ impl GateConfirmApp {
                     .update(cx, |this, cx| {
                         this.loading = false;
                         if let Some(ref s) = snap {
+                            if s.get("dgpu")
+                                .and_then(|d| d.get_bool("gated"))
+                                .unwrap_or(false)
+                            {
+                                cx.quit();
+                                return;
+                            }
                             let data = extract_gate_snapshot(s);
                             this.displays = data.displays;
                             this.holders = data.holders;
+                            this.killing_pids
+                                .retain(|p| this.holders.iter().any(|h| h.pid == *p));
                             if let Some(pref) = data.theme_pref {
                                 this.theme_pref = pref;
                                 this.sync_theme(cx);
@@ -1697,19 +1724,21 @@ impl Render for GateConfirmApp {
                                             .text_color(rgb(t.text_primary))
                                             .child(h.name.clone()),
                                     )
-                                    .child(
-                                        ui::mono()
-                                            .text_size(px(11.0))
-                                            .text_color(rgb(t.text_muted))
-                                            .child(format!("PID {pid}")),
-                                    ),
+                                    .when(pid > 0, |el| {
+                                        el.child(
+                                            ui::mono()
+                                                .text_size(px(11.0))
+                                                .text_color(rgb(t.text_muted))
+                                                .child(format!("PID {pid}")),
+                                        )
+                                    }),
                             );
                         if !h.cmdline.is_empty() && h.cmdline != h.name {
                             left = left.child(
                                 div()
                                     .text_size(px(11.0))
                                     .text_color(rgb(t.text_muted))
-                                    .child(h.cmdline.clone()),
+                                    .child(truncate_cmdline(&h.cmdline, 72)),
                             );
                         }
                         let right = if h.protected {

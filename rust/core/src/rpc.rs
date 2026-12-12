@@ -1082,7 +1082,10 @@ pub(crate) fn handle_rpc(rt: &mut Runtime, cmd: &str, payload: &JsonValue) -> St
             _ => err_response("invalid action (expected 'off' or 'on')"),
         },
         "gpu.gate.kill_holder" => {
-            let Some(pid) = payload.get_i64("pid").filter(|p| *p > 1) else {
+            let Some(pid) = payload
+                .get_i64("pid")
+                .filter(|p| *p > 1 && *p <= u32::MAX as i64)
+            else {
                 return err_response("invalid pid");
             };
             match rt.dgpu.kill_holder(pid as u32) {

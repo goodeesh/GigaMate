@@ -585,7 +585,7 @@ pub fn close_single_holder(pid: u32) -> Result<(), String> {
 
     if let Some(unit) = &initial.user_unit {
         let _ = std::process::Command::new("systemctl")
-            .args(["--user", "stop", unit])
+            .args(["--user", "stop", "--no-block", unit])
             .status();
         if wait_gone(pid, Duration::from_secs(2)) {
             return Ok(());
@@ -695,6 +695,7 @@ fn run_pactl_card_off(card: &str) -> bool {
             Ok(None) => {
                 if std::time::Instant::now() >= deadline {
                     let _ = child.kill();
+                    let _ = child.wait();
                     return false;
                 }
                 std::thread::sleep(Duration::from_millis(10));
@@ -714,7 +715,7 @@ pub fn release_nvidia_audio_card(audio_bdf: &str) -> bool {
         if !nvidia_audio_card_has_holders(audio_bdf) {
             return true;
         }
-        std::thread::sleep(Duration::from_millis(50));
+        std::thread::sleep(Duration::from_millis(25));
     }
     !nvidia_audio_card_has_holders(audio_bdf)
 }
@@ -744,6 +745,16 @@ pub fn gate_off(allow_active: bool, close_holders: bool) -> Result<JsonValue, St
         wait_for_dgpu_suspend(&spec.bdf, Duration::from_secs(12));
     }
 
+    let audio_bdf = spec.audio_bdf.clone();
+    // Release only the NVIDIA HDMI ALSA card early (zero impact on other audio
+    // devices) so `.1` can runtime-suspend immediately and never delay `.0`'s
+    // RTD3 entry. Full `pause_audio_units()` fallback still waits until after
+    // D3cold so audio is never down during the RTD3 wait.
+    let mut audio_released = audio_bdf
+        .as_deref()
+        .map(release_nvidia_audio_card)
+        .unwrap_or(true);
+
     let mut prepared = false;
     let mut stopped_powerd = spec.stopped_powerd;
     if nvidia_powerd_is_active() {
@@ -755,22 +766,31 @@ pub fn gate_off(allow_active: bool, close_holders: bool) -> Result<JsonValue, St
         if allow_active {
             prep_args.push("--allow-active".to_string());
         }
-        if let Ok(prep_res) = run(&prep_args, 90) {
-            prepared = true;
-            if prep_res.get_bool("stopped_nvidia_powerd") == Some(true) {
-                stopped_powerd = true;
+        match run(&prep_args, 90) {
+            Ok(prep_res) => {
+                prepared = true;
+                if prep_res.get_bool("stopped_nvidia_powerd") == Some(true) {
+                    stopped_powerd = true;
+                }
+                if !allow_active {
+                    wait_for_dgpu_suspend(&spec.bdf, Duration::from_secs(20));
+                }
             }
-            if !allow_active {
-                wait_for_dgpu_suspend(&spec.bdf, Duration::from_secs(20));
+            Err(err) => {
+                guard.finish(false, Some(&err));
+                return Err(err);
             }
         }
     }
 
-    let audio_bdf = spec.audio_bdf.clone();
-
     let mut paused: Vec<&'static str> = Vec::new();
-    if let Some(abdf) = &audio_bdf {
-        if !release_nvidia_audio_card(abdf) {
+    if audio_bdf.is_some() && !audio_released {
+        // Re-check once after D3cold before falling back to pausing PipeWire.
+        audio_released = audio_bdf
+            .as_deref()
+            .map(release_nvidia_audio_card)
+            .unwrap_or(true);
+        if !audio_released {
             paused = pause_audio_units();
         }
     }
@@ -811,6 +831,10 @@ pub fn gate_off(allow_active: bool, close_holders: bool) -> Result<JsonValue, St
         && audio_bdf.is_some()
         && matches!(&res, Err(e) if e.contains("audio_card_busy"));
     if needs_retry {
+        // `cmd_gate_off`'s `restore_after_abort` restarts `nvidia-powerd` if
+        // `--stopped-nvidia-powerd` was set; drop that flag so the retry lets
+        // `cmd_gate_off` handle `nvidia-powerd` cleanly instead of aborting.
+        args.retain(|a| a != "--stopped-nvidia-powerd");
         paused = pause_audio_units();
         res = run(&args, 90);
     }
