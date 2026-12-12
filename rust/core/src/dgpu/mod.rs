@@ -7,7 +7,9 @@
 #![allow(dead_code)]
 
 pub mod gate_actions;
+pub mod hdmi_audio;
 pub mod policy;
+pub mod powerd_orch;
 pub mod tuning;
 
 use std::path::{Path, PathBuf};
@@ -615,6 +617,7 @@ pub struct DgpuCoordinator {
     wake: Option<WakePipe>,
     in_flight: Option<Receiver<GateCompletion>>,
     sleep_hint_sec: f64,
+    powerd_orch: powerd_orch::NvidiaPowerdOrchestrator,
 }
 
 impl Default for DgpuCoordinator {
@@ -649,6 +652,7 @@ impl DgpuCoordinator {
             wake: None,
             in_flight: None,
             sleep_hint_sec: 5.0,
+            powerd_orch: powerd_orch::NvidiaPowerdOrchestrator::new(),
         }
     }
 
@@ -687,6 +691,7 @@ impl DgpuCoordinator {
             wake: None,
             in_flight: None,
             sleep_hint_sec: 5.0,
+            powerd_orch: powerd_orch::NvidiaPowerdOrchestrator::new(),
         }
     }
 
@@ -984,6 +989,32 @@ impl DgpuCoordinator {
         if !gate_started {
             self.was_gated = inputs.gated;
         }
+
+        // Automatically disable NVIDIA HDMI audio in WirePlumber while dGPU
+        // gating is active (`auto`/`eco`) and no external display is attached
+        // to the dGPU, enabling ~1 s rail-off with zero audio interruption.
+        let audio_bdf = gate_actions::resolve().and_then(|s| s.audio_bdf);
+        let want_hdmi_disabled =
+            (inputs.mode == policy::MODE_AUTO || inputs.mode == policy::MODE_ECO)
+                && inputs.displays.is_empty();
+        hdmi_audio::sync(audio_bdf.as_deref(), want_hdmi_disabled);
+
+        // Debounced per-profile `nvidia-powerd` orchestration (45 s settle).
+        let active_profile = cfg.get_i64("acpi_profile").unwrap_or(1);
+        let bdf = world::dgpu_bdf();
+        let auto_gate_pending = inputs.mode == policy::MODE_ECO
+            || (inputs.mode == policy::MODE_AUTO && !inputs.ac_online);
+        self.powerd_orch.tick(powerd_orch::PowerdOrchInputs {
+            now: now_mono,
+            ac_online: inputs.ac_online,
+            active_profile,
+            gpu_present: bdf.is_some(),
+            gated: inputs.gated,
+            transition_running: gate_started || inputs.transitioning || self.is_transitioning(),
+            boot_settle_active: inputs.boot_settle_remaining > 0.0,
+            auto_gate_pending,
+            bdf: bdf.as_deref(),
+        });
     }
 
     pub fn request_gate_off(
@@ -1229,6 +1260,7 @@ mod tests {
             wake: None,
             in_flight: None,
             sleep_hint_sec: 5.0,
+            powerd_orch: powerd_orch::NvidiaPowerdOrchestrator::new(),
         };
         let status = coord.status_json();
         assert_eq!(status.get_bool("present"), Some(false));
@@ -1262,6 +1294,7 @@ mod tests {
             wake: None,
             in_flight: None,
             sleep_hint_sec: 5.0,
+            powerd_orch: powerd_orch::NvidiaPowerdOrchestrator::new(),
         };
         let res = coord.request_gate_cancel().expect("cancel succeeds");
 

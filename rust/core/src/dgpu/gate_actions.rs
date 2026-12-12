@@ -615,7 +615,7 @@ pub fn close_single_holder(pid: u32) -> Result<(), String> {
     }
 }
 
-fn nvidia_powerd_is_active() -> bool {
+pub(crate) fn nvidia_powerd_is_active() -> bool {
     std::process::Command::new("systemctl")
         .args(["is-active", "--quiet", "nvidia-powerd.service"])
         .status()
@@ -807,6 +807,18 @@ fn wait_for_dgpu_suspend(bdf: &str, timeout: Duration) {
     }
 }
 
+/// Safely stop `nvidia-powerd.service` via `prepare-off` (wakes GPU to D0 if
+/// needed, stops `nvidia-powerd`, and immediately restores `power/control=auto`).
+pub(crate) fn stop_nvidia_powerd_safely(bdf: &str) -> Result<JsonValue, String> {
+    let args = vec![
+        "prepare-off".to_string(),
+        "--bdf".to_string(),
+        bdf.to_string(),
+        "--allow-active".to_string(),
+    ];
+    run(&args, 90)
+}
+
 pub fn gate_off(allow_active: bool, close_holders: bool) -> Result<JsonValue, String> {
     let spec = resolve().ok_or_else(|| "gate_config_unresolved".to_string())?;
     let guard = TransitionGuard::acquire(
@@ -945,10 +957,13 @@ pub fn gate_on() -> Result<JsonValue, String> {
         args.push("--bridge-bdf".into());
         args.push(b.clone());
     }
-    // NVIDIA Dynamic Boost is inactive on battery; skip restarting nvidia-powerd
-    // on battery so subsequent rail-offs don't have to wake the dGPU from D3cold
-    // just to stop an idle daemon.
-    if spec.stopped_powerd && world::ac_online() {
+    // NVIDIA Dynamic Boost is only useful on AC in Performance/Gaming (id >= 2).
+    // Skip restarting nvidia-powerd in Quiet/Balanced or on battery so rail-off
+    // never has to wake an asleep dGPU just to stop an idle daemon.
+    let active_profile = gigamate_common::config_store::load_config()
+        .get_i64("acpi_profile")
+        .unwrap_or(1);
+    if spec.stopped_powerd && world::ac_online() && active_profile >= 2 {
         args.push("--restart-nvidia-powerd".into());
     }
     let res = run(&args, 45);
