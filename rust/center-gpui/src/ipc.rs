@@ -175,6 +175,15 @@ pub fn gpu_gate_on() -> Result<JsonValue, String> {
     rpc("gpu.gate.on", Duration::from_secs(30), &[])
 }
 
+/// `gpu.gate.kill_holder` (30 s): terminate one non-protected dGPU holder PID.
+pub fn gpu_gate_kill_holder(pid: u32) -> Result<JsonValue, String> {
+    rpc(
+        "gpu.gate.kill_holder",
+        Duration::from_secs(30),
+        &[("pid", JsonValue::Int(pid as i64))],
+    )
+}
+
 /// `gpu.gate.cancel` (5 s), cf. `ipc_client.gpu_gate_cancel`.
 pub fn gpu_gate_cancel() -> Result<JsonValue, String> {
     rpc("gpu.gate.cancel", Duration::from_secs(5), &[])

@@ -1081,6 +1081,15 @@ pub(crate) fn handle_rpc(rt: &mut Runtime, cmd: &str, payload: &JsonValue) -> St
             },
             _ => err_response("invalid action (expected 'off' or 'on')"),
         },
+        "gpu.gate.kill_holder" => {
+            let Some(pid) = payload.get_i64("pid").filter(|p| *p > 1) else {
+                return err_response("invalid pid");
+            };
+            match rt.dgpu.kill_holder(pid as u32) {
+                Ok(val) => ok_object(val),
+                Err(err) => err_response(err),
+            }
+        }
         "gpu.tune.apply" => match rt.dgpu.apply_tuning(&rt.cfg) {
             Ok(val) => ok_object(val),
             Err(err) => err_response(err),

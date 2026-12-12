@@ -294,6 +294,25 @@ pub fn gpu_holders() -> Vec<String> {
     out
 }
 
+fn holders_to_json(holders: Vec<HolderProcess>) -> Vec<JsonValue> {
+    holders
+        .into_iter()
+        .map(|h| {
+            JsonValue::obj(vec![
+                ("pid", JsonValue::Int(h.pid as i64)),
+                ("name", JsonValue::Str(h.name)),
+                ("uid", JsonValue::Int(h.uid as i64)),
+                ("cmdline", JsonValue::Str(h.cmdline)),
+                (
+                    "user_unit",
+                    h.user_unit.map(JsonValue::Str).unwrap_or(JsonValue::Null),
+                ),
+                ("protected", JsonValue::Bool(h.protected)),
+            ])
+        })
+        .collect()
+}
+
 /// Run a privileged helper (direct when root, via pkexec otherwise) and parse
 /// the last JSON line of stdout, mirroring `dgpu_gate._run_helper`.
 /// Distinguishes a helper timeout (`"helper_timeout"`) from spawn/parse failure
@@ -1035,6 +1054,17 @@ impl DgpuCoordinator {
         Ok(JsonValue::obj(vec![("cancelled", JsonValue::Bool(true))]))
     }
 
+    pub fn kill_holder(&mut self, pid: u32) -> Result<JsonValue, String> {
+        gate_actions::close_single_holder(pid)?;
+        Ok(JsonValue::obj(vec![
+            ("ok", JsonValue::Bool(true)),
+            (
+                "holders",
+                JsonValue::Array(holders_to_json(list_gpu_holder_processes())),
+            ),
+        ]))
+    }
+
     pub fn apply_tuning(&mut self, cfg: &JsonValue) -> Result<JsonValue, String> {
         if !self.has_dgpu {
             return Err("no_dgpu".to_string());
@@ -1114,22 +1144,7 @@ impl DgpuCoordinator {
             && !gated
             && rstatus.as_deref() == Some("active")
         {
-            list_gpu_holder_processes()
-                .into_iter()
-                .map(|h| {
-                    JsonValue::obj(vec![
-                        ("pid", JsonValue::Int(h.pid as i64)),
-                        ("name", JsonValue::Str(h.name)),
-                        ("uid", JsonValue::Int(h.uid as i64)),
-                        ("cmdline", JsonValue::Str(h.cmdline)),
-                        (
-                            "user_unit",
-                            h.user_unit.map(JsonValue::Str).unwrap_or(JsonValue::Null),
-                        ),
-                        ("protected", JsonValue::Bool(h.protected)),
-                    ])
-                })
-                .collect()
+            holders_to_json(list_gpu_holder_processes())
         } else {
             Vec::new()
         };

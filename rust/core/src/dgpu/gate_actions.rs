@@ -546,6 +546,75 @@ fn close_gpu_holders() {
     }
 }
 
+/// Terminate a single non-protected holder PID, re-verifying ownership
+/// before every signal so a reused PID is never signalled by mistake.
+pub fn close_single_holder(pid: u32) -> Result<(), String> {
+    if pid <= 1 {
+        return Err("invalid pid".to_string());
+    }
+    let live = |pid: u32| {
+        super::list_gpu_holder_processes()
+            .into_iter()
+            .find(|h| h.pid == pid)
+    };
+    let wait_gone = |pid: u32, timeout: Duration| -> bool {
+        let deadline = std::time::Instant::now() + timeout;
+        loop {
+            if live(pid).is_none() {
+                return true;
+            }
+            if std::time::Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    // Ok(true) = still holding and killable, Ok(false) = no longer holding.
+    let reverify = |pid: u32| -> Result<bool, String> {
+        match live(pid) {
+            None => Ok(false),
+            Some(h) if !h.protected && h.uid == world::uid() => Ok(true),
+            Some(_) => Err("Cannot kill protected process".to_string()),
+        }
+    };
+
+    let initial = live(pid).ok_or_else(|| format!("pid {pid} is not holding the dGPU"))?;
+    if initial.protected || initial.uid != world::uid() {
+        return Err("Cannot kill protected process".to_string());
+    }
+
+    if let Some(unit) = &initial.user_unit {
+        let _ = std::process::Command::new("systemctl")
+            .args(["--user", "stop", unit])
+            .status();
+        if wait_gone(pid, Duration::from_secs(2)) {
+            return Ok(());
+        }
+    }
+
+    if !reverify(pid)? {
+        return Ok(());
+    }
+    send_signal(pid, 15);
+    if wait_gone(pid, Duration::from_secs(2)) {
+        return Ok(());
+    }
+
+    if !reverify(pid)? {
+        return Ok(());
+    }
+    send_signal(pid, 9);
+    if wait_gone(pid, Duration::from_secs(1)) {
+        return Ok(());
+    }
+
+    if live(pid).is_some() {
+        Err(format!("pid {pid} is still holding the dGPU"))
+    } else {
+        Ok(())
+    }
+}
+
 fn nvidia_powerd_is_active() -> bool {
     std::process::Command::new("systemctl")
         .args(["is-active", "--quiet", "nvidia-powerd.service"])
