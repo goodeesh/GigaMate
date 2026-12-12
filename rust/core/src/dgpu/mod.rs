@@ -990,13 +990,12 @@ impl DgpuCoordinator {
             self.was_gated = inputs.gated;
         }
 
-        // Automatically disable NVIDIA HDMI audio in WirePlumber while dGPU
-        // gating is active (`auto`/`eco`) and no external display is attached
-        // to the dGPU, enabling ~1 s rail-off with zero audio interruption.
+        // Automatically disable NVIDIA HDMI audio in WirePlumber whenever no
+        // external display is attached to the dGPU (even in Optimus), enabling
+        // ~1 s rail-off with zero audio interruption while still re-enabling
+        // HDMI audio automatically when an external display is plugged in.
         let audio_bdf = gate_actions::resolve().and_then(|s| s.audio_bdf);
-        let want_hdmi_disabled =
-            (inputs.mode == policy::MODE_AUTO || inputs.mode == policy::MODE_ECO)
-                && inputs.displays.is_empty();
+        let want_hdmi_disabled = inputs.displays.is_empty();
         hdmi_audio::sync(audio_bdf.as_deref(), want_hdmi_disabled);
 
         // Debounced per-profile `nvidia-powerd` orchestration (45 s settle).
