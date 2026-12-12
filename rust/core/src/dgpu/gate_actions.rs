@@ -452,6 +452,23 @@ fn resume_audio_units(units: &[&str]) {
                 .status();
         }
     }
+    // KDE Plasma's `plasma-pa` volume-key handler runs inside `kded6` and can
+    // lose its PulseAudio event subscription when pipewire-pulse restarts
+    // underneath it (causing volume keys to step ±5% from a stale cached level).
+    // Kick `plasma-kded6.service` if active so it reconnects cleanly.
+    if units.contains(&"pipewire-pulse.service") || units.contains(&"pipewire.service") {
+        let kded_active = std::process::Command::new("systemctl")
+            .args(["--user", "is-active", "--quiet", "plasma-kded6.service"])
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if kded_active {
+            std::thread::sleep(Duration::from_millis(300));
+            let _ = std::process::Command::new("systemctl")
+                .args(["--user", "restart", "plasma-kded6.service"])
+                .status();
+        }
+    }
 }
 
 fn send_signal(pid: u32, sig: i32) {
