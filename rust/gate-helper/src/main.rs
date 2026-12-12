@@ -980,6 +980,19 @@ fn restore_gpu_control_auto(bdf: Option<&str>) {
     }
 }
 
+/// Restore `power/control=auto` on the HDMI-audio sibling function (`.1`) of
+/// the GPU so it can re-suspend together with the dGPU after hand-off.
+fn restore_audio_sibling_control_auto(gpu_bdf: &str) {
+    if gpu_bdf.len() < 2 {
+        return;
+    }
+    let mut candidate = gpu_bdf.to_string();
+    candidate.replace_range(candidate.len() - 1.., "1");
+    if let Some(audio) = verify_audio_sibling(gpu_bdf, Some(&candidate)) {
+        restore_gpu_control_auto(Some(&audio));
+    }
+}
+
 fn restore_after_abort(bdf: Option<&str>, stopped_powerd: bool) {
     restore_gpu_control_auto(bdf);
     if stopped_powerd {
@@ -1559,6 +1572,11 @@ fn cmd_prepare_off(bdf: &str, allow_active: bool) -> i32 {
             );
         }
         stopped_pd = stopped;
+        // nvidia-powerd is stopped and holders drained: hand runtime PM
+        // control back immediately so the GPU re-enters D3cold now instead
+        // of staying pinned in D0 until gate-off runs.
+        restore_gpu_control_auto(Some(bdf));
+        restore_audio_sibling_control_auto(bdf);
     }
 
     emit(
@@ -1640,13 +1658,13 @@ fn cmd_gate_off(
     let audio_holder_error = |holders: &[String]| {
         jobj(vec![
             ("ok", jbool(false)),
-            ("reason", jstr("audio_busy")),
+            ("reason", jstr("audio_card_busy")),
             ("audio_holders", jstrs(holders)),
             (
                 "error",
                 jstr(format!(
-                    "dGPU HDMI audio ({}) is held by {}; release it before removing PCI \
-                     device to avoid kernel hang.",
+                    "audio_card_busy: dGPU HDMI audio ({}) is held by {}; release it before \
+                     removing PCI device to avoid kernel hang.",
                     audio_bdf.clone().unwrap_or_default(),
                     holders.join(", ")
                 )),
