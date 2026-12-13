@@ -507,22 +507,35 @@ impl Runtime {
 
     fn tooltip(&self) -> String {
         let mut parts: Vec<String> = Vec::new();
+        let cpu_pkg_w = self
+            .meter
+            .snapshot(monotonic())
+            .get_f64("cpu_w")
+            .filter(|w| w.is_finite());
         if !self.dgpu.is_transitioning() {
             if let Some(state) = self.acpi.read_state() {
-            if let Some(t) = state.temp_cpu {
-                parts.push(format!("CPU: {t} C"));
-            } else if let Some(t) = state.temp_socket {
-                parts.push(format!("Socket: {t} C"));
-            }
-            if let Some(f) = state.fan1_rpm {
-                parts.push(format!("Fan: {f} RPM"));
-            }
-            if let Some(d) = state.duty_cpu {
-                parts.push(format!("{d}%"));
-            }
-            if let Some(p) = state.profile {
-                parts.push(format!("Profile: {}", self.profile_name(p)));
-            }
+                if let Some(t) = state.temp_cpu {
+                    match cpu_pkg_w {
+                        Some(w) => parts.push(format!("CPU: {t} C ({w:.1} W)")),
+                        None => parts.push(format!("CPU: {t} C")),
+                    }
+                } else if let Some(t) = state.temp_socket {
+                    match cpu_pkg_w {
+                        Some(w) => parts.push(format!("Socket: {t} C ({w:.1} W)")),
+                        None => parts.push(format!("Socket: {t} C")),
+                    }
+                } else if let Some(w) = cpu_pkg_w {
+                    parts.push(format!("CPU: {w:.1} W"));
+                }
+                if let Some(f) = state.fan1_rpm {
+                    parts.push(format!("Fan: {f} RPM"));
+                }
+                if let Some(d) = state.duty_cpu {
+                    parts.push(format!("{d}%"));
+                }
+                if let Some(p) = state.profile {
+                    parts.push(format!("Profile: {}", self.profile_name(p)));
+                }
             }
         }
         let gpu = world::gpu_info();
@@ -532,11 +545,41 @@ impl Runtime {
         let info = battery::read_info();
         if info.present {
             let ac = if info.ac_online { "AC" } else { "Bat" };
+            let est = self.battery_estimator.snapshot();
+            let rate_str = est
+                .get_f64("rate_w")
+                .filter(|w| w.is_finite() && w.abs() >= 0.1)
+                .map(|w| {
+                    if w > 0.0 {
+                        format!("+{w:.1} W")
+                    } else {
+                        format!("{:.1} W", w.abs())
+                    }
+                });
+            let eta_str = est
+                .get_f64("eta_minutes")
+                .filter(|m| m.is_finite() && *m >= 1.0)
+                .map(|m| {
+                    let mins = m.round() as i64;
+                    let h = mins / 60;
+                    let rem = mins % 60;
+                    if h > 0 {
+                        format!("{h}h {rem:02}m")
+                    } else {
+                        format!("{rem}m")
+                    }
+                });
+            let mut detail = vec![ac.to_string()];
             if cfg_bool(&self.cfg, "charge_topup_active", false) {
-                parts.push(format!("Batt: {}% ({ac} - 100% Top-Up)", info.capacity));
-            } else {
-                parts.push(format!("Batt: {}% ({ac})", info.capacity));
+                detail.push("100% Top-Up".to_string());
             }
+            if let Some(r) = rate_str {
+                detail.push(r);
+            }
+            if let Some(e) = eta_str {
+                detail.push(e);
+            }
+            parts.push(format!("Batt: {}% ({})", info.capacity, detail.join(" · ")));
         }
         if parts.is_empty() {
             "GigaMate".into()
