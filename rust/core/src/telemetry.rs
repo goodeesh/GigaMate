@@ -337,8 +337,17 @@ impl PowerMeter {
         } else {
             -1
         };
+        let cpu_w = match read_f64("cpu_w") {
+            JsonValue::Null => crate::powerd_client::get_status()
+                .ok()
+                .and_then(|s| s.get("idle_diag").and_then(|i| i.get_f64("cpu_pkg_w")))
+                .filter(|v| v.is_finite())
+                .map(JsonValue::Float)
+                .unwrap_or(JsonValue::Null),
+            other => other,
+        };
         JsonValue::obj(vec![
-            ("cpu_w", read_f64("cpu_w")),
+            ("cpu_w", cpu_w),
             ("dgpu_temp_c", read_temp()),
             ("dgpu_w", read_f64("dgpu_w")),
             ("stale", JsonValue::Bool(stale)),

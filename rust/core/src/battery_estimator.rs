@@ -23,11 +23,13 @@ const SAMPLE_SEC: f64 = 15.0;
 /// EMA time constant: alpha = 1 - exp(-SAMPLE_SEC / EMA_TAU_SEC) ≈ 0.049.
 const EMA_TAU_SEC: f64 = 300.0;
 /// Samples required before the estimate is trusted.
-const READY_SAMPLES: usize = 3;
+const READY_SAMPLES: usize = 2;
 /// Wall-clock gap beyond which the window is stale (suspend, long skip).
 const GAP_SEC: f64 = 90.0;
 /// An instantaneous jump beyond this fraction of the current rate restarts.
-const JUMP_FRAC: f64 = 0.5;
+/// Set above brief app-launch spikes (e.g. opening GigaMate Center) so the
+/// median filter absorbs transient bursts instead of resetting to "Estimating…".
+const JUMP_FRAC: f64 = 1.2;
 /// Below this rate the ETA would explode; report none instead.
 const MIN_RATE_W: f64 = 0.1;
 

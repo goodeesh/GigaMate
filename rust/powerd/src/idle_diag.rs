@@ -16,6 +16,41 @@ use crate::policy::PowerPolicy;
 #[derive(Debug, Default, Clone)]
 pub struct CpuIdleSnapshot {
     pub states_us: BTreeMap<String, u64>,
+    pub rapl_energy_uj: Option<(std::time::Instant, u64)>,
+    pub last_cpu_pkg_w: Option<f64>,
+}
+
+fn read_rapl_energy_uj() -> Option<(u64, u64)> {
+    let base = Path::new("/sys/class/powercap/intel-rapl:0");
+    let energy = read_trim(&base.join("energy_uj"))?.parse::<u64>().ok()?;
+    let max_range = read_trim(&base.join("max_energy_range_uj"))
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(u64::MAX);
+    Some((energy, max_range))
+}
+
+fn sample_cpu_pkg_w(prev: &mut Option<CpuIdleSnapshot>) -> Option<f64> {
+    let (energy, max_range) = read_rapl_energy_uj()?;
+    let now = std::time::Instant::now();
+    let snap = prev.get_or_insert_with(CpuIdleSnapshot::default);
+    if let Some((prev_ts, prev_uj)) = snap.rapl_energy_uj {
+        let dt = now.duration_since(prev_ts).as_secs_f64();
+        if dt >= 0.4 {
+            let delta = if energy >= prev_uj {
+                energy - prev_uj
+            } else {
+                max_range.saturating_sub(prev_uj).saturating_add(energy)
+            };
+            let watts = (delta as f64) / (dt * 1_000_000.0);
+            if watts.is_finite() && (0.0..=300.0).contains(&watts) {
+                snap.last_cpu_pkg_w = Some((watts * 10.0).round() / 10.0);
+            }
+            snap.rapl_energy_uj = Some((now, energy));
+        }
+    } else {
+        snap.rapl_energy_uj = Some((now, energy));
+    }
+    snap.last_cpu_pkg_w
 }
 
 fn read_trim(path: &Path) -> Option<String> {
@@ -210,9 +245,8 @@ fn compute_cstate_residency(
     } else {
         cur.clone()
     };
-    *prev = Some(CpuIdleSnapshot {
-        states_us: cur.clone(),
-    });
+    let snap = prev.get_or_insert_with(CpuIdleSnapshot::default);
+    snap.states_us = cur.clone();
     let sum_delta: u64 = deltas.values().sum();
     let source = if sum_delta > 0 { &deltas } else { &cur };
     let total: u64 = source.values().sum();
@@ -365,6 +399,7 @@ pub fn read_idle_diag(policy: &PowerPolicy, prev_idle: &mut Option<CpuIdleSnapsh
     let stuck_count = (stuck_pci.len() + stuck_usb.len()) as i64;
     let deepest = deepest_cstate();
     let vendor = cpu_vendor();
+    let cpu_pkg_w = sample_cpu_pkg_w(prev_idle);
     let residency = compute_cstate_residency(prev_idle);
     let (verdict, verdict_tone) = cstate_verdict(vendor, deepest.as_deref(), &residency);
     let opt_i64 = |v: Option<i64>| v.map(JsonValue::Int).unwrap_or(JsonValue::Null);
@@ -381,6 +416,7 @@ pub fn read_idle_diag(policy: &PowerPolicy, prev_idle: &mut Option<CpuIdleSnapsh
         ),
         ("suspend_success_count", JsonValue::Int(suspend_success_count())),
         ("deepest_cstate", opt_str(deepest)),
+        ("cpu_pkg_w", opt_f64(cpu_pkg_w)),
         ("cstate_verdict", opt_str(verdict)),
         ("cstate_verdict_tone", JsonValue::Str(verdict_tone.to_string())),
         (
