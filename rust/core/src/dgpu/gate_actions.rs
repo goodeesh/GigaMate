@@ -10,7 +10,34 @@ use std::time::Duration;
 use gigamate_common::json::JsonValue;
 use gigamate_common::world;
 
+use super::holders::{self, HolderScanContext};
+use super::power_view::ProcessIdentity;
 use super::{run_helper_result, GATE_HELPER};
+
+pub const CLOSE_TERM_GRACE_SEC: f64 = 3.0;
+pub const CLOSE_KILL_GRACE_SEC: f64 = 2.0;
+
+/// Progress emitted while closing confirmed holder identities.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CloseEvent {
+    Started { targets: usize },
+    UnitStopping { unit: String },
+    TermSent { pid: u32, start_ticks: u64 },
+    KillSent { pid: u32, start_ticks: u64 },
+    TargetGone { pid: u32, start_ticks: u64 },
+    TargetFailed { pid: u32, message: String },
+}
+
+/// Progress emitted by `gate_off` / `gate_on` from inside the worker job.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GatePhase {
+    Update {
+        phase: &'static str,
+        detail: Option<String>,
+    },
+    Done,
+    Failed(String),
+}
 
 pub struct GateSpec {
     pub bdf: String,
@@ -471,148 +498,320 @@ fn resume_audio_units(units: &[&str]) {
     }
 }
 
-fn send_signal(pid: u32, sig: i32) {
-    extern "C" {
-        fn kill(pid: i32, sig: i32) -> i32;
-    }
-    unsafe {
-        kill(pid as i32, sig);
+fn last_errno() -> i32 {
+    std::io::Error::last_os_error()
+        .raw_os_error()
+        .unwrap_or(libc::EIO)
+}
+
+fn pidfd_open_raw(pid: u32) -> Result<i32, i32> {
+    let res = unsafe {
+        libc::syscall(
+            libc::SYS_pidfd_open,
+            pid as libc::c_long,
+            0 as libc::c_long,
+        )
+    };
+    if res >= 0 {
+        Ok(res as i32)
+    } else {
+        Err(last_errno())
     }
 }
 
-/// Close non-protected user processes / user systemd units holding `/dev/nvidia*`
-/// (mirrors Python `dgpu_gate.close_gpu_holders`).
-fn close_gpu_holders() {
-    let targets: Vec<_> = super::list_gpu_holder_processes()
-        .into_iter()
-        .filter(|h| !h.protected)
-        .collect();
-    if targets.is_empty() {
-        return;
+fn pidfd_send_signal_raw(fd: i32, sig: i32) -> Result<(), i32> {
+    let res = unsafe {
+        libc::syscall(
+            libc::SYS_pidfd_send_signal,
+            fd as libc::c_long,
+            sig as libc::c_long,
+            0 as libc::c_long,
+            0 as libc::c_long,
+        )
+    };
+    if res == 0 {
+        Ok(())
+    } else {
+        Err(last_errno())
     }
-    let mut stopped_units: Vec<String> = Vec::new();
-    let mut unit_pids: Vec<u32> = Vec::new();
-    for h in &targets {
-        if let Some(ref unit) = h.user_unit {
-            if !stopped_units.contains(unit) {
-                let _ = std::process::Command::new("systemctl")
-                    .args(["--user", "stop", unit])
-                    .status();
-                stopped_units.push(unit.clone());
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SignalOutcome {
+    Sent,
+    Gone,
+    Protected,
+}
+
+fn send_signal_if_identity_matched(
+    id: ProcessIdentity,
+    sig: i32,
+) -> Result<SignalOutcome, String> {
+    let Some(live) = holders::read_live_process(id.pid) else {
+        return Ok(SignalOutcome::Gone);
+    };
+    if live.start_ticks != id.start_ticks {
+        return Ok(SignalOutcome::Gone);
+    }
+    if live.protected || live.uid != world::uid() {
+        return Ok(SignalOutcome::Protected);
+    }
+
+    match pidfd_open_raw(id.pid) {
+        Ok(fd) => {
+            let outcome = match holders::read_live_process(id.pid) {
+                None => SignalOutcome::Gone,
+                Some(recheck) if recheck.start_ticks != id.start_ticks => {
+                    SignalOutcome::Gone
+                }
+                Some(recheck) if recheck.protected || recheck.uid != world::uid() => {
+                    SignalOutcome::Protected
+                }
+                Some(_) => match pidfd_send_signal_raw(fd, sig) {
+                    Ok(()) => SignalOutcome::Sent,
+                    Err(errno) if errno == libc::ESRCH => SignalOutcome::Gone,
+                    Err(errno) => {
+                        unsafe { libc::close(fd) };
+                        return Err(format!(
+                            "pidfd_send_signal({}, {sig}) failed: {}",
+                            id.pid,
+                            std::io::Error::from_raw_os_error(errno)
+                        ));
+                    }
+                },
+            };
+            unsafe { libc::close(fd) };
+            Ok(outcome)
+        }
+        Err(errno) if errno == libc::ESRCH => Ok(SignalOutcome::Gone),
+        Err(errno) if errno == libc::ENOSYS || errno == libc::EINVAL => {
+            // Kernel without pidfd support: re-check identity immediately
+            // before signalling; never send a PID-only signal.
+            let Some(recheck) = holders::read_live_process(id.pid) else {
+                return Ok(SignalOutcome::Gone);
+            };
+            if recheck.start_ticks != id.start_ticks {
+                return Ok(SignalOutcome::Gone);
             }
-            unit_pids.push(h.pid);
+            if recheck.protected || recheck.uid != world::uid() {
+                return Ok(SignalOutcome::Protected);
+            }
+            let res = unsafe { libc::kill(id.pid as i32, sig) };
+            if res == 0 {
+                Ok(SignalOutcome::Sent)
+            } else {
+                let errno = last_errno();
+                if errno == libc::ESRCH {
+                    Ok(SignalOutcome::Gone)
+                } else {
+                    Err(format!(
+                        "kill({}, {sig}) failed: {}",
+                        id.pid,
+                        std::io::Error::from_raw_os_error(errno)
+                    ))
+                }
+            }
         }
-    }
-    let direct: Vec<u32> = targets
-        .iter()
-        .filter(|h| !unit_pids.contains(&h.pid))
-        .map(|h| h.pid)
-        .collect();
-    if direct.is_empty() {
-        return;
-    }
-    // SIGTERM (15)
-    for &pid in &direct {
-        send_signal(pid, 15);
-    }
-    let term_deadline = std::time::Instant::now() + Duration::from_secs(3);
-    while std::time::Instant::now() < term_deadline {
-        let still_holding = super::list_gpu_holder_processes()
-            .into_iter()
-            .any(|h| !h.protected && direct.contains(&h.pid));
-        if !still_holding {
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    // SIGKILL (9) for stubborn holders
-    for &pid in &direct {
-        let still = super::list_gpu_holder_processes()
-            .into_iter()
-            .any(|h| !h.protected && h.pid == pid);
-        if still {
-            send_signal(pid, 9);
-        }
-    }
-    let kill_deadline = std::time::Instant::now() + Duration::from_secs(2);
-    while std::time::Instant::now() < kill_deadline {
-        let still_holding = super::list_gpu_holder_processes()
-            .into_iter()
-            .any(|h| !h.protected && direct.contains(&h.pid));
-        if !still_holding {
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(100));
+        Err(errno) => Err(format!(
+            "pidfd_open({}) failed: {}",
+            id.pid,
+            std::io::Error::from_raw_os_error(errno)
+        )),
     }
 }
 
-/// Terminate a single non-protected holder PID, re-verifying ownership
-/// before every signal so a reused PID is never signalled by mistake.
+fn identity_alive(id: ProcessIdentity) -> bool {
+    holders::read_live_process(id.pid)
+        .map(|live| live.start_ticks == id.start_ticks)
+        .unwrap_or(false)
+}
+
+/// Close confirmed target identities politely: stop user units where
+/// applicable, SIGTERM, wait `CLOSE_TERM_GRACE_SEC`, then SIGKILL and wait
+/// `CLOSE_KILL_GRACE_SEC`. Identity and protection are re-read before every
+/// signal; protected or other-UID processes are never signalled.
+pub fn close_targets(
+    targets: &[ProcessIdentity],
+    progress: &mut dyn FnMut(CloseEvent),
+) -> Result<(), String> {
+    if targets.is_empty() {
+        return Ok(());
+    }
+    let mut ids: Vec<ProcessIdentity> = Vec::new();
+    for &id in targets {
+        if id.pid <= 1 {
+            return Err("invalid pid".to_string());
+        }
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    progress(CloseEvent::Started {
+        targets: ids.len(),
+    });
+
+    let mut candidates: Vec<ProcessIdentity> = Vec::new();
+    for &id in &ids {
+        match holders::read_live_process(id.pid) {
+            Some(live) if live.start_ticks == id.start_ticks => {
+                if live.protected || live.uid != world::uid() {
+                    progress(CloseEvent::TargetFailed {
+                        pid: id.pid,
+                        message: "protected process".to_string(),
+                    });
+                } else {
+                    candidates.push(id);
+                }
+            }
+            Some(_) => progress(CloseEvent::TargetGone {
+                pid: id.pid,
+                start_ticks: id.start_ticks,
+            }),
+            None => progress(CloseEvent::TargetGone {
+                pid: id.pid,
+                start_ticks: id.start_ticks,
+            }),
+        }
+    }
+
+    let mut stopped_units: Vec<String> = Vec::new();
+    for &id in &candidates {
+        let Some(live) = holders::read_live_process(id.pid) else {
+            continue;
+        };
+        if live.start_ticks != id.start_ticks {
+            continue;
+        }
+        if let Some(unit) = live.user_unit {
+            if !stopped_units.contains(&unit) {
+                progress(CloseEvent::UnitStopping { unit: unit.clone() });
+                let _ = std::process::Command::new("systemctl")
+                    .args(["--user", "stop", "--no-block", &unit])
+                    .status();
+                stopped_units.push(unit);
+            }
+        }
+    }
+
+    for &id in &candidates {
+        match send_signal_if_identity_matched(id, libc::SIGTERM) {
+            Ok(SignalOutcome::Sent) => progress(CloseEvent::TermSent {
+                pid: id.pid,
+                start_ticks: id.start_ticks,
+            }),
+            Ok(SignalOutcome::Gone) => progress(CloseEvent::TargetGone {
+                pid: id.pid,
+                start_ticks: id.start_ticks,
+            }),
+            Ok(SignalOutcome::Protected) => progress(CloseEvent::TargetFailed {
+                pid: id.pid,
+                message: "protected process".to_string(),
+            }),
+            Err(err) => progress(CloseEvent::TargetFailed {
+                pid: id.pid,
+                message: err,
+            }),
+        }
+    }
+    let term_deadline =
+        std::time::Instant::now() + Duration::from_secs_f64(CLOSE_TERM_GRACE_SEC);
+    while std::time::Instant::now() < term_deadline {
+        if candidates.iter().all(|id| !identity_alive(*id)) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+
+    for &id in &candidates {
+        if !identity_alive(id) {
+            continue;
+        }
+        match send_signal_if_identity_matched(id, libc::SIGKILL) {
+            Ok(SignalOutcome::Sent) => progress(CloseEvent::KillSent {
+                pid: id.pid,
+                start_ticks: id.start_ticks,
+            }),
+            Ok(SignalOutcome::Gone) => progress(CloseEvent::TargetGone {
+                pid: id.pid,
+                start_ticks: id.start_ticks,
+            }),
+            Ok(SignalOutcome::Protected) => progress(CloseEvent::TargetFailed {
+                pid: id.pid,
+                message: "protected process".to_string(),
+            }),
+            Err(err) => progress(CloseEvent::TargetFailed {
+                pid: id.pid,
+                message: err,
+            }),
+        }
+    }
+    let kill_deadline =
+        std::time::Instant::now() + Duration::from_secs_f64(CLOSE_KILL_GRACE_SEC);
+    while std::time::Instant::now() < kill_deadline {
+        if candidates.iter().all(|id| !identity_alive(*id)) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+
+    let mut remaining: Vec<String> = Vec::new();
+    for &id in &ids {
+        if let Some(live) = holders::read_live_process(id.pid) {
+            if live.start_ticks == id.start_ticks {
+                remaining.push(format!("{} ({})", id.pid, if live.protected || live.uid != world::uid() { "protected" } else { "still running" }));
+                progress(CloseEvent::TargetFailed {
+                    pid: id.pid,
+                    message: if live.protected || live.uid != world::uid() {
+                        "protected process remains".to_string()
+                    } else {
+                        "process still running".to_string()
+                    },
+                });
+            } else {
+                progress(CloseEvent::TargetGone {
+                    pid: id.pid,
+                    start_ticks: id.start_ticks,
+                });
+            }
+        } else {
+            progress(CloseEvent::TargetGone {
+                pid: id.pid,
+                start_ticks: id.start_ticks,
+            });
+        }
+    }
+    if remaining.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "confirmed process identity remains: {}",
+            remaining.join(", ")
+        ))
+    }
+}
+
+/// Terminate a single non-protected holder PID by resolving its live identity
+/// and delegating to [`close_targets`] (never a PID-only signal path).
 pub fn close_single_holder(pid: u32) -> Result<(), String> {
     if pid <= 1 {
         return Err("invalid pid".to_string());
     }
-    let live = |pid: u32| {
-        super::list_gpu_holder_processes()
-            .into_iter()
-            .find(|h| h.pid == pid)
-    };
-    let wait_gone = |pid: u32, timeout: Duration| -> bool {
-        let deadline = std::time::Instant::now() + timeout;
-        loop {
-            if live(pid).is_none() {
-                return true;
-            }
-            if std::time::Instant::now() >= deadline {
-                return false;
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        }
-    };
-    // Ok(true) = still holding and killable, Ok(false) = no longer holding.
-    let reverify = |pid: u32| -> Result<bool, String> {
-        match live(pid) {
-            None => Ok(false),
-            Some(h) if !h.protected && h.uid == world::uid() => Ok(true),
-            Some(_) => Err("Cannot kill protected process".to_string()),
-        }
-    };
-
-    let initial = live(pid).ok_or_else(|| format!("pid {pid} is not holding the dGPU"))?;
-    if initial.protected || initial.uid != world::uid() {
+    let bdf = world::dgpu_bdf();
+    let runtime_status = bdf.as_deref().and_then(super::pci_runtime_status);
+    let scan = holders::scan_holders(&HolderScanContext {
+        dgpu_bdf: bdf,
+        runtime_status,
+    });
+    let proc = scan
+        .apps
+        .iter()
+        .flat_map(|app| app.processes.iter())
+        .find(|p| p.pid == pid)
+        .ok_or_else(|| format!("pid {pid} is not holding the dGPU"))?;
+    if proc.protected || proc.uid != world::uid() {
         return Err("Cannot kill protected process".to_string());
     }
-
-    if let Some(unit) = &initial.user_unit {
-        let _ = std::process::Command::new("systemctl")
-            .args(["--user", "stop", "--no-block", unit])
-            .status();
-        if wait_gone(pid, Duration::from_secs(2)) {
-            return Ok(());
-        }
-    }
-
-    if !reverify(pid)? {
-        return Ok(());
-    }
-    send_signal(pid, 15);
-    if wait_gone(pid, Duration::from_secs(2)) {
-        return Ok(());
-    }
-
-    if !reverify(pid)? {
-        return Ok(());
-    }
-    send_signal(pid, 9);
-    if wait_gone(pid, Duration::from_secs(1)) {
-        return Ok(());
-    }
-
-    if live(pid).is_some() {
-        Err(format!("pid {pid} is still holding the dGPU"))
-    } else {
-        Ok(())
-    }
+    close_targets(&[proc.identity()], &mut |_| {})
 }
 
 pub(crate) fn nvidia_powerd_is_active() -> bool {
@@ -825,52 +1024,57 @@ pub(crate) fn stop_nvidia_powerd_safely(bdf: &str) -> Result<JsonValue, String> 
     run(&args, 90)
 }
 
-pub fn gate_off(allow_active: bool, close_holders: bool) -> Result<JsonValue, String> {
+pub fn gate_off(progress: &mut dyn FnMut(GatePhase)) -> Result<JsonValue, String> {
     let spec = resolve().ok_or_else(|| "gate_config_unresolved".to_string())?;
     let guard = TransitionGuard::acquire(
         "off",
         "cutting",
-        "Cutting the dGPU power rail (closing GPU users and audio units)…",
+        "Cutting the dGPU power rail (audio units and powerd preparation)…",
         "core",
     )?;
-
-    if close_holders {
-        close_gpu_holders();
-        wait_for_dgpu_suspend(&spec.bdf, Duration::from_secs(12));
-    }
+    progress(GatePhase::Update {
+        phase: "cutting",
+        detail: Some("Preparing the dGPU power rail…".to_string()),
+    });
 
     let audio_bdf = spec.audio_bdf.clone();
     // Release only the NVIDIA HDMI ALSA card early (zero impact on other audio
     // devices) so `.1` can runtime-suspend immediately and never delay `.0`'s
     // RTD3 entry. Full `pause_audio_units()` fallback still waits until after
     // D3cold so audio is never down during the RTD3 wait.
+    progress(GatePhase::Update {
+        phase: "cutting",
+        detail: Some("Releasing NVIDIA HDMI audio…".to_string()),
+    });
     let mut audio_released = audio_bdf
         .as_deref()
         .map(release_nvidia_audio_card)
         .unwrap_or(true);
 
-    let mut prepared = false;
     let mut stopped_powerd = spec.stopped_powerd;
     if nvidia_powerd_is_active() {
-        let mut prep_args = vec![
+        progress(GatePhase::Update {
+            phase: "waiting_sleep",
+            detail: Some("Stopping nvidia-powerd…".to_string()),
+        });
+        let prep_args = vec![
             "prepare-off".to_string(),
             "--bdf".to_string(),
             spec.bdf.clone(),
         ];
-        if allow_active {
-            prep_args.push("--allow-active".to_string());
-        }
         match run(&prep_args, 90) {
             Ok(prep_res) => {
-                prepared = true;
                 if prep_res.get_bool("stopped_nvidia_powerd") == Some(true) {
                     stopped_powerd = true;
                 }
-                if !allow_active {
-                    wait_for_dgpu_suspend(&spec.bdf, Duration::from_secs(20));
-                }
+                progress(GatePhase::Update {
+                    phase: "waiting_sleep",
+                    detail: Some("Waiting for discrete GPU to enter D3cold sleep…".to_string()),
+                });
+                wait_for_dgpu_suspend(&spec.bdf, Duration::from_secs(20));
             }
             Err(err) => {
+                progress(GatePhase::Failed(err.clone()));
                 guard.finish(false, Some(&err));
                 return Err(err);
             }
@@ -885,6 +1089,10 @@ pub fn gate_off(allow_active: bool, close_holders: bool) -> Result<JsonValue, St
         world::read_trim(&rstatus_path).as_deref(),
         Some("suspending") | Some("resuming")
     ) {
+        progress(GatePhase::Update {
+            phase: "waiting_sleep",
+            detail: Some("Waiting for discrete GPU to enter D3cold sleep…".to_string()),
+        });
         wait_for_dgpu_suspend(&spec.bdf, Duration::from_secs(15));
     }
 
@@ -896,6 +1104,10 @@ pub fn gate_off(allow_active: bool, close_holders: bool) -> Result<JsonValue, St
             .map(release_nvidia_audio_card)
             .unwrap_or(true);
         if !audio_released {
+            progress(GatePhase::Update {
+                phase: "cutting",
+                detail: Some("Pausing audio units…".to_string()),
+            });
             paused = pause_audio_units();
         }
     }
@@ -925,12 +1137,13 @@ pub fn gate_off(allow_active: bool, close_holders: bool) -> Result<JsonValue, St
         args.push("--quirk".into());
         args.push(q.clone());
     }
-    if allow_active || prepared {
-        args.push("--allow-active".into());
-    }
     if stopped_powerd {
         args.push("--stopped-nvidia-powerd".into());
     }
+    progress(GatePhase::Update {
+        phase: "cutting",
+        detail: Some("Cutting the dGPU power rail…".to_string()),
+    });
     let mut res = run(&args, 90);
     let needs_retry = paused.is_empty()
         && audio_bdf.is_some()
@@ -940,6 +1153,10 @@ pub fn gate_off(allow_active: bool, close_holders: bool) -> Result<JsonValue, St
         // `--stopped-nvidia-powerd` was set; drop that flag so the retry lets
         // `cmd_gate_off` handle `nvidia-powerd` cleanly instead of aborting.
         args.retain(|a| a != "--stopped-nvidia-powerd");
+        progress(GatePhase::Update {
+            phase: "cutting",
+            detail: Some("Retrying after pausing audio units…".to_string()),
+        });
         paused = pause_audio_units();
         res = run(&args, 90);
     }
@@ -947,13 +1164,19 @@ pub fn gate_off(allow_active: bool, close_holders: bool) -> Result<JsonValue, St
         resume_audio_units(&paused);
     }
     match &res {
-        Ok(_) => guard.finish(true, None),
-        Err(err) => guard.finish(false, Some(err)),
+        Ok(_) => {
+            progress(GatePhase::Done);
+            guard.finish(true, None)
+        }
+        Err(err) => {
+            progress(GatePhase::Failed(err.clone()));
+            guard.finish(false, Some(err))
+        }
     }
     res
 }
 
-pub fn gate_on() -> Result<JsonValue, String> {
+pub fn gate_on(progress: &mut dyn FnMut(GatePhase)) -> Result<JsonValue, String> {
     let spec = resolve().ok_or_else(|| "gate_config_unresolved".to_string())?;
     let guard = TransitionGuard::acquire(
         "on",
@@ -961,6 +1184,10 @@ pub fn gate_on() -> Result<JsonValue, String> {
         "Waking the dGPU and rebinding its driver — this can take up to ~30 s…",
         "core",
     )?;
+    progress(GatePhase::Update {
+        phase: "waking",
+        detail: Some("Restoring the dGPU power rail and rescanning PCI…".to_string()),
+    });
     let mut args: Vec<String> = vec![
         "gate-on".into(),
         "--path".into(),
@@ -985,8 +1212,14 @@ pub fn gate_on() -> Result<JsonValue, String> {
     }
     let res = run(&args, 45);
     match &res {
-        Ok(_) => guard.finish(true, None),
-        Err(err) => guard.finish(false, Some(err)),
+        Ok(_) => {
+            progress(GatePhase::Done);
+            guard.finish(true, None)
+        }
+        Err(err) => {
+            progress(GatePhase::Failed(err.clone()));
+            guard.finish(false, Some(err))
+        }
     }
     res
 }
@@ -1035,7 +1268,7 @@ mod tests {
         );
         std::env::set_var("GIGAMATE_PCI_SYSFS", "/tmp/gigamate-no-such-pci");
         let spec = resolve();
-        let err = gate_off(false, false).unwrap_err();
+        let err = gate_off(&mut |_| {}).unwrap_err();
         match prev_cfg {
             Some(v) => std::env::set_var("XDG_CONFIG_HOME", v),
             None => std::env::remove_var("XDG_CONFIG_HOME"),

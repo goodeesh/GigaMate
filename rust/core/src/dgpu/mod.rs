@@ -8,6 +8,7 @@
 
 pub mod gate_actions;
 pub mod hdmi_audio;
+pub mod holders;
 pub mod policy;
 pub mod power_view;
 pub mod powerd_orch;
@@ -159,161 +160,43 @@ fn confirm_dialog_open() -> bool {
     unsafe { flock(file.as_raw_fd(), 2 | 4) != 0 }
 }
 
-const MANAGED_POWER_DAEMONS: &[&str] = &["nvidia-powerd"];
-const PROTECTED_COMM: &[&str] = &[
-    "kwin_wayland",
-    "kwin_x11",
-    "plasmashell",
-    "xwayland",
-    "xorg",
-    "gnome-shell",
-    "sway",
-    "hyprland",
-    "systemd",
-    "sddm",
-    "gdm",
-    "pipewire",
-    "wireplumber",
-    "pulseaudio",
-];
-
-#[derive(Debug, Clone)]
-pub struct HolderProcess {
-    pub pid: u32,
-    pub name: String,
-    pub uid: u32,
-    pub cmdline: String,
-    pub user_unit: Option<String>,
-    pub protected: bool,
+fn scan_current_holders() -> power_view::HolderScan {
+    let bdf = world::dgpu_bdf();
+    let runtime_status = bdf.as_deref().and_then(pci_runtime_status);
+    holders::scan_holders(&holders::HolderScanContext {
+        dgpu_bdf: bdf,
+        runtime_status,
+    })
 }
 
-fn detect_user_unit(proc_dir: &Path, uid: u32) -> Option<String> {
-    let cgroup = world::read_text(&proc_dir.join("cgroup"))?;
-    let marker = format!("user@{uid}.service/");
-    for line in cgroup.lines() {
-        if let Some(idx) = line.find(&marker) {
-            let rest = &line[idx + marker.len()..];
-            for seg in rest.split('/').rev() {
-                if seg.ends_with(".service")
-                    && !seg.starts_with("app-")
-                    && !seg.starts_with("plasma-")
-                {
-                    return Some(seg.to_string());
-                }
-            }
-        }
-    }
-    None
-}
-
-/// Detailed list of processes holding `/dev/nvidia*` open (mirrors Python's
-/// `dgpu_gate.list_gpu_holder_processes`).
-pub fn list_gpu_holder_processes() -> Vec<HolderProcess> {
-    use std::os::unix::fs::MetadataExt;
-    let my_uid = world::uid();
-    let my_pid = std::process::id();
-    let mut found: Vec<HolderProcess> = Vec::new();
-    let Ok(procs) = std::fs::read_dir("/proc") else {
-        return found;
-    };
-    for proc_entry in procs.flatten() {
-        let pid_str = proc_entry.file_name().to_string_lossy().to_string();
-        let Ok(pid) = pid_str.parse::<u32>() else {
-            continue;
-        };
-        if pid <= 1 || pid == my_pid {
-            continue;
-        }
-        let pdir = proc_entry.path();
-        let Ok(fds) = std::fs::read_dir(pdir.join("fd")) else {
-            continue;
-        };
-        let mut holds = false;
-        for fd in fds.flatten() {
-            if let Ok(target) = std::fs::read_link(fd.path()) {
-                if target.to_string_lossy().starts_with("/dev/nvidia") {
-                    holds = true;
-                    break;
-                }
-            }
-        }
-        if !holds {
-            continue;
-        }
-        let name = world::read_text(&pdir.join("comm"))
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| pid_str.clone());
-        if MANAGED_POWER_DAEMONS.contains(&name.as_str()) {
-            continue;
-        }
-        let Ok(meta) = std::fs::metadata(&pdir) else {
-            continue;
-        };
-        let st_uid = meta.uid();
-        let cmdline = std::fs::read(pdir.join("cmdline"))
-            .ok()
-            .map(|raw| {
-                raw.split(|&b| b == 0)
-                    .filter(|s| !s.is_empty())
-                    .map(|s| String::from_utf8_lossy(s).into_owned())
-                    .collect::<Vec<_>>()
-                    .join(" ")
-            })
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| name.clone());
-        let user_unit = if st_uid == my_uid {
-            detect_user_unit(&pdir, my_uid)
-        } else {
-            None
-        };
-        let protected = st_uid != my_uid || PROTECTED_COMM.contains(&name.to_lowercase().as_str());
-        found.push(HolderProcess {
-            pid,
-            name,
-            uid: st_uid,
-            cmdline,
-            user_unit,
-            protected,
-        });
-    }
-    found.sort_by(|a, b| {
-        a.name
-            .to_lowercase()
-            .cmp(&b.name.to_lowercase())
-            .then_with(|| a.pid.cmp(&b.pid))
-    });
-    found
-}
-
-/// Names of processes holding `/dev/nvidia*` open (mirrors the Python scan).
-pub fn gpu_holders() -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for h in list_gpu_holder_processes() {
-        if !out.contains(&h.name) {
-            out.push(h.name);
+fn holder_processes_json(scan: &power_view::HolderScan) -> Vec<JsonValue> {
+    let mut out = Vec::new();
+    for app in &scan.apps {
+        for p in &app.processes {
+            out.push(JsonValue::obj(vec![
+                ("pid", JsonValue::Int(p.pid as i64)),
+                ("name", JsonValue::Str(p.name.clone())),
+                ("uid", JsonValue::Int(p.uid as i64)),
+                ("cmdline", JsonValue::Str(p.cmdline.clone())),
+                (
+                    "user_unit",
+                    app.unit.clone().map(JsonValue::Str).unwrap_or(JsonValue::Null),
+                ),
+                ("protected", JsonValue::Bool(p.protected)),
+                ("start_ticks", JsonValue::Int(p.start_ticks as i64)),
+                (
+                    "sources",
+                    JsonValue::Array(
+                        p.sources
+                            .iter()
+                            .map(|s| JsonValue::Str(s.as_str().into()))
+                            .collect(),
+                    ),
+                ),
+            ]));
         }
     }
     out
-}
-
-fn holders_to_json(holders: Vec<HolderProcess>) -> Vec<JsonValue> {
-    holders
-        .into_iter()
-        .map(|h| {
-            JsonValue::obj(vec![
-                ("pid", JsonValue::Int(h.pid as i64)),
-                ("name", JsonValue::Str(h.name)),
-                ("uid", JsonValue::Int(h.uid as i64)),
-                ("cmdline", JsonValue::Str(h.cmdline)),
-                (
-                    "user_unit",
-                    h.user_unit.map(JsonValue::Str).unwrap_or(JsonValue::Null),
-                ),
-                ("protected", JsonValue::Bool(h.protected)),
-            ])
-        })
-        .collect()
 }
 
 /// Run a privileged helper (direct when root, via pkexec otherwise) and parse
@@ -547,7 +430,7 @@ impl Io for SystemIo {
     }
 
     fn gpu_in_use(&mut self) -> bool {
-        !gpu_holders().is_empty()
+        !scan_current_holders().apps.is_empty()
     }
 
     fn power_state(&mut self) -> Option<String> {
@@ -579,7 +462,16 @@ fn gather_inputs(cfg: &JsonValue, state: &PolicyState, now_mono: f64) -> PolicyI
     let holders = if mode == "optimus" || ac_online {
         Vec::new()
     } else {
-        gpu_holders()
+        let scan = scan_current_holders();
+        let mut names: Vec<String> = Vec::new();
+        for app in scan.apps {
+            for p in app.processes {
+                if !names.contains(&p.name) {
+                    names.push(p.name);
+                }
+            }
+        }
+        names
     };
     PolicyInputs {
         mode,
@@ -748,23 +640,13 @@ impl DgpuCoordinator {
         }
     }
 
-    fn spawn_gate_worker(
-        &mut self,
-        kind: GateKind,
-        allow_active: bool,
-        close_holders: bool,
-    ) -> Result<(), String> {
+    fn spawn_gate_worker(&mut self, kind: GateKind) -> Result<(), String> {
         if self.is_transitioning() {
             return Err("transition_running".to_string());
         }
         // Publish running=true immediately so UI snapshot/overlay sees it
         // within milliseconds, even before the worker thread enters gate_actions.
         let (kind_str, phase, detail) = match &kind {
-            GateKind::Off { .. } if close_holders => (
-                "off",
-                "closing",
-                "Closing apps using the discrete GPU…",
-            ),
             GateKind::Off { .. } => (
                 "off",
                 "cutting",
@@ -785,46 +667,56 @@ impl DgpuCoordinator {
         std::thread::Builder::new()
             .name("gigamate-dgpu-gate".into())
             .spawn(move || {
+                let mut progress = |event: gate_actions::GatePhase| match event {
+                    gate_actions::GatePhase::Update { phase, detail } => {
+                        write_transition_state(
+                            kind_str,
+                            phase,
+                            detail.as_deref(),
+                            true,
+                            None,
+                            started_at,
+                        );
+                    }
+                    gate_actions::GatePhase::Done => {}
+                    gate_actions::GatePhase::Failed(err) => {
+                        write_transition_state(
+                            kind_str,
+                            "failed",
+                            None,
+                            false,
+                            Some(&err),
+                            started_at,
+                        );
+                    }
+                };
                 let result = match &kind {
                     GateKind::Off { .. } => {
-                        if close_holders {
-                            write_transition_state(
-                                "off",
-                                "closing",
-                                Some("Closing apps using the discrete GPU…"),
-                                true,
-                                None,
-                                started_at,
-                            );
-                        }
-
                         let mut ready_to_cut = true;
-                        if !allow_active && !close_holders {
-                            if let Some(bdf) = world::dgpu_bdf() {
-                                if let Some(st) = pci_runtime_status(&bdf) {
-                                    if st != "suspended" {
-                                        write_transition_state(
-                                            "off",
-                                            "waiting_sleep",
-                                            Some("Waiting for discrete GPU to enter D3cold sleep…"),
-                                            true,
-                                            None,
-                                            started_at,
-                                        );
-                                        let deadline = Instant::now() + Duration::from_secs(15);
-                                        let mut suspended = false;
-                                        while Instant::now() < deadline {
-                                            if pci_runtime_status(&bdf).as_deref()
-                                                == Some("suspended")
-                                            {
-                                                suspended = true;
-                                                break;
-                                            }
-                                            std::thread::sleep(Duration::from_millis(250));
+                        if let Some(bdf) = world::dgpu_bdf() {
+                            if let Some(st) = pci_runtime_status(&bdf) {
+                                if st != "suspended" {
+                                    write_transition_state(
+                                        "off",
+                                        "waiting_sleep",
+                                        Some("Waiting for discrete GPU to enter D3cold sleep…"),
+                                        true,
+                                        None,
+                                        started_at,
+                                    );
+                                    let deadline = Instant::now() + Duration::from_secs(15);
+                                    let mut suspended = false;
+                                    while Instant::now() < deadline {
+                                        if pci_runtime_status(&bdf).as_deref()
+                                            == Some("suspended")
+                                        {
+                                            suspended = true;
+                                            break;
                                         }
-                                        if !suspended {
-                                            ready_to_cut = false;
-                                        }
+                                        std::thread::sleep(Duration::from_millis(250));
+                                    }
+                                    if !suspended {
+                                        ready_to_cut = false;
                                     }
                                 }
                             }
@@ -851,10 +743,10 @@ impl DgpuCoordinator {
                                 None,
                                 started_at,
                             );
-                            gate_actions::gate_off(allow_active, close_holders)
+                            gate_actions::gate_off(&mut progress)
                         }
                     }
-                    GateKind::On { .. } => gate_actions::gate_on(),
+                    GateKind::On { .. } => gate_actions::gate_on(&mut progress),
                 };
                 let _ = tx.send(GateCompletion { kind, result });
                 if let Some(w) = wake {
@@ -938,12 +830,11 @@ impl DgpuCoordinator {
                         );
                         continue;
                     }
-                    let allow_active = requested_by == "watcher_boot";
                     let kind = GateKind::Off {
                         mode: inputs.mode.clone(),
                         requested_by: requested_by.clone(),
                     };
-                    if let Err(err) = self.spawn_gate_worker(kind, allow_active, false) {
+                    if let Err(err) = self.spawn_gate_worker(kind) {
                         eprintln!("gigamate-core: dgpu gate-off launch failed ({requested_by}): {err}");
                         publish_policy(&inputs.mode, false, Some("gate_off_failed"), Some(&err));
                     } else {
@@ -955,7 +846,7 @@ impl DgpuCoordinator {
                         mode: inputs.mode.clone(),
                         requested_by: requested_by.clone(),
                     };
-                    if let Err(err) = self.spawn_gate_worker(kind, false, false) {
+                    if let Err(err) = self.spawn_gate_worker(kind) {
                         eprintln!("gigamate-core: dgpu gate-on launch failed ({requested_by}): {err}");
                         publish_policy(&inputs.mode, false, Some("gate_on_failed"), Some(&err));
                     } else {
@@ -1036,7 +927,7 @@ impl DgpuCoordinator {
 
     pub fn request_gate_off(
         &mut self,
-        close_apps: bool,
+        _close_apps: bool,
         _acpi: &AcpiController,
     ) -> Result<JsonValue, String> {
         if !self.has_dgpu {
@@ -1065,7 +956,7 @@ impl DgpuCoordinator {
         };
         // Non-blocking: spawn worker thread so gigamate-core stays responsive
         // and Center shows its TransitionOverlay loading spinner immediately.
-        self.spawn_gate_worker(kind, false, close_apps)?;
+        self.spawn_gate_worker(kind)?;
         Ok(JsonValue::obj(vec![
             ("started", JsonValue::Bool(true)),
             ("transition_running", JsonValue::Bool(true)),
@@ -1085,7 +976,7 @@ impl DgpuCoordinator {
             mode,
             requested_by: "manual".to_string(),
         };
-        self.spawn_gate_worker(kind, false, false)?;
+        self.spawn_gate_worker(kind)?;
         Ok(JsonValue::obj(vec![
             ("started", JsonValue::Bool(true)),
             ("transition_running", JsonValue::Bool(true)),
@@ -1104,11 +995,12 @@ impl DgpuCoordinator {
 
     pub fn kill_holder(&mut self, pid: u32) -> Result<JsonValue, String> {
         gate_actions::close_single_holder(pid)?;
+        let scan = scan_current_holders();
         Ok(JsonValue::obj(vec![
             ("ok", JsonValue::Bool(true)),
             (
                 "holders",
-                JsonValue::Array(holders_to_json(list_gpu_holder_processes())),
+                JsonValue::Array(holder_processes_json(&scan)),
             ),
         ]))
     }
@@ -1192,7 +1084,7 @@ impl DgpuCoordinator {
             && !gated
             && rstatus.as_deref() == Some("active")
         {
-            holders_to_json(list_gpu_holder_processes())
+            holder_processes_json(&scan_current_holders())
         } else {
             Vec::new()
         };
