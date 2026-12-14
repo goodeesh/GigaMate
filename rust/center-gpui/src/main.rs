@@ -14,6 +14,7 @@ mod ipc;
 mod jobs;
 mod overlays;
 mod pages;
+mod power_window;
 mod single;
 mod theme;
 mod ui;
@@ -1393,33 +1394,18 @@ fn spawn_window_activator(
 }
 
 #[derive(Default)]
-struct GateConfirmArgs {
-    enabled: bool,
-    trigger: Option<String>,
-    target_mode: Option<String>,
-    prev_mode: Option<String>,
+struct CenterArgs {
+    power_window: bool,
     page: Option<String>,
     theme: Option<bool>,
 }
 
-fn parse_gate_confirm_args() -> GateConfirmArgs {
-    let mut out = GateConfirmArgs::default();
+fn parse_center_args() -> CenterArgs {
+    let mut out = CenterArgs::default();
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
-        if arg == "--gate-confirm" {
-            out.enabled = true;
-        } else if arg == "--trigger" {
-            out.trigger = args.next();
-        } else if let Some(val) = arg.strip_prefix("--trigger=") {
-            out.trigger = Some(val.to_string());
-        } else if arg == "--target-mode" {
-            out.target_mode = args.next();
-        } else if let Some(val) = arg.strip_prefix("--target-mode=") {
-            out.target_mode = Some(val.to_string());
-        } else if arg == "--prev-mode" {
-            out.prev_mode = args.next();
-        } else if let Some(val) = arg.strip_prefix("--prev-mode=") {
-            out.prev_mode = Some(val.to_string());
+        if arg == "--dgpu-power-window" {
+            out.power_window = true;
         } else if arg == "--page" {
             out.page = args.next();
         } else if let Some(val) = arg.strip_prefix("--page=") {
@@ -1449,25 +1435,21 @@ fn main() {
         }
         if arg == "--help" || arg == "-h" {
             println!(
-                "gigamate-center {}\n\nUsage: gigamate-center [OPTIONS]\n\nOptions:\n  --page <TAB>               Open initial tab (overview, gpu, keyboard, automation, battery, settings)\n  --theme <MODE>             Override theme for this session (dark, light)\n  --gate-confirm             Open dGPU power-gate confirmation dialog\n  --trigger <NAME>           Gate trigger source\n  --target-mode <MODE>       Target power mode\n  --prev-mode <MODE>         Previous power mode\n  -h, --help                 Print help\n  -V, --version              Print version",
+                "gigamate-center {}\n\nUsage: gigamate-center [OPTIONS]\n\nOptions:\n  --page <TAB>               Open initial tab (overview, gpu, keyboard, automation, battery, settings)\n  --theme <MODE>             Override theme for this session (dark, light)\n  --dgpu-power-window        Open the dedicated dGPU power window\n  -h, --help                 Print help\n  -V, --version              Print version",
                 env!("CARGO_PKG_VERSION")
             );
             return;
         }
     }
 
-    let gate_args = parse_gate_confirm_args();
-    if gate_args.enabled {
-        overlays::run_gate_confirm_window(
-            gate_args.trigger,
-            gate_args.target_mode,
-            gate_args.prev_mode,
-        );
+    let center_args = parse_center_args();
+    if center_args.power_window {
+        power_window::run_power_window();
         return;
     }
 
-    let initial_page = gate_args.page;
-    let theme_override = gate_args.theme;
+    let initial_page = center_args.page;
+    let theme_override = center_args.theme;
 
     // Single-instance election before touching any windows: a live owner
     // gets an ACTIVATE poke and we exit quietly (no focus steal, no dup).

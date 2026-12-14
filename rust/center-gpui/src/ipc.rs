@@ -170,7 +170,68 @@ pub fn set_cpu_ecores(manual: Option<bool>, on_battery: Option<bool>) -> Result<
     rpc("cpu_power.set_ecores", Duration::from_secs(5), &extra)
 }
 
-/// `gpu.gate.on` (30 s), cf. `ipc_client.gpu_gate_on`.
+/// Fast, read-only dGPU power-session view (1 s).
+pub fn power_view() -> Result<JsonValue, String> {
+    rpc("gpu.power.view", Duration::from_secs(1), &[])
+}
+
+fn power_cmd(cmd: &str, extra: &[(&str, JsonValue)]) -> Result<JsonValue, String> {
+    rpc(cmd, Duration::from_secs(1), extra)
+}
+
+fn session_cmd(
+    cmd: &str,
+    session_id: &str,
+    revision: u64,
+    mut extra: Vec<(&str, JsonValue)>,
+) -> Result<JsonValue, String> {
+    extra.push(("session_id", JsonValue::Str(session_id.to_string())));
+    extra.push(("revision", JsonValue::Int(revision as i64)));
+    power_cmd(cmd, &extra)
+}
+
+pub fn power_confirm(session_id: &str, revision: u64) -> Result<JsonValue, String> {
+    session_cmd("gpu.power.confirm", session_id, revision, Vec::new())
+}
+
+pub fn power_close_app(
+    session_id: &str,
+    revision: u64,
+    app_key: &str,
+) -> Result<JsonValue, String> {
+    session_cmd(
+        "gpu.power.close_app",
+        session_id,
+        revision,
+        vec![("app_key", JsonValue::Str(app_key.to_string()))],
+    )
+}
+
+pub fn power_keep_on(session_id: &str, revision: u64) -> Result<JsonValue, String> {
+    session_cmd("gpu.power.keep_on", session_id, revision, Vec::new())
+}
+
+pub fn power_retry(session_id: &str, revision: u64) -> Result<JsonValue, String> {
+    session_cmd("gpu.power.retry", session_id, revision, Vec::new())
+}
+
+pub fn power_dismiss(session_id: &str, revision: u64) -> Result<JsonValue, String> {
+    session_cmd("gpu.power.dismiss", session_id, revision, Vec::new())
+}
+
+pub fn power_request_off() -> Result<JsonValue, String> {
+    power_cmd("gpu.power.request_off", &[])
+}
+
+pub fn power_request_on() -> Result<JsonValue, String> {
+    power_cmd("gpu.power.request_on", &[])
+}
+
+pub fn power_show_window() -> Result<JsonValue, String> {
+    power_cmd("gpu.power.show_window", &[])
+}
+
+/// `gpu.gate.on` (legacy; removed in task 6).
 pub fn gpu_gate_on() -> Result<JsonValue, String> {
     rpc("gpu.gate.on", Duration::from_secs(30), &[])
 }
