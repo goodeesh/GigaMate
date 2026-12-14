@@ -45,6 +45,7 @@ fn acquire_window() -> Option<WindowGuard> {
         return None;
     }
     let _ = std::fs::remove_file(&socket);
+    let _ = std::fs::create_dir_all(socket.parent().unwrap_or_else(|| std::path::Path::new("/tmp")));
     let listener = UnixListener::bind(&socket).ok()?;
     {
         use std::os::unix::fs::PermissionsExt;
@@ -188,7 +189,9 @@ impl PowerWindowApp {
                     while this.guard.show_rx.try_recv().is_ok() {
                         show = true;
                     }
-                    let delay = if this.error_streak > 0 {
+                    let delay = if this.view.is_none() {
+                        0
+                    } else if this.error_streak > 0 {
                         2000
                     } else if active {
                         300
@@ -331,9 +334,9 @@ impl PowerWindowApp {
                     .when(!running, |el| {
                         el.hover(|s| s.bg(rgb(0xEF4444)).text_color(rgb(0xFFFFFF)))
                     })
-                    .on_click(cx.listener(move |_this, _e: &gpui::ClickEvent, _window, cx| {
+                    .on_click(cx.listener(move |this, _e: &gpui::ClickEvent, _window, cx| {
                         cx.stop_propagation();
-                        if !running {
+                        if !this.running.load(Ordering::SeqCst) {
                             cx.quit();
                         }
                     }))
@@ -430,7 +433,11 @@ impl PowerWindowApp {
             let expanded = self.expanded.contains(&key);
             let is_closing = closing.iter().any(|k| k == &key);
             let prompt = view.get("session").and_then(|x| x.get("prompt"));
-            let can_act = state == "prompt" && prompt.is_some() && !self.busy;
+            let can_act = state == "prompt"
+                && prompt.is_some()
+                && !self.busy
+                && !self.stale
+                && closing.is_empty();
 
             let mut head = div()
                 .flex()
@@ -876,6 +883,8 @@ impl Render for PowerWindowApp {
                         stale_or_busy || !can_confirm || running,
                         &t,
                         cx.listener(move |this, _, _, cx| {
+                            // Close is disabled immediately while confirmation is validated.
+                            this.running.store(true, Ordering::SeqCst);
                             let sid = confirm_sid.clone();
                             this.run_action(false, cx, move || ipc::power_confirm(&sid, rev));
                         }),

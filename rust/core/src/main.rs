@@ -112,6 +112,7 @@ enum Event {
     Idle(idle::IdleEvent),
     Hotkey(String),
     Sleep(sleep::SleepEvent),
+    Dgpu(dgpu::service::DgpuEffect),
 }
 
 fn bridge<T: Send + 'static>(
@@ -155,7 +156,7 @@ pub(crate) struct Runtime {
     pub(crate) acpi: acpi::Acpi,
     pub(crate) power_supply_dir: PathBuf,
     pub(crate) usbc: usbc::Usbc,
-    pub(crate) dgpu: dgpu::DgpuCoordinator,
+    pub(crate) dgpu: dgpu::service::DgpuHandle,
     pub(crate) meter: telemetry::PowerMeter,
     pub(crate) ecores: cpu_power::EfficiencyCoreController,
     pub(crate) profiles: Vec<profiles::ProfileInfo>,
@@ -224,7 +225,7 @@ impl Runtime {
             acpi,
             power_supply_dir: PathBuf::from("/sys/class/power_supply"),
             usbc: usbc::Usbc::new(),
-            dgpu: dgpu::DgpuCoordinator::new(),
+            dgpu: dgpu::service::DgpuHandle::disabled(),
             meter: telemetry::PowerMeter::new(),
             ecores: cpu_power::EfficiencyCoreController::new(cpu_topology::discover()),
             profiles: profiles::discover(),
@@ -287,7 +288,7 @@ impl Runtime {
             acpi,
             power_supply_dir,
             usbc: usbc::Usbc::new(),
-            dgpu: dgpu::DgpuCoordinator::new_for_test(),
+            dgpu: dgpu::service::DgpuHandle::disabled(),
             meter: telemetry::PowerMeter::new(),
             ecores: cpu_power::EfficiencyCoreController::new(cpu_topology::CpuTopology::default()),
             profiles: vec![
@@ -943,14 +944,6 @@ impl Runtime {
         let now = wall_now();
         let mono = monotonic();
 
-        // Reap any completed background dGPU gate worker FIRST so a parked AC
-        // Performance profile applies immediately when the rail comes back up.
-        if self.dgpu.poll_in_flight(&self.cfg, &self.acpi) {
-            self.reload_config();
-            self.last_dgpu_tick = f64::NEG_INFINITY;
-            self.last_usbc_poll = 0.0;
-        }
-
         // Gate transitions own the kernel ACPI/EC & PCI locks: skip all live
         // battery/ACPI/EC reads meanwhile so gigamate-core answers IPC in <1 ms
         // and Center's loading overlay stays smooth without timing out.
@@ -1118,18 +1111,12 @@ impl Runtime {
             }
         }
 
-        // dGPU gate policy & NVML tuning tick (adaptive cadence from
-        // `dgpu::policy::SleepHint` or immediate on inotify AC/config wakeups).
-        if !self.suspended && mono - self.last_dgpu_tick >= self.dgpu.sleep_hint_sec() {
-            self.last_dgpu_tick = mono;
-            self.dgpu.tick(
-                &self.cfg,
-                &self.acpi,
-                mono,
-                self.usbc.needs_nvidia_powerd(),
-                self.usbc.gpu_clock_cap_mhz(),
-            );
-        }
+        // Feed USB-C inputs to the off-thread dGPU service. All gate policy,
+        // holder scans and NVML tuning run there, never on this loop.
+        self.dgpu.send(dgpu::service::DgpuCommand::usbc_inputs(
+            self.usbc.needs_nvidia_powerd(),
+            self.usbc.gpu_clock_cap_mhz(),
+        ));
 
         // Overview live-telemetry meter: keep the helper in sync with AC,
         // profile, config and suspend changes; drain its samples.
@@ -1289,22 +1276,22 @@ fn main() {
         wake.as_ref().map(|w| w.write_fd()).unwrap_or(-1),
         Ordering::SeqCst,
     );
+    let (dgpu_effect_tx, dgpu_effect_rx) = channel();
     bridge(ipc_rx, event_tx.clone(), wake.clone(), Event::Ipc);
     bridge(idle_rx, event_tx.clone(), wake.clone(), Event::Idle);
     bridge(hotkey_rx, event_tx.clone(), wake.clone(), Event::Hotkey);
-    bridge(sleep_rx, event_tx, wake.clone(), Event::Sleep);
+    bridge(sleep_rx, event_tx.clone(), wake.clone(), Event::Sleep);
+    bridge(dgpu_effect_rx, event_tx, wake.clone(), Event::Dgpu);
 
     let mut rt = Runtime::new(idle_tx, hotkey_tx);
-    if let Some(ref w) = wake {
-        rt.dgpu.set_wake(w.clone());
-    }
+    rt.dgpu = dgpu::service::spawn(dgpu_effect_tx);
     let activate: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {
         if !ipc::activate_center() {
             spawn_center();
         }
     });
     rt.tray = sni::start("gigamate", "GigaMate starting…", activate);
-    let mut ipc_server = ipc::IpcServer::start(ipc_tx, world::state_path());
+    let mut ipc_server = ipc::IpcServer::start(ipc_tx, world::state_path(), rt.dgpu.clone());
     sync_listeners(&mut rt);
     let sleep_listener = sleep::SleepListener::start(sleep_tx);
     let ppd_stop = Arc::new(AtomicBool::new(false));
@@ -1364,9 +1351,6 @@ fn main() {
         } else {
             POLL_AC_SEC
         };
-        if rt.dgpu.has_dgpu() && !rt.suspended {
-            interval = interval.min(rt.dgpu.sleep_hint_sec());
-        }
         let deadline = monotonic() + interval;
         let Some(ref wake_pipe) = wake else {
             // No pipe: degrade to a plain sleep (events are handled next tick).
@@ -1505,6 +1489,7 @@ fn drain_events(rt: &mut Runtime, event_rx: &Receiver<Event>) -> bool {
             Event::Sleep(event) => match event {
                 sleep::SleepEvent::Prepare => {
                     rt.suspended = true;
+                    rt.dgpu.send(dgpu::service::DgpuCommand::suspend());
                     if let Some(mut monitor) = rt.idle_monitor.take() {
                         monitor.stop();
                     }
@@ -1569,7 +1554,7 @@ fn drain_events(rt: &mut Runtime, event_rx: &Receiver<Event>) -> bool {
                     rt.last_idle_attempt = f64::NEG_INFINITY;
                     rt.last_hotkey_attempt = f64::NEG_INFINITY;
                     rt.last_dgpu_tick = f64::NEG_INFINITY;
-                    rt.dgpu.on_resume();
+                    rt.dgpu.send(dgpu::service::DgpuCommand::resume());
                     rt.cached_capabilities = None;
                     rt.cached_lamparray_diag = None;
                     // Firmware can re-power the dGPU rail across suspend while
@@ -1587,6 +1572,24 @@ fn drain_events(rt: &mut Runtime, event_rx: &Receiver<Event>) -> bool {
                                 ),
                             });
                     }
+                }
+            },
+            Event::Dgpu(effect) => match effect {
+                dgpu::service::DgpuEffect::StepDownProfile => {
+                    dgpu::step_down_high_power_profile(&rt.cfg, &rt.acpi);
+                }
+                dgpu::service::DgpuEffect::AfterRestore { mode } => {
+                    if mode == "eco" {
+                        let _ = config_store::patch_config(&JsonValue::obj(vec![(
+                            "dgpu_power_mode",
+                            JsonValue::Str("optimus".to_string()),
+                        )]));
+                    }
+                    rt.reload_config();
+                }
+                dgpu::service::DgpuEffect::WakeMain => {
+                    rt.reload_config();
+                    rt.last_usbc_poll = 0.0;
                 }
             },
         }

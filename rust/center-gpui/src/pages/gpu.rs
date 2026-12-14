@@ -371,6 +371,12 @@ impl GpuState {
     /// object embedded as `snapshot.dgpu.power`; applying it must not depend
     /// on full snapshot polling completing.
     pub fn apply_power(&mut self, power: &JsonValue) -> bool {
+        let incoming_rev = power.get_i64("revision").unwrap_or(0);
+        let current_rev = self.power.get_i64("revision").unwrap_or(0);
+        if incoming_rev > 0 && current_rev > incoming_rev {
+            // A slower full snapshot must not overwrite a newer fast view.
+            return false;
+        }
         self.power = power.clone();
         let mut rows = Vec::new();
         if let Some(apps) = power
@@ -410,8 +416,9 @@ impl GpuState {
             }
         }
         self.holders = rows;
-        let state = self.power_state();
-        self.gate_busy = state == "running";
+        let running = self.power_state() == "running";
+        self.gate_busy = running;
+        self.transitioning = running;
         self.power_stale = false;
         false
     }
@@ -504,7 +511,7 @@ impl GpuState {
             .get("policy")
             .cloned()
             .unwrap_or(JsonValue::Object(vec![]));
-        self.wedged = policy.get_str("last_reason") == Some("gpu_wedged");
+        self.wedged = matches!(policy.get_str("last_reason"), Some("gpu_wedged" | "wedged"));
         self.bdf = dgpu.get_str("bdf").unwrap_or("").to_string();
         self.tuning = dgpu
             .get("tuning")
@@ -1738,8 +1745,8 @@ impl CenterApp {
                     }
                 }
             }
-            if !s.power_stale && !matches!(power_state.as_str(), "idle") {
-                let has_active = matches!(power_state.as_str(), "prompt" | "running");
+            if !s.power_stale {
+                let has_active = matches!(power_state.as_str(), "prompt" | "running" | "failed");
                 gate = gate.child(
                     div().flex().flex_row().gap_2().child(ui::action_button(
                         if has_active { "gpu-open-power-window" } else { "gpu-power-off-review" },

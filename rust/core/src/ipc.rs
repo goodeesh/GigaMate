@@ -97,7 +97,11 @@ pub struct IpcServer {
 }
 
 impl IpcServer {
-    pub fn start(tx: Sender<IpcRequest>, state_path: PathBuf) -> Option<Self> {
+    pub fn start(
+        tx: Sender<IpcRequest>,
+        state_path: PathBuf,
+        dgpu: crate::dgpu::service::DgpuHandle,
+    ) -> Option<Self> {
         let socket = socket_path();
         let _ = std::fs::remove_file(&socket);
         let listener = UnixListener::bind(&socket).ok()?;
@@ -107,6 +111,7 @@ impl IpcServer {
         }
         let stop = Arc::new(AtomicBool::new(false));
         let stop_thread = stop.clone();
+        let active = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let handle = thread::Builder::new()
             .name("gigamate-ipc".into())
             .spawn(move || {
@@ -115,7 +120,23 @@ impl IpcServer {
                         break;
                     }
                     let Ok(stream) = stream else { continue };
-                    handle_client(stream, &tx, &state_path);
+                    if active.load(Ordering::SeqCst) >= 32 {
+                        // Bound slow/stalled clients without blocking the accept loop.
+                        let mut s = stream;
+                        let _ = writeln!(s, "{{\"ok\": false, \"error\": \"busy\"}}");
+                        continue;
+                    }
+                    active.fetch_add(1, Ordering::SeqCst);
+                    let tx = tx.clone();
+                    let state_path = state_path.clone();
+                    let dgpu = dgpu.clone();
+                    let active = active.clone();
+                    let _ = thread::Builder::new()
+                        .name("gigamate-ipc-client".into())
+                        .spawn(move || {
+                            handle_client(stream, &tx, &state_path, &dgpu);
+                            active.fetch_sub(1, Ordering::SeqCst);
+                        });
                 }
             })
             .ok()?;
@@ -133,7 +154,12 @@ impl IpcServer {
     }
 }
 
-fn handle_client(stream: UnixStream, tx: &Sender<IpcRequest>, state_path: &PathBuf) {
+fn handle_client(
+    stream: UnixStream,
+    tx: &Sender<IpcRequest>,
+    state_path: &PathBuf,
+    dgpu: &crate::dgpu::service::DgpuHandle,
+) {
     let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
     let _ = stream.set_write_timeout(Some(Duration::from_millis(5000)));
     let Ok(mut writer) = stream.try_clone() else { return };
@@ -148,6 +174,12 @@ fn handle_client(stream: UnixStream, tx: &Sender<IpcRequest>, state_path: &PathB
             let body = std::fs::read_to_string(state_path).unwrap_or_else(|_| "{}".into());
             let _ = writeln!(writer, "{body}");
             return;
+        }
+        if let IpcCommand::Rpc { ref cmd, ref payload } = cmd {
+            if let Some(resp) = crate::dgpu::service::handle_fast_ipc(cmd, payload, dgpu) {
+                let _ = writeln!(writer, "{resp}");
+                return;
+            }
         }
         if matches!(cmd, IpcCommand::Rpc { .. }) {
             let (reply_tx, reply_rx) = sync_channel(1);

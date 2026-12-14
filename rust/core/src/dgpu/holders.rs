@@ -294,10 +294,12 @@ fn maps_line_path(line: &str) -> Option<&str> {
 fn matches_device_target(path: &str, targets: &DeviceTargets) -> bool {
     let path = path.trim();
     let path = path.strip_suffix(" (deleted)").unwrap_or(path);
-    if path.starts_with("/dev/nvidia") {
-        return true;
-    }
-    targets.drm_nodes.iter().any(|node| node == path)
+    // A DRM card/render node opened by a compositor such as Xwayland can stay
+    // open for the whole session without keeping the dGPU awake, so DRM nodes
+    // are corroborating evidence (below), not primary holder evidence. Only
+    // NVIDIA device nodes create a holder by themselves.
+    let _ = targets;
+    path.starts_with("/dev/nvidia")
 }
 
 fn drm_card_minor(card: &str) -> Option<u32> {
@@ -501,11 +503,9 @@ pub fn scan_holders(ctx: &HolderScanContext) -> HolderScan {
 
     let mut extra_sources: BTreeMap<u32, Vec<HolderSource>> = BTreeMap::new();
     let drm_clients = read_drm_clients(&targets);
+    let drm_pids: BTreeSet<u32> = drm_clients.pids.iter().copied().collect();
     if drm_clients.unavailable {
         add_missing(&mut missing, HolderSource::DrmClients);
-    }
-    for pid in drm_clients.pids {
-        add_extra_source(&mut extra_sources, pid, HolderSource::DrmClients);
     }
     let nvidia_clients = read_nvidia_clients();
     if nvidia_clients.unavailable {
@@ -551,6 +551,12 @@ pub fn scan_holders(ctx: &HolderScanContext) -> HolderScan {
         }
         let pdir = PathBuf::from("/proc").join(pid.to_string());
         let mut sources: Vec<HolderSource> = Vec::new();
+        // Unreadable fds/maps of unrelated processes (root daemons, sandboxed
+        // apps with non-dumpable /proc) are normal for a non-root daemon. A
+        // process named by a GPU client table is different: failing to inspect
+        // that PID makes the scan incomplete. Other-UID holders are protected
+        // and still reported through the client tables when readable.
+        let relevant_denied = |pid: u32| extra_sources.contains_key(&pid);
 
         match fs::read_dir(pdir.join("fd")) {
             Ok(entries) => {
@@ -563,6 +569,7 @@ pub fn scan_holders(ctx: &HolderScanContext) -> HolderScan {
                             }
                         }
                         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                        Err(_) if !extra_sources.contains_key(&pid) => {}
                         Err(_) => {
                             primary_partial = true;
                             add_missing(&mut missing, HolderSource::ProcFd);
@@ -571,6 +578,7 @@ pub fn scan_holders(ctx: &HolderScanContext) -> HolderScan {
                 }
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(_) if !relevant_denied(pid) => {}
             Err(_) => {
                 primary_partial = true;
                 add_missing(&mut missing, HolderSource::ProcFd);
@@ -589,6 +597,7 @@ pub fn scan_holders(ctx: &HolderScanContext) -> HolderScan {
                 }
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(_) if !relevant_denied(pid) => {}
             Err(_) => {
                 primary_partial = true;
                 add_missing(&mut missing, HolderSource::ProcMaps);
@@ -599,6 +608,9 @@ pub fn scan_holders(ctx: &HolderScanContext) -> HolderScan {
             for &source in extra {
                 push_source(&mut sources, source);
             }
+        }
+        if !sources.is_empty() && drm_pids.contains(&pid) {
+            push_source(&mut sources, HolderSource::DrmClients);
         }
         if sources.is_empty() {
             continue;

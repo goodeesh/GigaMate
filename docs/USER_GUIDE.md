@@ -25,7 +25,7 @@ This guide walks through every page and capability of **GigaMate Center**, the *
 ### Hardware Power Gate (`Optimus` vs `ECO` / `Auto`)
 
 - **dGPU On · Optimus (Safe Default):** Keeps the dGPU enumerated on PCI while Linux runtime PM (`D3cold`) puts it to sleep whenever idle.
-- **dGPU Off · Battery Only (~0 W):** Immediately opens the native **dGPU Power Gate confirmation modal** (`--gate-confirm`) with live dGPU holder listing, graceful `SIGTERM` app closing, and a D3cold wait before cutting the ACPI power rail (plus a silent D3cold wait on battery resume when no apps hold the dGPU). On sleep, `gigamate-dgpu-sleep.service` automatically restores a gated dGPU before `s2idle` / `nvidia-suspend` so sleep/wake works cleanly.
+- **dGPU Off · Battery Only (~0 W):** Opens the dedicated resizable **Discrete GPU Power** window when a decision is needed. It lists every application and process holding the dGPU (or explains when usage cannot be fully verified), closes only the confirmed process identities after a recheck, and keeps the window visible through D3cold wait, rail cut and the final result. When nothing is using the dGPU, battery power-off can run silently in the background. On sleep, `gigamate-dgpu-sleep.service` automatically restores a gated dGPU before `s2idle` / `nvidia-suspend` so sleep/wake works cleanly.
   - Available on **battery power only** (locked on AC to prevent accidentally cutting your GPU while plugged in).
   - Switching back to **Optimus** (or plugging in AC in **Auto** mode) restores ACPI power, verifies full PCIe link width (e.g. `PCIe 4.0 x8`), re-probes drivers, and restarts `nvidia-powerd` for full Dynamic Boost.
 
@@ -88,7 +88,7 @@ When plugged into a `>= 90 W` USB-C Power Delivery charger, NVIDIA drivers norma
 Organizes every background rule into five clear Trigger → Action cards:
 
 1. **ON AC / BATTERY — Power Source, Sync & dGPU Rules**
-   - **Auto-gate dGPU off on battery (`auto` mode):** Prompts with a live confirmation window whenever AC is unplugged so you can close GPU apps (or keep the dGPU on for that session while keeping Auto mode enabled), and automatically wakes the GPU back up when AC returns.
+   - **Auto-gate dGPU off on battery (`auto` mode):** On AC unplug, gates silently when the dGPU is idle; when applications or an external display block power-off it shows the **Discrete GPU Power** window with live holders and blockers. **Keep dGPU On** defers automatic power-off until the next AC cycle, and reconnecting AC cancels a pending prompt and wakes the GPU back up.
    - **Power Profile Mode:**
      - **Off:** Manual control only.
      - **Follow System:** Mirrors TLP, KDE PowerDevil, or GNOME `power-profiles-daemon` changes into Gigabyte EC + linked RGB.

@@ -496,20 +496,18 @@ fn cmd_gpu(args: &[String]) -> i32 {
             print_rpc_result(rpc_call("config.patch", vec![("patch", patch)]))
         }
         Some("gate") => match args.get(1).map(String::as_str) {
-            Some("off") => {
-                let force = args[2..].iter().any(|a| a == "--force");
-                print_rpc_result(rpc_call_timeout(
-                    "gpu.gate.off",
-                    vec![("force", JsonValue::Bool(force))],
-                    SLOW_TIMEOUT,
-                ))
-            }
-            Some("on") => print_rpc_result(rpc_call_timeout("gpu.gate.on", vec![], SLOW_TIMEOUT)),
-            Some("cancel") => {
-                print_rpc_result(rpc_call_timeout("gpu.gate.cancel", vec![], SLOW_TIMEOUT))
-            }
+            Some("off") => print_rpc_result(rpc_call_timeout(
+                "gpu.power.request_off",
+                vec![],
+                SLOW_TIMEOUT,
+            )),
+            Some("on") => print_rpc_result(rpc_call_timeout(
+                "gpu.power.request_on",
+                vec![],
+                SLOW_TIMEOUT,
+            )),
             _ => {
-                eprintln!("usage: gigamate gpu gate {{off [--force]|on|cancel}}");
+                eprintln!("usage: gigamate gpu gate {{off|on}}");
                 2
             }
         },
@@ -523,7 +521,7 @@ fn cmd_gpu(args: &[String]) -> i32 {
         },
         _ => {
             eprintln!(
-                "usage: gigamate gpu {{status|mode <optimus|eco|auto>|usbc-budget|gate off [--force]|gate on|gate cancel|tune apply|tune reset}}"
+                "usage: gigamate gpu {{status|mode <optimus|eco|auto>|usbc-budget|gate off|gate on|tune apply|tune reset}}"
             );
             2
         }
@@ -554,7 +552,7 @@ fn print_usage() {
            gigamate gpu status                            Show dGPU state JSON\n  \
            gigamate gpu mode <optimus|eco|auto>           Set dGPU power mode\n  \
            gigamate gpu usbc-budget                       Show USB-C PD budget JSON\n  \
-           gigamate gpu gate off [--force]|on|cancel      Control dGPU PCI power gate\n  \
+           gigamate gpu gate off|on                       Control dGPU PCI power gate\n  \
            gigamate gpu tune apply|reset                  Apply or reset dGPU NVML tuning\n  \
            gigamate repair [status]                       Repair or inspect gigamate_acpi DKMS\n  \
            gigamate version                               Print version\n  \

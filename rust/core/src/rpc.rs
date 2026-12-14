@@ -795,7 +795,7 @@ fn build_snapshot(rt: &Runtime) -> String {
         ),
         ("battery", battery_obj),
         ("rgb", rgb),
-        ("dgpu", rt.dgpu.status_json()),
+        ("dgpu", rt.dgpu.snapshot_json()),
         ("perf", rt.meter.snapshot(monotonic())),
         ("automation", automation),
         ("transition_running", JsonValue::Bool(transitioning)),
@@ -1037,70 +1037,67 @@ pub(crate) fn handle_rpc(rt: &mut Runtime, cmd: &str, payload: &JsonValue) -> St
             }
             ok_response(vec![("topup_active", JsonValue::Bool(false))])
         }
-        "gpu.gate.off" => {
-            let force = payload.get_bool("force").unwrap_or(false);
-            match rt.dgpu.request_gate_off(force, &rt.acpi) {
-                Ok(val) => {
-                    rt.reload_config();
-                    ok_object(val)
-                }
-                Err(err) => err_response(err),
+        cmd if cmd.starts_with("gpu.power.") => {
+            match crate::dgpu::service::handle_fast_ipc(cmd, &payload, &rt.dgpu) {
+                Some(resp) => resp,
+                None => err_response("unknown_command"),
             }
         }
-        "gpu.gate.on" => match rt.dgpu.request_gate_on() {
-            Ok(val) => {
-                rt.reload_config();
-                ok_object(val)
+        "gpu.gate.off" => {
+            if !rt.dgpu.has_dgpu() {
+                err_response("no_dgpu")
+            } else {
+                rt.dgpu.send(crate::dgpu::service::DgpuCommand::request_off());
+                ok_response(vec![("accepted", JsonValue::Bool(true))])
             }
-            Err(err) => err_response(err),
-        },
-        "gpu.gate.cancel" => match rt.dgpu.request_gate_cancel() {
-            Ok(val) => ok_object(val),
-            Err(err) => err_response(err),
-        },
+        }
         "gpu.gate.confirm" => match payload.get_str("action") {
             Some("off") => {
-                let close_apps = payload
-                    .get_bool("close_apps")
-                    .or_else(|| payload.get_bool("force"))
-                    .unwrap_or(false);
-                match rt.dgpu.request_gate_off(close_apps, &rt.acpi) {
-                    Ok(val) => {
-                        rt.reload_config();
-                        ok_object(val)
-                    }
-                    Err(err) => err_response(err),
+                if !rt.dgpu.has_dgpu() {
+                    err_response("no_dgpu")
+                } else {
+                    rt.dgpu.send(crate::dgpu::service::DgpuCommand::request_off());
+                    ok_response(vec![("accepted", JsonValue::Bool(true))])
                 }
             }
-            Some("on") => match rt.dgpu.request_gate_on() {
-                Ok(val) => {
-                    rt.reload_config();
-                    ok_object(val)
+            Some("on") => {
+                if !rt.dgpu.has_dgpu() {
+                    err_response("no_dgpu")
+                } else {
+                    rt.dgpu.send(crate::dgpu::service::DgpuCommand::request_on());
+                    ok_response(vec![("accepted", JsonValue::Bool(true))])
                 }
-                Err(err) => err_response(err),
-            },
+            }
             _ => err_response("invalid action (expected 'off' or 'on')"),
         },
-        "gpu.gate.kill_holder" => {
-            let Some(pid) = payload
-                .get_i64("pid")
-                .filter(|p| *p > 1 && *p <= u32::MAX as i64)
-            else {
-                return err_response("invalid pid");
-            };
-            match rt.dgpu.kill_holder(pid as u32) {
-                Ok(val) => ok_object(val),
-                Err(err) => err_response(err),
+        "gpu.gate.on" => {
+            if !rt.dgpu.has_dgpu() {
+                err_response("no_dgpu")
+            } else {
+                rt.dgpu.send(crate::dgpu::service::DgpuCommand::request_on());
+                ok_response(vec![("accepted", JsonValue::Bool(true))])
             }
         }
-        "gpu.tune.apply" => match rt.dgpu.apply_tuning(&rt.cfg) {
-            Ok(val) => ok_object(val),
-            Err(err) => err_response(err),
-        },
-        "gpu.tune.reset" => match rt.dgpu.reset_tuning() {
-            Ok(val) => ok_object(val),
-            Err(err) => err_response(err),
-        },
+        "gpu.gate.cancel" => ok_response(vec![("cancelled", JsonValue::Bool(true))]),
+        "gpu.gate.kill_holder" => {
+            err_response("obsolete gate command; use gpu.power.* session commands")
+        }
+        "gpu.tune.apply" => {
+            if !rt.dgpu.has_dgpu() {
+                err_response("no_dgpu")
+            } else {
+                rt.dgpu.send(crate::dgpu::service::DgpuCommand::apply_tuning());
+                ok_response(vec![("accepted", JsonValue::Bool(true))])
+            }
+        }
+        "gpu.tune.reset" => {
+            if !rt.dgpu.has_dgpu() {
+                err_response("no_dgpu")
+            } else {
+                rt.dgpu.send(crate::dgpu::service::DgpuCommand::reset_tuning());
+                ok_response(vec![("accepted", JsonValue::Bool(true))])
+            }
+        }
         "usbc.apply" => {
             if world::transition_running() {
                 return err_response("transition_running");
@@ -1196,8 +1193,8 @@ pub(crate) fn handle_rpc(rt: &mut Runtime, cmd: &str, payload: &JsonValue) -> St
             if !world::transition_running() {
                 let _ = rt.apply_usbc_now();
             }
-            if rt.dgpu.has_dgpu() && !world::transition_running() && !world::gate_gated() {
-                let _ = rt.dgpu.apply_tuning(&rt.cfg);
+            if !world::transition_running() && !world::gate_gated() {
+                rt.dgpu.send(crate::dgpu::service::DgpuCommand::apply_tuning());
             }
             ok_response(vec![("applied", JsonValue::Bool(true))])
         }
