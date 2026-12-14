@@ -126,9 +126,14 @@ pub(crate) fn detect_user_unit(proc_dir: &Path, uid: u32) -> Option<String> {
         if let Some(idx) = line.find(&marker) {
             let rest = &line[idx + marker.len()..];
             for seg in rest.split('/').rev() {
+                if seg.ends_with(".scope") && seg.starts_with("app-") {
+                    return Some(seg.to_string());
+                }
                 if seg.ends_with(".service")
                     && !seg.starts_with("app-")
                     && !seg.starts_with("plasma-")
+                    && !seg.starts_with("session-")
+                    && !seg.starts_with("init-")
                 {
                     return Some(seg.to_string());
                 }

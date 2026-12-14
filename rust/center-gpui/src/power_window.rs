@@ -235,7 +235,11 @@ impl PowerWindowApp {
                             .map(|v| state_of(v).0 == "running")
                             .unwrap_or(false);
                         this.running.store(running, Ordering::SeqCst);
-                        let _ = show;
+                        if show {
+                            for handle in cx.windows() {
+                                let _ = handle.update(cx, |_, window, _| window.activate_window());
+                            }
+                        }
                         cx.notify();
                     })
                     .is_ok();
@@ -336,7 +340,17 @@ impl PowerWindowApp {
                     })
                     .on_click(cx.listener(move |this, _e: &gpui::ClickEvent, _window, cx| {
                         cx.stop_propagation();
-                        if !this.running.load(Ordering::SeqCst) {
+                        if this.running.load(Ordering::SeqCst) {
+                            return;
+                        }
+                        let terminal = this.session_parts().and_then(|(sess, sid, rev)| {
+                            let state = s(sess, "state").to_string();
+                            matches!(state.as_str(), "succeeded" | "failed" | "cancelled")
+                                .then_some((sid, rev))
+                        });
+                        if let Some((sid, rev)) = terminal {
+                            this.run_action(true, cx, move || ipc::power_dismiss(&sid, rev));
+                        } else {
                             cx.quit();
                         }
                     }))
@@ -917,13 +931,17 @@ impl Render for PowerWindowApp {
             "failed" => {
                 let retryable = outcome.and_then(|o| o.get_bool("retryable")).unwrap_or(false);
                 if let Some((_, sid, rev)) = self.session_parts() {
+                    let close_sid = sid.clone();
                     footer = footer.child(ui::action_button(
                         "power-terminal-close",
                         "Close",
                         ButtonVariant::Secondary,
-                        false,
+                        stale_or_busy,
                         &t,
-                        cx.listener(|_this, _, _, cx| cx.quit()),
+                        cx.listener(move |this, _, _, cx| {
+                            let sid = close_sid.clone();
+                            this.run_action(true, cx, move || ipc::power_dismiss(&sid, rev));
+                        }),
                     ));
                     if retryable {
                         let sid = sid.clone();
@@ -951,14 +969,29 @@ impl Render for PowerWindowApp {
                 }
             }
             "cancelled" => {
-                footer = footer.child(ui::action_button(
-                    "power-cancel-close",
-                    "Close",
-                    ButtonVariant::Secondary,
-                    false,
-                    &t,
-                    cx.listener(|_this, _, _, cx| cx.quit()),
-                ));
+                if let Some((_, sid, rev)) = self.session_parts() {
+                    let close_sid = sid.clone();
+                    footer = footer.child(ui::action_button(
+                        "power-cancel-close",
+                        "Close",
+                        ButtonVariant::Secondary,
+                        stale_or_busy,
+                        &t,
+                        cx.listener(move |this, _, _, cx| {
+                            let sid = close_sid.clone();
+                            this.run_action(true, cx, move || ipc::power_dismiss(&sid, rev));
+                        }),
+                    ));
+                } else {
+                    footer = footer.child(ui::action_button(
+                        "power-cancel-close2",
+                        "Close",
+                        ButtonVariant::Secondary,
+                        false,
+                        &t,
+                        cx.listener(|_this, _, _, cx| cx.quit()),
+                    ));
+                }
             }
             _ => {
                 footer = footer.child(ui::action_button(

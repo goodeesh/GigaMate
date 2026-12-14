@@ -5,6 +5,7 @@
 //! the `dgpu_gate` config section. If they are missing this module returns an
 //! error and NEVER guesses a path or method.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use gigamate_common::json::JsonValue;
@@ -1001,15 +1002,19 @@ pub fn release_nvidia_audio_card(audio_bdf: &str) -> bool {
     !nvidia_audio_card_has_holders(audio_bdf)
 }
 
-fn wait_for_dgpu_suspend(bdf: &str, timeout: Duration) {
+fn wait_for_dgpu_suspend(bdf: &str, timeout: Duration, cancel: &AtomicBool) -> bool {
     let path = pci_sysfs_dir().join(bdf).join("power/runtime_status");
     let deadline = std::time::Instant::now() + timeout;
     while std::time::Instant::now() < deadline {
+        if cancel.load(Ordering::SeqCst) {
+            return false;
+        }
         if world::read_trim(&path).as_deref() == Some("suspended") {
-            return;
+            return true;
         }
         std::thread::sleep(Duration::from_millis(150));
     }
+    false
 }
 
 /// Safely stop `nvidia-powerd.service` via `prepare-off` (wakes GPU to D0 if
@@ -1024,7 +1029,10 @@ pub(crate) fn stop_nvidia_powerd_safely(bdf: &str) -> Result<JsonValue, String> 
     run(&args, 90)
 }
 
-pub fn gate_off(progress: &mut dyn FnMut(GatePhase)) -> Result<JsonValue, String> {
+pub fn gate_off(
+    progress: &mut dyn FnMut(GatePhase),
+    cancel: &AtomicBool,
+) -> Result<JsonValue, String> {
     let spec = resolve().ok_or_else(|| "gate_config_unresolved".to_string())?;
     let guard = TransitionGuard::acquire(
         "off",
@@ -1032,6 +1040,10 @@ pub fn gate_off(progress: &mut dyn FnMut(GatePhase)) -> Result<JsonValue, String
         "Cutting the dGPU power rail (audio units and powerd preparation)…",
         "core",
     )?;
+    if cancel.load(Ordering::SeqCst) {
+        guard.finish(false, Some("cancelled_before_cut"));
+        return Err("cancelled_before_cut".to_string());
+    }
     progress(GatePhase::Update {
         phase: "cutting",
         detail: Some("Preparing the dGPU power rail…".to_string()),
@@ -1052,7 +1064,19 @@ pub fn gate_off(progress: &mut dyn FnMut(GatePhase)) -> Result<JsonValue, String
         .unwrap_or(true);
 
     let mut stopped_powerd = spec.stopped_powerd;
+    let mut stopped_here = false;
+    let restore_powerd = |stopped_here: bool| {
+        if stopped_here {
+            let _ = std::process::Command::new("systemctl")
+                .args(["start", "nvidia-powerd.service"])
+                .status();
+        }
+    };
     if nvidia_powerd_is_active() {
+        if cancel.load(Ordering::SeqCst) {
+            guard.finish(false, Some("cancelled_before_cut"));
+            return Err("cancelled_before_cut".to_string());
+        }
         progress(GatePhase::Update {
             phase: "waiting_sleep",
             detail: Some("Stopping nvidia-powerd…".to_string()),
@@ -1066,12 +1090,23 @@ pub fn gate_off(progress: &mut dyn FnMut(GatePhase)) -> Result<JsonValue, String
             Ok(prep_res) => {
                 if prep_res.get_bool("stopped_nvidia_powerd") == Some(true) {
                     stopped_powerd = true;
+                    stopped_here = true;
+                }
+                if cancel.load(Ordering::SeqCst) {
+                    restore_powerd(stopped_here);
+                    guard.finish(false, Some("cancelled_before_cut"));
+                    return Err("cancelled_before_cut".to_string());
                 }
                 progress(GatePhase::Update {
                     phase: "waiting_sleep",
                     detail: Some("Waiting for discrete GPU to enter D3cold sleep…".to_string()),
                 });
-                wait_for_dgpu_suspend(&spec.bdf, Duration::from_secs(20));
+                wait_for_dgpu_suspend(&spec.bdf, Duration::from_secs(20), cancel);
+                if cancel.load(Ordering::SeqCst) {
+                    restore_powerd(stopped_here);
+                    guard.finish(false, Some("cancelled_before_cut"));
+                    return Err("cancelled_before_cut".to_string());
+                }
             }
             Err(err) => {
                 progress(GatePhase::Failed(err.clone()));
@@ -1093,7 +1128,11 @@ pub fn gate_off(progress: &mut dyn FnMut(GatePhase)) -> Result<JsonValue, String
             phase: "waiting_sleep",
             detail: Some("Waiting for discrete GPU to enter D3cold sleep…".to_string()),
         });
-        wait_for_dgpu_suspend(&spec.bdf, Duration::from_secs(15));
+        wait_for_dgpu_suspend(&spec.bdf, Duration::from_secs(15), cancel);
+        if cancel.load(Ordering::SeqCst) {
+            guard.finish(false, Some("cancelled_before_cut"));
+            return Err("cancelled_before_cut".to_string());
+        }
     }
 
     let mut paused: Vec<&'static str> = Vec::new();
@@ -1139,6 +1178,14 @@ pub fn gate_off(progress: &mut dyn FnMut(GatePhase)) -> Result<JsonValue, String
     }
     if stopped_powerd {
         args.push("--stopped-nvidia-powerd".into());
+    }
+    if cancel.load(Ordering::SeqCst) {
+        if !paused.is_empty() {
+            resume_audio_units(&paused);
+        }
+        restore_powerd(stopped_here);
+        guard.finish(false, Some("cancelled_before_cut"));
+        return Err("cancelled_before_cut".to_string());
     }
     progress(GatePhase::Update {
         phase: "cutting",
@@ -1268,7 +1315,7 @@ mod tests {
         );
         std::env::set_var("GIGAMATE_PCI_SYSFS", "/tmp/gigamate-no-such-pci");
         let spec = resolve();
-        let err = gate_off(&mut |_| {}).unwrap_err();
+        let err = gate_off(&mut |_| {}, &AtomicBool::new(false)).unwrap_err();
         match prev_cfg {
             Some(v) => std::env::set_var("XDG_CONFIG_HOME", v),
             None => std::env::remove_var("XDG_CONFIG_HOME"),

@@ -30,6 +30,20 @@ fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
+fn cancellation_outcome() -> (String, String) {
+    if world::ac_online() {
+        (
+            REASON_AC_ONLINE.to_string(),
+            "Charger connected — dGPU stays on.".to_string(),
+        )
+    } else {
+        (
+            REASON_MODE_CHANGED.to_string(),
+            "dGPU power mode changed — power-off cancelled.".to_string(),
+        )
+    }
+}
+
 fn current_runtime_status() -> Option<String> {
     world::dgpu_bdf().and_then(|b| super::pci_runtime_status(&b))
 }
@@ -201,7 +215,10 @@ impl DgpuHandle {
     pub fn is_transitioning(&self) -> bool {
         let p = self.view.current();
         p.view.session.as_ref().is_some_and(|s| s.state == SessionState::Running)
-            || p.aux.get_bool("transitioning").unwrap_or(false)
+            || p.aux
+                .get_bool("transition_running")
+                .or_else(|| p.aux.get_bool("transitioning"))
+                .unwrap_or(false)
             || world::transition_running()
     }
 
@@ -355,6 +372,7 @@ struct Service {
     last_result: Option<Outcome>,
     deferral: bool,
     failure_fence: bool,
+    failed_operation_kind: Option<OperationKind>,
     ac_raw: bool,
     ac_since: Instant,
     boot_time: Instant,
@@ -410,6 +428,7 @@ impl Service {
             last_result: None,
             deferral: false,
             failure_fence: false,
+            failed_operation_kind: None,
             ac_raw: ac,
             ac_since: Instant::now(),
             boot_time: Instant::now(),
@@ -479,7 +498,9 @@ impl Service {
         if !displays.is_empty() {
             blockers.push(SessionBlocker::Display);
         }
-        if scan.apps.iter().any(|a| !a.closable) {
+        if scan.apps.iter().any(|a| {
+            !a.closable || a.processes.iter().any(|p| p.protected)
+        }) {
             blockers.push(SessionBlocker::Protected);
         }
         if scan.unattributed {
@@ -529,7 +550,14 @@ impl Service {
             let outcome = Outcome::cancelled(reason, message, now_ms());
             s.state = SessionState::Cancelled;
             s.prompt = None;
-            s.operation = None;
+            if let Some(op) = s.operation.as_mut() {
+                op.phase = OperationPhase::Done;
+                for step in &mut op.steps {
+                    if matches!(step.status, StepStatus::Active | StepStatus::Pending) {
+                        step.status = StepStatus::Skipped;
+                    }
+                }
+            }
             s.outcome = Some(outcome.clone());
             s.updated_at_ms = now_ms();
             self.last_result = Some(outcome);
@@ -545,7 +573,6 @@ impl Service {
         if let Some(mut s) = self.session.take() {
             s.state = SessionState::Failed;
             s.prompt = None;
-            s.operation = None;
             s.outcome = Some(outcome);
             s.updated_at_ms = now_ms();
             s.revision = s.revision.saturating_add(1);
@@ -563,7 +590,6 @@ impl Service {
         if let Some(mut s) = self.session.take() {
             s.state = SessionState::Succeeded;
             s.prompt = None;
-            s.operation = None;
             s.outcome = Some(outcome);
             s.updated_at_ms = now_ms();
             s.revision = s.revision.saturating_add(1);
@@ -635,6 +661,30 @@ impl Service {
         }
     }
 
+    fn skip_step(&mut self, id: &str) {
+        if let Some(op) = self.session.as_mut().and_then(|s| s.operation.as_mut()) {
+            for step in &mut op.steps {
+                if step.id == id {
+                    step.status = StepStatus::Skipped;
+                }
+            }
+        }
+    }
+
+    fn mark_operation_failed(&mut self, message: &str) {
+        if let Some(op) = self.session.as_mut().and_then(|s| s.operation.as_mut()) {
+            op.phase = OperationPhase::Done;
+            let mut marked = false;
+            for step in &mut op.steps {
+                if step.status == StepStatus::Active || (!marked && step.status == StepStatus::Pending) {
+                    step.status = StepStatus::Failed;
+                    step.detail = Some(message.to_string());
+                    marked = true;
+                }
+            }
+        }
+    }
+
     fn spawn_off_job(&mut self, targets: Vec<ProcessIdentity>, cancel: Arc<AtomicBool>, op_id: String, automatic: bool) {
         let tx = self.inbound_tx.clone();
         let op_for_thread = op_id.clone();
@@ -647,12 +697,16 @@ impl Service {
                         result: Err((reason.to_string(), msg, retryable)),
                     }));
                 };
-                if cancel.load(Ordering::SeqCst) {
+                let send_cancelled = || {
+                    let (reason, message) = cancellation_outcome();
                     let _ = tx.send(ServiceInput::Op(OpMsg::Cancelled {
                         op_id: op_for_thread.clone(),
-                        reason: REASON_AC_ONLINE.to_string(),
-                        message: "Charger connected — dGPU stays on.".to_string(),
+                        reason,
+                        message,
                     }));
+                };
+                if cancel.load(Ordering::SeqCst) {
+                    send_cancelled();
                     return;
                 }
                 if !targets.is_empty() {
@@ -690,15 +744,32 @@ impl Service {
                 }));
                 let deadline = Instant::now() + Duration::from_secs(WAIT_RELEASE_SEC);
                 loop {
+                    if cancel.load(Ordering::SeqCst) {
+                        send_cancelled();
+                        return;
+                    }
                     let scan = scan_current();
-                    if !scan.apps.is_empty() && !targets.iter().any(|id| {
-                        scan.apps.iter().any(|a| a.processes.iter().any(|p| p.pid == id.pid && p.start_ticks == id.start_ticks))
-                    }) {
-                        let msg = "A new application started using the dGPU after confirmation. Review the updated list.".to_string();
+                    let unexpected: Vec<&super::power_view::HolderProcess> = scan
+                        .apps
+                        .iter()
+                        .flat_map(|a| a.processes.iter())
+                        .filter(|p| {
+                            !targets.iter().any(|id| {
+                                id.pid == p.pid && id.start_ticks == p.start_ticks
+                            })
+                        })
+                        .collect();
+                    if !unexpected.is_empty() {
+                        let protected = unexpected.iter().any(|p| p.protected);
+                        let msg = if protected {
+                            "A protected process is holding the dGPU. Review the updated list.".to_string()
+                        } else {
+                            "A new application or process started using the dGPU after confirmation. Review the updated list.".to_string()
+                        };
                         let _ = tx.send(ServiceInput::Op(OpMsg::NeedsPrompt {
                             op_id: op_for_thread.clone(),
                             scan,
-                            reason: REASON_NEW_HOLDER.to_string(),
+                            reason: if protected { REASON_PROTECTED_HOLDER } else { REASON_NEW_HOLDER }.to_string(),
                             message: msg,
                         }));
                         return;
@@ -713,11 +784,7 @@ impl Service {
                     thread::sleep(Duration::from_millis(150));
                 }
                 if cancel.load(Ordering::SeqCst) {
-                    let _ = tx.send(ServiceInput::Op(OpMsg::Cancelled {
-                        op_id: op_for_thread.clone(),
-                        reason: REASON_AC_ONLINE.to_string(),
-                        message: "Charger connected — dGPU stays on.".to_string(),
-                    }));
+                    send_cancelled();
                     return;
                 }
                 let _ = tx.send(ServiceInput::Op(OpMsg::Phase {
@@ -745,7 +812,7 @@ impl Service {
                     phase: OperationPhase::CutRail,
                     detail: Some("Cutting the dGPU power rail…".to_string()),
                 }));
-                match gate_actions::gate_off(&mut phase_cb) {
+                match gate_actions::gate_off(&mut phase_cb, &cancel) {
                     Ok(_) => {
                         let _ = tx.send(ServiceInput::Op(OpMsg::Phase {
                             op_id: op_for_thread.clone(),
@@ -757,6 +824,9 @@ impl Service {
                         } else {
                             fail(REASON_RAIL_FAILED, "The gate helper returned success but the rail still reports on.".to_string(), true);
                         }
+                    }
+                    Err(err) if cancel.load(Ordering::SeqCst) || err == "cancelled_before_cut" => {
+                        send_cancelled();
                     }
                     Err(err) => fail(REASON_RAIL_FAILED, err, true),
                 }
@@ -845,6 +915,9 @@ impl Service {
         }
         let op = self.begin_operation(OperationKind::Off, mode);
         self.update_phase(OperationPhase::Validate, Some("Checking power state and blockers…".to_string()));
+        if targets.is_empty() {
+            self.skip_step(STEP_CLOSE_APPS);
+        }
         let cancel = Arc::new(AtomicBool::new(false));
         self.active_op = Some(ActiveOp {
             id: op.id.clone(),
@@ -856,12 +929,42 @@ impl Service {
         self.spawn_off_job(targets, cancel, op.id, automatic);
     }
 
+    fn note_prompt_change(&mut self, session_id: &str, revision: u64, message: &str) {
+        if let Some(s) = self.session.as_mut() {
+            if s.id == session_id && s.state == SessionState::Prompt {
+                let changed = s.revision != revision;
+                if let Some(p) = s.prompt.as_mut() {
+                    p.notice = Some(message.to_string());
+                }
+                // A stale action always gets an explanatory revision bump; a
+                // current action with a missing target does too.
+                s.revision = s.revision.saturating_add(1);
+                s.updated_at_ms = now_ms();
+                let _ = changed;
+            }
+        }
+    }
+
     fn start_close_app(&mut self, session_id: String, revision: u64, app_key: String) {
+        if self.close_job.is_some() || self.active_op.is_some() {
+            self.note_prompt_change(&session_id, revision, "Another action is already in progress.");
+            return;
+        }
         let Some(s) = self.session.as_ref() else { return; };
-        if s.id != session_id || s.revision != revision || s.state != SessionState::Prompt || self.close_job.is_some() || self.active_op.is_some() {
+        if s.id != session_id || s.revision != revision || s.state != SessionState::Prompt {
+            self.note_prompt_change(
+                &session_id,
+                revision,
+                "This request changed; review the updated list before trying again.",
+            );
             return;
         }
         let Some(app) = self.holder_scan.apps.iter().find(|a| a.key == app_key) else {
+            self.note_prompt_change(
+                &session_id,
+                revision,
+                "That application is no longer in the holder list.",
+            );
             return;
         };
         let targets: Vec<ProcessIdentity> = app
@@ -871,6 +974,11 @@ impl Service {
             .map(|p| p.identity())
             .collect();
         if targets.is_empty() || app.protected {
+            self.note_prompt_change(
+                &session_id,
+                revision,
+                "That application is protected and cannot be closed automatically.",
+            );
             return;
         }
         let job_id = self.next_op_id();
@@ -933,7 +1041,9 @@ impl Service {
         let displays = self.displays.clone();
         let mut blockers = Vec::new();
         if !displays.is_empty() { blockers.push(SessionBlocker::Display); }
-        if scan.apps.iter().any(|a| !a.closable) { blockers.push(SessionBlocker::Protected); }
+        if scan.apps.iter().any(|a| {
+            !a.closable || a.processes.iter().any(|p| p.protected)
+        }) { blockers.push(SessionBlocker::Protected); }
         if scan.unattributed { blockers.push(SessionBlocker::Unattributed); }
         if scan.completeness != ScanCompleteness::Complete { blockers.push(SessionBlocker::Unverified); }
         if !manual && !blockers.is_empty() {
@@ -988,29 +1098,40 @@ impl Service {
         let trigger = s.trigger;
         let automatic = trigger == SessionTrigger::AutoBattery;
         self.session = Some(s);
+        // The list the user is confirming is the last published scan. Compare
+        // fresh identities against it so an app that appeared since the view
+        // was rendered is never closed by this confirmation.
+        let shown = self.holder_scan.clone();
         self.refresh_status();
         self.refresh_holders(Instant::now());
         let scan = self.holder_scan.clone();
         let displays = self.displays.clone();
-        let bad = !displays.is_empty()
+        let has_new = scan.apps.iter().any(|a| {
+            a.processes.iter().any(|p| {
+                !shown
+                    .apps
+                    .iter()
+                    .any(|old| old.processes.iter().any(|op| op.identity() == p.identity()))
+            })
+        });
+        let bad = has_new
+            || !displays.is_empty()
             || scan.completeness != ScanCompleteness::Complete
             || scan.unattributed
-            || scan.apps.iter().any(|a| !a.closable);
+            || scan.apps.iter().any(|a| {
+                !a.closable || a.processes.iter().any(|p| p.protected)
+            });
         if bad {
-            let reason = if !displays.is_empty() {
-                REASON_DISPLAY_CONNECTED
+            let msg = if has_new {
+                "A new application or process started using the dGPU. Review the updated list before confirming.".to_string()
             } else if scan.completeness != ScanCompleteness::Complete {
-                REASON_UNVERIFIED
-            } else if scan.unattributed {
-                REASON_UNATTRIBUTED
+                "GPU usage could not be fully verified. Review the updated list before confirming.".to_string()
             } else {
-                REASON_PROTECTED_HOLDER
+                "The blocker list changed. Review it before confirming.".to_string()
             };
-            let msg = "The blocker list changed. Review it before confirming.".to_string();
             let mut s = self.session.take().unwrap();
             let prompt = Self::prompt_from_scan(&scan, &displays, Some(msg));
             s.prompt = Some(prompt);
-            let _ = reason;
             self.store_session(s);
             return;
         }
@@ -1032,6 +1153,9 @@ impl Service {
         self.session = Some(sess);
         // begin_operation would create another id; start directly with the existing op.
         self.update_phase(OperationPhase::Validate, Some("Rechecking power state and blockers…".to_string()));
+        if targets.is_empty() {
+            self.skip_step(STEP_CLOSE_APPS);
+        }
         let op_id = self.session.as_ref().and_then(|s| s.operation.as_ref()).map(|o| o.id.clone()).unwrap_or_default();
         let cancel = Arc::new(AtomicBool::new(false));
         self.active_op = Some(ActiveOp {
@@ -1048,6 +1172,11 @@ impl Service {
         let Some(mut s) = self.session.take() else { return; };
         if s.id != session_id || s.revision != revision || s.state != SessionState::Prompt {
             self.session = Some(s);
+            self.note_prompt_change(
+                &session_id,
+                revision,
+                "This request changed; review the updated prompt before keeping the dGPU on.",
+            );
             return;
         }
         self.deferral = true;
@@ -1074,9 +1203,21 @@ impl Service {
         }
         let trigger = s.trigger;
         let mode = self.session.as_ref().map(|s| s.target_mode.clone()).unwrap_or_else(|| "auto".to_string());
+        let saved = self.session.clone();
         self.failure_fence = false;
         self.session = None;
-        self.maybe_start_prompt_off(&mode, trigger, false);
+        if self.failed_operation_kind == Some(OperationKind::On) {
+            self.failed_operation_kind = None;
+            self.start_on(&mode);
+        } else {
+            self.maybe_start_prompt_off(&mode, trigger, false);
+            if self.session.is_none() {
+                // Revalidation rejected the retry (AC/Optimus); keep the failed
+                // session visible instead of silently clearing it.
+                self.session = saved;
+                self.failure_fence = true;
+            }
+        }
     }
 
     fn dismiss(&mut self, session_id: String, revision: u64) {
@@ -1102,12 +1243,15 @@ impl Service {
                 if mode == "optimus" {
                     // Manual off still allowed; use auto as target label if needed.
                 }
+                self.failed_operation_kind = None;
                 self.maybe_start_prompt_off(&mode, SessionTrigger::ManualOff, true);
                 window_open::raise_or_spawn_power_window();
             }
             PowerCommand::RequestOn => {
                 let mode = config_store::load_config().get_str("dgpu_power_mode").unwrap_or("optimus").to_string();
-                if self.gated || self.active_op.as_ref().is_some_and(|o| o.kind == OperationKind::On) {
+                if self.gated {
+                    self.failure_fence = false;
+                    self.failed_operation_kind = None;
                     self.start_on(&mode);
                 }
             }
@@ -1193,6 +1337,7 @@ impl Service {
             if ac {
                 self.deferral = false;
                 self.failure_fence = false;
+                self.failed_operation_kind = None;
                 self.active_idle_since = None;
                 if let Some(op) = &self.active_op {
                     if op.kind == OperationKind::Off {
@@ -1259,7 +1404,8 @@ impl Service {
                     let scan = self.holder_scan.clone();
                     if let Some(s) = self.session.as_mut() {
                         let closing = s.prompt.as_ref().map(|p| p.closing_apps.clone()).unwrap_or_default();
-                        let mut prompt = Self::prompt_from_scan(&scan, &displays, None);
+                        let notice = s.prompt.as_ref().and_then(|p| p.notice.clone());
+                        let mut prompt = Self::prompt_from_scan(&scan, &displays, notice);
                         prompt.closing_apps = closing;
                         if prompt != s.prompt.clone().unwrap_or_default() {
                             s.prompt = Some(prompt);
@@ -1282,7 +1428,7 @@ impl Service {
         let external_transition = self.active_op.is_none() && world::transition_running();
 
         if mode == "optimus" {
-            if self.gated && !self.is_transitioning() {
+            if self.gated && !self.is_transitioning() && !self.failure_fence {
                 self.start_on(&mode);
                 dirty = true;
             }
@@ -1290,7 +1436,7 @@ impl Service {
             return;
         }
         if self.ac_raw {
-            if self.gated && self.ac_stable(now) && !self.is_transitioning() {
+            if self.gated && self.ac_stable(now) && !self.is_transitioning() && !self.failure_fence {
                 self.start_on(&mode);
                 dirty = true;
             }
@@ -1361,6 +1507,7 @@ impl Service {
                 self.failure_fence = false;
                 self.begin_operation(OperationKind::Off, &mode);
                 self.update_phase(OperationPhase::Validate, Some("Checking power state and blockers…".to_string()));
+                self.skip_step(STEP_CLOSE_APPS);
                 let op_id = self.session.as_ref().and_then(|s| s.operation.as_ref()).map(|o| o.id.clone()).unwrap_or_default();
                 let cancel = Arc::new(AtomicBool::new(false));
                 self.active_op = Some(ActiveOp { id: op_id.clone(), session_id: String::new(), kind: OperationKind::Off, cancel: cancel.clone(), mode: mode.clone() });
@@ -1417,6 +1564,7 @@ impl Service {
                         self.update_phase(OperationPhase::Done, None);
                         self.complete_session("The discrete GPU is powered off.".to_string());
                         self.failure_fence = false;
+                        self.failed_operation_kind = None;
                         self.deferral = false;
                         let _ = self.effect_tx.send(DgpuEffect::StepDownProfile);
                         let _ = self.effect_tx.send(DgpuEffect::WakeMain);
@@ -1426,6 +1574,8 @@ impl Service {
                     Ok(()) => {
                         self.update_phase(OperationPhase::Done, None);
                         self.complete_session("The discrete GPU is back on.".to_string());
+                        self.failure_fence = false;
+                        self.failed_operation_kind = None;
                         if op.mode == "eco" {
                             let _ = self.effect_tx.send(DgpuEffect::AfterRestore { mode: op.mode.clone() });
                         }
@@ -1435,13 +1585,11 @@ impl Service {
                         self.gated = false;
                     }
                     Err((reason, message, retryable)) => {
-                        if op.kind == OperationKind::On {
-                            self.fail_session(&reason, message, retryable, false);
-                        } else {
-                            // Any failed off attempt fences automatic retries until
-                            // AC online, an explicit Retry, or manual off.
-                            self.fail_session(&reason, message, retryable, true);
-                        }
+                        // Any failed off/on attempt fences automatic retries
+                        // until AC online, explicit Retry, or a manual request.
+                        self.failed_operation_kind = Some(op.kind);
+                        self.mark_operation_failed(&message);
+                        self.fail_session(&reason, message, retryable, true);
                     }
                 }
                 self.was_gated = self.gated;
