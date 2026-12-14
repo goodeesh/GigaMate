@@ -35,6 +35,17 @@ pub struct Keyboard {
 }
 
 /// Scan `/sys/class/hidraw` for the 0x0414 LampArray keyboard node.
+///
+/// Unit tests must never open or paint the developer's real keyboard: many
+/// RPC tests exercise `rgb.set`, `rgb.off` and `hardware.apply_all`. Returning
+/// no device under `cfg(test)` keeps the whole Rust test suite hardware-free.
+#[cfg(test)]
+pub fn find_keyboard() -> Option<Keyboard> {
+    None
+}
+
+/// Scan `/sys/class/hidraw` for the 0x0414 LampArray keyboard node.
+#[cfg(not(test))]
 pub fn find_keyboard() -> Option<Keyboard> {
     let mut nodes: Vec<PathBuf> = fs::read_dir(SYS_HIDRAW)
         .ok()?
