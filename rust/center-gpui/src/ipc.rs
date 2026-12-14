@@ -231,40 +231,9 @@ pub fn power_show_window() -> Result<JsonValue, String> {
     power_cmd("gpu.power.show_window", &[])
 }
 
-/// `gpu.gate.on` (legacy; removed in task 6).
-pub fn gpu_gate_on() -> Result<JsonValue, String> {
-    rpc("gpu.gate.on", Duration::from_secs(30), &[])
-}
-
-/// `gpu.gate.kill_holder` (30 s): terminate one non-protected dGPU holder PID.
-pub fn gpu_gate_kill_holder(pid: u32) -> Result<JsonValue, String> {
-    rpc(
-        "gpu.gate.kill_holder",
-        Duration::from_secs(30),
-        &[("pid", JsonValue::Int(pid as i64))],
-    )
-}
-
-/// `gpu.gate.cancel` (5 s), cf. `ipc_client.gpu_gate_cancel`.
-pub fn gpu_gate_cancel() -> Result<JsonValue, String> {
-    rpc("gpu.gate.cancel", Duration::from_secs(5), &[])
-}
-
 /// `snapshot` (5 s), live daemon telemetry snapshot.
 pub fn snapshot() -> Result<JsonValue, String> {
     rpc("snapshot", Duration::from_secs(5), &[])
-}
-
-/// `gpu.gate.confirm` (30 s), cf. `ipc_client.gpu_gate_confirm`.
-pub fn gpu_gate_confirm(action: &str, close_apps: bool) -> Result<JsonValue, String> {
-    rpc(
-        "gpu.gate.confirm",
-        Duration::from_secs(30),
-        &[
-            ("action", JsonValue::Str(action.to_string())),
-            ("close_apps", JsonValue::Bool(close_apps)),
-        ],
-    )
 }
 
 /// `gpu.tune.apply` / `gpu.tune.reset` (20 s), cf. `ipc_client`.

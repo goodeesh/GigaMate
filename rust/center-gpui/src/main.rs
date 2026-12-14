@@ -624,6 +624,7 @@ impl CenterApp {
 
         Self::hydrate_startup(cx);
         Self::start_polling(cx);
+        Self::start_power_polling(cx);
         app
     }
 
@@ -891,6 +892,55 @@ impl CenterApp {
         .detach();
     }
 
+    /// Single-flight fast poller for the dedicated dGPU power view. Independent
+    /// from the full telemetry snapshot so rail transitions never freeze Center.
+    fn start_power_polling(cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let mut errors: u32 = 0;
+            loop {
+                let active = this
+                    .read_with(cx, |this, _| this.gpu.power_active())
+                    .unwrap_or(false);
+                let delay = if errors > 0 {
+                    2000
+                } else if active {
+                    300
+                } else {
+                    1000
+                };
+                cx.background_executor()
+                    .timer(Duration::from_millis(delay))
+                    .await;
+                let res = cx
+                    .background_executor()
+                    .spawn(async move { ipc::power_view() })
+                    .await;
+                let alive = this
+                    .update(cx, |this, cx| {
+                        match res {
+                            Ok(v) => {
+                                errors = 0;
+                                this.gpu.power_stale = false;
+                                if this.gpu.apply_power(&v) {
+                                    this.sliders_dirty = true;
+                                }
+                            }
+                            Err(_) => {
+                                errors = errors.saturating_add(1);
+                                this.gpu.power_stale = true;
+                            }
+                        }
+                        cx.notify();
+                    })
+                    .is_ok();
+                if !alive {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
     /// Adaptive live telemetry poller: polls at 250 ms while a dGPU transition
     /// or gate confirmation is active, and 1.5 s otherwise.
     fn start_polling(cx: &mut Context<Self>) {
@@ -981,8 +1031,6 @@ impl CenterApp {
                             this.system_power.apply_status(sp);
                         }
                         if let Some(ref s) = snap {
-                            this.overlays.transition.apply_snapshot(s);
-                            this.overlays.gate_confirm.apply_snapshot(s);
                             if this.gpu.apply_snapshot(s) {
                                 this.sliders_dirty = true;
                             }
@@ -1006,10 +1054,9 @@ impl CenterApp {
                                 }
                             }
                         }
-                        fast = this.overlays.transition.active
-                            || this.overlays.gate_confirm.open
-                            || this.gpu.transitioning
-                            || this.gpu.gate_busy;
+                        fast = this.gpu.transitioning
+                            || this.gpu.gate_busy
+                            || this.gpu.power_active();
                         if changed {
                             // Keep kit theme in sync if settings changed theme_pref.
                             this.sync_theme(cx);

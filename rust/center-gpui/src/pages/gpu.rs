@@ -161,6 +161,8 @@ pub struct GpuState {
     pub ac_online: bool,
     pub bdf: String,
     pub holders: Vec<HolderRow>,
+    pub power: JsonValue,
+    pub power_stale: bool,
     pub hw: JsonValue,
     pub tuning: JsonValue,
     pub ceiling: i32,
@@ -236,6 +238,8 @@ impl GpuState {
             ac_online: true,
             bdf: String::new(),
             holders: Vec::new(),
+            power: JsonValue::Object(vec![]),
+            power_stale: false,
             hw: JsonValue::Object(vec![]),
             tuning: JsonValue::Object(vec![]),
             ceiling: 3000,
@@ -363,6 +367,76 @@ impl GpuState {
 
     /// Apply a live daemon snapshot without blocking RPCs.
     /// Returns `true` if slider-backed values changed so slider widgets can resync.
+    /// Apply the fast `gpu.power.view` payload directly. This is the same
+    /// object embedded as `snapshot.dgpu.power`; applying it must not depend
+    /// on full snapshot polling completing.
+    pub fn apply_power(&mut self, power: &JsonValue) -> bool {
+        self.power = power.clone();
+        let mut rows = Vec::new();
+        if let Some(apps) = power
+            .get("holders")
+            .and_then(|h| h.get_array("apps"))
+        {
+            for app in apps {
+                let app_name = app.get_str("name").unwrap_or("Application").to_string();
+                let unit = app.get_str("unit").map(str::to_string);
+                let app_protected = app.get_bool("protected").unwrap_or(false);
+                let procs = app.get_array("processes").unwrap_or(&[]);
+                if procs.is_empty() {
+                    rows.push(HolderRow {
+                        pid: 0,
+                        name: app_name.clone(),
+                        cmdline: String::new(),
+                        user_unit: unit.clone(),
+                        protected: app_protected,
+                    });
+                }
+                for p in procs {
+                    let pid = p.get_i64("pid").filter(|v| *v > 0).unwrap_or(0) as u32;
+                    let pname = p.get_str("name").unwrap_or(&app_name).to_string();
+                    let cmdline = p
+                        .get_str("cmdline")
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(&pname)
+                        .to_string();
+                    rows.push(HolderRow {
+                        pid,
+                        name: pname,
+                        cmdline,
+                        user_unit: unit.clone(),
+                        protected: p.get_bool("protected").unwrap_or(app_protected),
+                    });
+                }
+            }
+        }
+        self.holders = rows;
+        let state = self.power_state();
+        self.gate_busy = state == "running";
+        self.power_stale = false;
+        false
+    }
+
+    pub fn power_state(&self) -> &str {
+        self.power
+            .get("session")
+            .and_then(|s| s.get_str("state"))
+            .unwrap_or("idle")
+    }
+
+    pub fn power_active(&self) -> bool {
+        matches!(self.power_state(), "prompt" | "running" | "failed")
+    }
+
+    pub fn power_session(&self) -> Option<&JsonValue> {
+        self.power
+            .get("session")
+            .filter(|v| !matches!(v, JsonValue::Null))
+    }
+
+    pub fn power_operation_active(&self) -> bool {
+        self.power_state() == "running"
+    }
+
     pub fn apply_snapshot(&mut self, snap: &JsonValue) -> bool {
         if snap.get_bool("transition_running") == Some(true) {
             self.transitioning = true;
@@ -441,12 +515,16 @@ impl GpuState {
             .get("battery")
             .and_then(|b| b.get_bool("ac_online"))
             .unwrap_or(true);
-        self.holders = parse_holder_list(dgpu.get("holders"));
-        if self.holders.is_empty() {
-            self.holders = parse_holder_list(policy.get("holders"));
-        }
-        if !self.awake || !self.vendor_nvidia {
-            self.holders.clear();
+        if let Some(power) = dgpu.get("power").filter(|p| p.get("holders").is_some()) {
+            let _ = self.apply_power(power);
+        } else {
+            self.holders = parse_holder_list(dgpu.get("holders"));
+            if self.holders.is_empty() {
+                self.holders = parse_holder_list(policy.get("holders"));
+            }
+            if !self.awake || !self.vendor_nvidia {
+                self.holders.clear();
+            }
         }
 
         // Ceilings, cf. `_recompute_normal_max`.
@@ -1244,15 +1322,6 @@ impl CenterApp {
         accept_disclaimer: bool,
         cx: &mut Context<Self>,
     ) {
-        let needs_battery_gate_confirm =
-            (mode == "eco" || mode == "auto") && !self.gpu.ac_online && !self.gpu.gated;
-        if needs_battery_gate_confirm {
-            self.overlays.gate_confirm.pending_mode = Some(mode);
-            self.overlays.gate_confirm.accept_disclaimer = accept_disclaimer;
-            let holders = self.gpu.holders.clone();
-            self.open_gate_confirm_dialog(holders, Vec::new(), cx);
-            return;
-        }
         let gated_now = self.gpu.gated;
         self.gpu.gate_busy = true;
         self.gpu.gate_status = format!("Switching dGPU power mode to {mode}…");
@@ -1267,16 +1336,10 @@ impl CenterApp {
                 let ok = ipc::patch_config(&patch)
                     .map(|v| v.get_bool("ok") == Some(true))
                     .unwrap_or(false);
-                if ok {
-                    if mode == "optimus" && gated_now {
-                        let _ = ipc::gpu_gate_on();
-                    } else if mode == "optimus" {
-                        let _ = ipc::gpu_gate_cancel();
-                    }
-                    format!("{mode}|true")
-                } else {
-                    format!("{mode}|false")
+                if ok && mode == "optimus" && gated_now {
+                    let _ = ipc::power_request_on();
                 }
+                format!("{mode}|{ok}")
             },
             move |this, _cx, out| {
                 this.gpu.gate_busy = false;
@@ -1660,6 +1723,47 @@ impl CenterApp {
                                 .collect::<Vec<_>>()
                                 .join(", ")
                         )),
+                );
+            }
+            let power_state = s.power_state().to_string();
+            if let Some(sess) = s.power_session() {
+                if let Some(out) = sess.get("outcome").filter(|v| !matches!(v, JsonValue::Null)) {
+                    let kind = out.get_str("kind").unwrap_or("");
+                    let msg = out.get_str("message").unwrap_or("");
+                    if !msg.is_empty() {
+                        gate = gate.child(div()
+                            .text_size(px(12.0))
+                            .text_color(rgb(t.tone(if kind == "failed" { Tone::Error } else if kind == "succeeded" { Tone::Success } else { Tone::Neutral }).fg))
+                            .child(msg.to_string()));
+                    }
+                }
+            }
+            if !s.power_stale && !matches!(power_state.as_str(), "idle") {
+                let has_active = matches!(power_state.as_str(), "prompt" | "running");
+                gate = gate.child(
+                    div().flex().flex_row().gap_2().child(ui::action_button(
+                        if has_active { "gpu-open-power-window" } else { "gpu-power-off-review" },
+                        if has_active { "Open dGPU Power Window" } else { "Review & power off…" },
+                        ButtonVariant::Secondary,
+                        s.gate_busy && power_state == "running",
+                        &t,
+                        cx.listener(move |_this, _, _, cx| {
+                            let show_only = has_active;
+                            run_background(
+                                cx,
+                                move || {
+                                    if show_only {
+                                        let _ = ipc::power_show_window();
+                                    } else {
+                                        let _ = ipc::power_request_off();
+                                        let _ = ipc::power_show_window();
+                                    }
+                                    String::new()
+                                },
+                                |_this, _cx, _| {},
+                            );
+                        }),
+                    )),
                 );
             }
             if s.wedged {

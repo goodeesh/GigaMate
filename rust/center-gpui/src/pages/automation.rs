@@ -609,15 +609,7 @@ impl AutomationState {
                 "dgpu_power_mode".to_string(),
                 JsonValue::Str("optimus".to_string()),
             )]);
-            if let Ok(snap) = ipc::rpc("snapshot", Duration::from_secs(5), &[]) {
-                let gated = snap
-                    .get("dgpu")
-                    .and_then(|d| d.get_bool("gated"))
-                    .unwrap_or(false);
-                if gated {
-                    let _ = ipc::gpu_gate_on();
-                }
-            }
+            let _ = ipc::power_request_on();
         }
         self.refresh();
         true
