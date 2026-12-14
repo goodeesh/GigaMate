@@ -9,6 +9,7 @@
 pub mod gate_actions;
 pub mod hdmi_audio;
 pub mod policy;
+pub mod power_view;
 pub mod powerd_orch;
 pub mod tuning;
 

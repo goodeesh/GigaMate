@@ -82,6 +82,14 @@ pub fn transition_state_path() -> PathBuf {
     runtime_dir().join("gigamate-dgpu-transition.json")
 }
 
+pub fn dgpu_window_lock_path() -> PathBuf {
+    runtime_dir().join("gigamate-dgpu-window.lock")
+}
+
+pub fn dgpu_window_socket_path() -> PathBuf {
+    runtime_dir().join(format!("gigamate-dgpu-window-{}.sock", uid()))
+}
+
 pub fn read_text(path: &Path) -> Option<String> {
     std::fs::read_to_string(path).ok()
 }
