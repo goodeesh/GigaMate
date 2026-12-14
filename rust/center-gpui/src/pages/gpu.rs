@@ -10,6 +10,7 @@
 use std::time::{Duration, Instant};
 
 use gpui::{div, prelude::*, px, rgb, Context, FontWeight, Window};
+use gpui_component::Disableable;
 use gpui_component::slider::Slider;
 use gpui_component::switch::Switch;
 use gigamate_common::json::JsonValue;
@@ -28,12 +29,14 @@ const DGPU_MAX_CLOCK_SPAN: i32 = 800;
 const DGPU_MEM_OFFSET_MIN: i32 = -1000;
 const DGPU_MEM_OFFSET_MAX: i32 = 2000;
 const USBC_MIN_PD: i32 = 90;
-const USBC_MIN_CPU: i32 = 15;
+const USBC_MIN_CPU: i32 = 10;
 const USBC_MAX_CTGP_OFF: i32 = 10;
-const USBC_MIN_BUF: i32 = 15;
-const USBC_MAX_BUF: i32 = 25;
+const USBC_DYN_BOOST_STEP_W: i32 = 15;
+const USBC_MAX_GPU_BOOST_W: i32 = 75;
+const USBC_MIN_BUF: i32 = 10;
+const USBC_MAX_BUF: i32 = 35;
 const USBC_DEFAULT_BUF: i32 = 25;
-const USBC_MIN_BUF_W: i32 = 15;
+const USBC_MIN_BUF_W: i32 = 10;
 
 const GATE_MODE_OPTIONS: [(&str, &str); 2] = [
     ("optimus", "dGPU On · Optimus"),
@@ -57,6 +60,7 @@ pub struct UsbcEnv {
     pub silicon_w: i32,
     pub gpu_min: i32,
     pub gpu_max: i32,
+    pub max_constraint: Option<i32>,
     pub buffer_pct: i32,
 }
 
@@ -120,8 +124,15 @@ fn usbc_envelope(
     }
     let ctgp_span = if has_ctgp { USBC_MAX_CTGP_OFF } else { 0 };
     let vbios_cap = max_constraint.unwrap_or(tgp + ctgp_span);
-    let gpu_max = tgp.max((tgp + ctgp_span).min(vbios_cap).min(max_safe));
-    let _ = (has_cpu_ppt, has_dyn_boost);
+    let boost_cap = if has_dyn_boost {
+        (tgp + ctgp_span + USBC_DYN_BOOST_STEP_W)
+            .min(vbios_cap)
+            .min(USBC_MAX_GPU_BOOST_W)
+    } else {
+        (tgp + ctgp_span).min(vbios_cap)
+    };
+    let gpu_max = tgp.max(boost_cap.min(max_safe));
+    let _ = has_cpu_ppt;
     UsbcEnv {
         supported: true,
         detected_w: Some(dw),
@@ -129,6 +140,7 @@ fn usbc_envelope(
         silicon_w,
         gpu_min: tgp,
         gpu_max,
+        max_constraint,
         ..base
     }
 }
@@ -185,6 +197,11 @@ pub struct GpuState {
     // USB-C card
     pub usbc_visible: bool,
     pub usbc_on: bool,
+    pub usbc_auto_balance: bool,
+    pub usbc_auto_balance_reason: String,
+    pub usbc_applied_gpu_w: Option<i32>,
+    pub usbc_applied_cpu_w: Option<i32>,
+    pub usbc_clock_cap_mhz: Option<i32>,
     pub usbc_env: UsbcEnv,
     pub usbc_split: i32,
     pub usbc_buf: i32,
@@ -255,6 +272,11 @@ impl GpuState {
             acpi_warn: false,
             usbc_visible: false,
             usbc_on: false,
+            usbc_auto_balance: true,
+            usbc_auto_balance_reason: String::new(),
+            usbc_applied_gpu_w: None,
+            usbc_applied_cpu_w: None,
+            usbc_clock_cap_mhz: None,
             usbc_env: UsbcEnv::default(),
             usbc_split: 0,
             usbc_buf: USBC_DEFAULT_BUF,
@@ -780,6 +802,17 @@ impl GpuState {
             .config
             .get_bool("usbc_power_budget_enabled")
             .unwrap_or(false);
+        self.usbc_auto_balance = self
+            .config
+            .get_bool("usbc_auto_balance")
+            .unwrap_or(true);
+        self.usbc_auto_balance_reason = st
+            .get_str("auto_balance_reason")
+            .unwrap_or("")
+            .to_string();
+        self.usbc_applied_gpu_w = st.get_i64("applied_gpu_w").map(|v| v as i32);
+        self.usbc_applied_cpu_w = st.get_i64("applied_cpu_w").map(|v| v as i32);
+        self.usbc_clock_cap_mhz = st.get_i64("gpu_clock_cap_mhz").map(|v| v as i32);
         self.usbc_mode_label = if !self.usbc_on {
             "Disabled".to_string()
         } else if is_pd && env.supported {
@@ -819,7 +852,7 @@ impl GpuState {
         let env = usbc_envelope(
             self.usbc_env.detected_w,
             (self.usbc_env.supported || self.usbc_env.gpu_min > 0).then_some(self.usbc_env.gpu_min),
-            None,
+            self.usbc_env.max_constraint,
             true,
             true,
             true,
@@ -1335,6 +1368,24 @@ impl CenterApp {
         );
     }
 
+    pub fn apply_usbc_auto_balance_bg(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.gpu.usbc_auto_balance = on;
+        let patch = vec![("usbc_auto_balance".to_string(), JsonValue::Bool(on))];
+        self.gpu.patch_local(&patch);
+        cx.notify();
+        run_background(
+            cx,
+            move || {
+                let rpc_patch: Vec<(&str, JsonValue)> =
+                    patch.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+                let _ = ipc::patch_config(&rpc_patch);
+                let _ = ipc::usbc_apply();
+                String::new()
+            },
+            |_this, _cx, _out| {},
+        );
+    }
+
     pub fn apply_usbc_sliders_bg(&mut self, cx: &mut Context<Self>) {
         let (gpu_w, _) = clamp_usbc_split(self.gpu.usbc_split, &self.gpu.usbc_env);
         let buf = self.gpu.usbc_buf;
@@ -1712,6 +1763,75 @@ impl CenterApp {
                                 })),
                         ),
                 )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap_3()
+                        .py_1()
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .flex_1()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(
+                                            div()
+                                                .text_size(px(13.0))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(rgb(t.text_primary))
+                                                .child("Auto-Balance GPU <-> CPU"),
+                                        )
+                                        .when(s.usbc_on && s.usbc_auto_balance, |el| {
+                                            let reason_label = match s.usbc_auto_balance_reason.as_str() {
+                                                "gpu_bound" => "GPU-bound".to_string(),
+                                                "cpu_bound" => "CPU-bound".to_string(),
+                                                "clock_trim" => match s.usbc_clock_cap_mhz {
+                                                    Some(mhz) => format!("Clock Cap {mhz} MHz"),
+                                                    None => "Clock Cap".to_string(),
+                                                },
+                                                "trim_active" => "Drain trim".to_string(),
+                                                _ => "Balanced".to_string(),
+                                            };
+                                            el.child(ui::status_pill(
+                                                reason_label,
+                                                Tone::Accent,
+                                                &t,
+                                            ))
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(12.0))
+                                        .text_color(rgb(t.text_secondary))
+                                        .child("Dynamically shift 1–3 W/s between GPU (up to 75 W) and CPU with zero-drain battery trim."),
+                                )
+                                .when(s.usbc_on && !s.usbc_auto_balance, |el| {
+                                    el.child(
+                                        div()
+                                            .text_size(px(11.0))
+                                            .text_color(rgb(t.warning.fg))
+                                            .child("Warning: playing with Auto-Balance off can drain the battery even while plugged into USB-C."),
+                                    )
+                                }),
+                        )
+                        .child(
+                            Switch::new("usbc-auto-balance-sw")
+                                .checked(s.usbc_auto_balance)
+                                .disabled(!s.usbc_on)
+                                .on_click(cx.listener(|this, on: &bool, _window, cx| {
+                                    this.apply_usbc_auto_balance_bg(*on, cx);
+                                })),
+                        ),
+                )
                 .child(widgets::usbc_budget_bar(
                     gpu_w,
                     cpu_w,
@@ -1764,7 +1884,7 @@ impl CenterApp {
                                         .text_size(px(13.0))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(rgb(t.text_secondary))
-                                        .child("Safety Buffer (15–25%)"),
+                                        .child("Safety Buffer (10–35%)"),
                                 )
                                 .child(
                                     ui::mono()
@@ -1774,7 +1894,15 @@ impl CenterApp {
                                         .child(format!("{}% ({} W)", s.usbc_buf, s.usbc_env.buffer_w)),
                                 ),
                         )
-                        .child(Slider::new(&self.usbc_buf_slider).disabled(!s.usbc_on)),
+                        .child(Slider::new(&self.usbc_buf_slider).disabled(!s.usbc_on))
+                        .when(s.usbc_buf < 15, |el| {
+                            el.child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .text_color(rgb(t.text_secondary))
+                                    .child("10–14% buffer recommended when internal display is off or using an external display."),
+                            )
+                        }),
                 );
             col = col.child(usbc_card);
         }

@@ -140,7 +140,16 @@ pub(crate) fn detect_power_source() -> PowerSourceInfo {
         detail.push(format!("negotiated_current_a={current}"));
     }
     if let Some(bat) = battery {
-        let status = world::read_trim(&bat.join("status")).unwrap_or_else(|| "Unknown".into());
+        let mut status = world::read_trim(&bat.join("status")).unwrap_or_else(|| "Unknown".into());
+        // Some Gigabyte ECs report `status=Charging` with unsigned `current_now`
+        // whenever USB-C AC is attached, even while Hybrid Power Boost is
+        // actively draining the battery. Confirm direction from `charge_now` /
+        // `energy_now` deltas so drain trimming sees real discharge.
+        if !status.eq_ignore_ascii_case("discharging")
+            && detect_charge_direction(&bat) == Some(-1)
+        {
+            status = "Discharging".into();
+        }
         let capacity = read_int(&bat.join("capacity"));
         let power_w = read_int(&bat.join("power_now"))
             .map(|p| (p as f64 / 1_000_000.0).abs())
@@ -149,7 +158,7 @@ pub(crate) fn detect_power_source() -> PowerSourceInfo {
                     read_int(&bat.join("voltage_now")),
                     read_int(&bat.join("current_now")),
                 ) {
-                    (Some(v), Some(i)) => Some((v as f64 * i as f64) / 1e12),
+                    (Some(v), Some(i)) => Some((v as f64 * i as f64).abs() / 1e12),
                     _ => None,
                 }
             })
@@ -238,6 +247,7 @@ fn gpu_caps_lines() -> Vec<String> {
 pub(crate) struct CoreUsbcIo<'a> {
     pub(crate) source: PowerSourceInfo,
     pub(crate) acpi: &'a acpi::Acpi,
+    pub(crate) cpu_pkg_w: Option<f64>,
 }
 
 impl<'a> usbc::UsbcIo for CoreUsbcIo<'a> {
@@ -264,11 +274,17 @@ impl<'a> usbc::UsbcIo for CoreUsbcIo<'a> {
         self.acpi.set_profile(id)
     }
     fn set_cpu_ppt(&mut self, watts: i64) -> bool {
+        self.set_cpu_ppt_burst(watts, watts)
+    }
+    fn set_cpu_ppt_burst(&mut self, stapm_w: i64, fast_w: i64) -> bool {
         let base = Path::new(acpi::GIGAMATE_ACPI_SYSFS);
-        let watts = watts.clamp(5, 120).to_string();
-        ["cpu_stapm_w", "cpu_slow_ppt_w", "cpu_fast_ppt_w"]
-            .iter()
-            .all(|name| world::write_value(&base.join(name), &watts).is_ok())
+        let s = stapm_w.clamp(5, 120);
+        let f = fast_w.clamp(s, 120);
+        let s_str = s.to_string();
+        let f_str = f.to_string();
+        world::write_value(&base.join("cpu_stapm_w"), &s_str).is_ok()
+            && world::write_value(&base.join("cpu_slow_ppt_w"), &s_str).is_ok()
+            && world::write_value(&base.join("cpu_fast_ppt_w"), &f_str).is_ok()
     }
     fn set_ctgp_offset(&mut self, offset_w: i64) -> bool {
         let path = Path::new(acpi::GIGAMATE_ACPI_SYSFS).join("gpu_ctgp_offset_w");
@@ -293,6 +309,51 @@ impl<'a> usbc::UsbcIo for CoreUsbcIo<'a> {
     fn set_aux(&mut self, state: i64) -> Result<(), String> {
         nvrm::set_aux_power_state(state)
     }
+    fn set_gpu_power_limit(&mut self, watts: Option<i64>) -> bool {
+        let mut cmd = std::process::Command::new("pkexec");
+        cmd.arg("/usr/lib/gigamate/gigamate-dgpu-nvml");
+        match watts {
+            Some(w) => {
+                cmd.arg("set-power-limit").arg(w.clamp(35, 100).to_string());
+            }
+            None => {
+                cmd.arg("reset-power-limit");
+            }
+        }
+        cmd.output()
+            .map(|out| out.status.success())
+            .unwrap_or(false)
+    }
+    fn ensure_nvidia_powerd(&mut self, active: bool) {
+        if active && !crate::dgpu::gate_actions::nvidia_powerd_is_active() {
+            let _ = std::process::Command::new("systemctl")
+                .args(["start", "nvidia-powerd.service"])
+                .status();
+        }
+    }
+    fn sample_load(&mut self) -> Option<usbc::LoadSample> {
+        let out = std::process::Command::new("/usr/lib/gigamate/gigamate-dgpu-nvml")
+            .arg("power-sample")
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let text = String::from_utf8_lossy(&out.stdout);
+        let json = JsonValue::parse(text.trim())?;
+        let gpu_util_pct = json.get_f64("gpu_util")?;
+        let gpu_w = json.get_f64("gpu_w").unwrap_or(0.0);
+        let gpu_clock_mhz = json.get_i64("gpu_clock_mhz");
+        let (cpu_busy_pct, cpu_top2_pct) = sample_cpu_usage().unwrap_or((0.0, 0.0));
+        Some(usbc::LoadSample {
+            gpu_util_pct,
+            gpu_w,
+            gpu_clock_mhz,
+            cpu_busy_pct,
+            cpu_top2_pct,
+            cpu_w: self.cpu_pkg_w.unwrap_or(0.0),
+        })
+    }
     fn cfg(&mut self) -> JsonValue {
         config_store::load_config()
     }
@@ -302,4 +363,80 @@ impl<'a> usbc::UsbcIo for CoreUsbcIo<'a> {
     fn log(&mut self, msg: &str) {
         eprintln!("gigamate-core: {msg}");
     }
+}
+
+fn detect_charge_direction(bat: &Path) -> Option<i8> {
+    static PREV: std::sync::Mutex<Option<(i64, i8)>> = std::sync::Mutex::new(None);
+    let cur = read_int(&bat.join("charge_now")).or_else(|| read_int(&bat.join("energy_now")))?;
+    let mut guard = PREV.lock().ok()?;
+    let dir = match *guard {
+        Some((prev, last_dir)) => {
+            if cur < prev {
+                -1
+            } else if cur > prev {
+                1
+            } else {
+                last_dir
+            }
+        }
+        None => 0,
+    };
+    *guard = Some((cur, dir));
+    if dir == 0 {
+        None
+    } else {
+        Some(dir)
+    }
+}
+
+fn sample_cpu_usage() -> Option<(f64, f64)> {
+    static PREV: std::sync::Mutex<Option<Vec<(u64, u64)>>> = std::sync::Mutex::new(None);
+    let content = std::fs::read_to_string("/proc/stat").ok()?;
+    let mut cur: Vec<(u64, u64)> = Vec::new();
+    for line in content.lines() {
+        let mut parts = line.split_whitespace();
+        let Some(tag) = parts.next() else {
+            continue;
+        };
+        if tag != "cpu" && !(tag.starts_with("cpu") && tag[3..].bytes().all(|b| b.is_ascii_digit()))
+        {
+            break;
+        }
+        let vals: Vec<u64> = parts.filter_map(|p| p.parse::<u64>().ok()).collect();
+        if vals.len() < 4 {
+            continue;
+        }
+        let idle = vals[3].saturating_add(*vals.get(4).unwrap_or(&0));
+        let total: u64 = vals.iter().copied().sum();
+        cur.push((idle, total));
+    }
+    if cur.is_empty() {
+        return None;
+    }
+    let mut guard = PREV.lock().ok()?;
+    let res = guard.as_ref().and_then(|prev| {
+        if prev.len() != cur.len() {
+            return None;
+        }
+        let pct_at = |i: usize| -> Option<f64> {
+            let dt = cur[i].1.saturating_sub(prev[i].1);
+            let di = cur[i].0.saturating_sub(prev[i].0);
+            if dt == 0 {
+                None
+            } else {
+                Some(((dt.saturating_sub(di)) as f64 / dt as f64) * 100.0)
+            }
+        };
+        let agg = pct_at(0)?;
+        let mut cores: Vec<f64> = (1..cur.len()).filter_map(pct_at).collect();
+        cores.sort_by(|a, b| b.partial_cmp(a).unwrap_or(std::cmp::Ordering::Equal));
+        let top2 = match cores.len() {
+            0 => agg,
+            1 => cores[0],
+            _ => (cores[0] + cores[1]) * 0.5,
+        };
+        Some((agg, top2))
+    });
+    *guard = Some(cur);
+    res
 }

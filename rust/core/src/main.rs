@@ -50,7 +50,6 @@ pub(crate) const VERSION: &str = match option_env!("GIGAMATE_VERSION") {
 
 const POLL_AC_SEC: f64 = 5.0;
 const POLL_BATTERY_SEC: f64 = 15.0;
-const POLL_USBC_SEC: f64 = 2.0;
 /// Cadence for the session-idle probe that gates the lights-off window
 /// (`backlight::lights_off_idle_ms`); a Mutter/ScreenSaver GetIdletime call
 /// is cheap but not free, and poll() wakes every few seconds.
@@ -899,9 +898,15 @@ impl Runtime {
 
     pub(crate) fn apply_usbc_now(&mut self) -> JsonValue {
         let source = usbc_sysfs::detect_power_source();
+        let cpu_pkg_w = self
+            .meter
+            .snapshot(monotonic())
+            .get_f64("cpu_w")
+            .filter(|w| w.is_finite());
         let mut io = usbc_sysfs::CoreUsbcIo {
             source,
             acpi: &self.acpi,
+            cpu_pkg_w,
         };
         self.last_usbc_poll = monotonic();
         self.usbc.tick(&mut io);
@@ -1103,13 +1108,13 @@ impl Runtime {
         // USB-C budget tick (skip during active dGPU transitions to avoid
         // conflicting ACPI/EC writes).
         if !transitioning {
-            let usbc_cadence = if self.usbc.fast_poll_needed() {
-                POLL_USBC_SEC
-            } else {
-                POLL_AC_SEC
-            };
+            let usbc_cadence = self.usbc.poll_cadence_sec().unwrap_or(POLL_AC_SEC);
             if mono - self.last_usbc_poll >= usbc_cadence {
+                let prev_clk = self.usbc.gpu_clock_cap_mhz();
                 let _ = self.apply_usbc_now();
+                if self.usbc.gpu_clock_cap_mhz() != prev_clk {
+                    self.last_dgpu_tick = 0.0;
+                }
             }
         }
 
@@ -1117,7 +1122,13 @@ impl Runtime {
         // `dgpu::policy::SleepHint` or immediate on inotify AC/config wakeups).
         if !self.suspended && mono - self.last_dgpu_tick >= self.dgpu.sleep_hint_sec() {
             self.last_dgpu_tick = mono;
-            self.dgpu.tick(&self.cfg, &self.acpi, mono);
+            self.dgpu.tick(
+                &self.cfg,
+                &self.acpi,
+                mono,
+                self.usbc.needs_nvidia_powerd(),
+                self.usbc.gpu_clock_cap_mhz(),
+            );
         }
 
         // Overview live-telemetry meter: keep the helper in sync with AC,
@@ -1346,9 +1357,8 @@ fn main() {
         }
 
         let ac = rt.last_ac_online;
-        let fast = rt.usbc.fast_poll_needed();
-        let mut interval = if fast {
-            POLL_USBC_SEC
+        let mut interval = if let Some(usbc_sec) = rt.usbc.poll_cadence_sec() {
+            usbc_sec
         } else if ac == Some(false) {
             POLL_BATTERY_SEC
         } else {
@@ -1425,6 +1435,7 @@ fn main() {
     let mut io = usbc_sysfs::CoreUsbcIo {
         source,
         acpi: &rt.acpi,
+        cpu_pkg_w: None,
     };
     rt.usbc.shutdown(&mut io, &rt.cfg);
     rt.ecores.cleanup();
@@ -1521,6 +1532,7 @@ fn drain_events(rt: &mut Runtime, event_rx: &Receiver<Event>) -> bool {
                     let mut io = usbc_sysfs::CoreUsbcIo {
                         source,
                         acpi: &rt.acpi,
+                        cpu_pkg_w: None,
                     };
                     rt.usbc.shutdown(&mut io, &rt.cfg);
     rt.ecores.cleanup();

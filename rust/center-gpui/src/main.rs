@@ -83,6 +83,7 @@ pub struct CenterApp {
     kit_dark: Option<(bool, Option<u32>)>,
     window_appearance: WindowAppearance,
     pub sliders_dirty: bool,
+    pub slider_drag_until: Option<std::time::Instant>,
     syncing_sliders: bool,
     pub hydrating: bool,
     pub page_scrolls: [ui::SmoothScroll; 7],
@@ -292,11 +293,15 @@ impl CenterApp {
             };
             match *event {
                 SliderEvent::Change(val) => {
+                    this.slider_drag_until =
+                        Some(std::time::Instant::now() + std::time::Duration::from_millis(600));
                     let watts = this.gpu.usbc_slider_pct_to_watts(extract(val));
                     this.gpu.set_usbc_split_preview(watts);
                     cx.notify();
                 }
                 SliderEvent::Release(val) => {
+                    this.slider_drag_until =
+                        Some(std::time::Instant::now() + std::time::Duration::from_millis(400));
                     let watts = this.gpu.usbc_slider_pct_to_watts(extract(val));
                     this.gpu.set_usbc_split_preview(watts);
                     this.apply_usbc_sliders_bg(cx);
@@ -306,7 +311,7 @@ impl CenterApp {
         .detach();
 
         let usbc_buf_slider = cx.new(|_| {
-            SliderState::new().min(15.0).max(25.0).step(1.0).default_value(25.0)
+            SliderState::new().min(10.0).max(35.0).step(1.0).default_value(25.0)
         });
         cx.subscribe(&usbc_buf_slider, |this, _slider, event: &SliderEvent, cx| {
             if this.syncing_sliders {
@@ -319,13 +324,15 @@ impl CenterApp {
             };
             match *event {
                 SliderEvent::Change(val) => {
+                    this.slider_drag_until =
+                        Some(std::time::Instant::now() + std::time::Duration::from_millis(600));
                     this.gpu.set_usbc_buf_preview(extract(val));
-                    this.sliders_dirty = true;
                     cx.notify();
                 }
                 SliderEvent::Release(val) => {
+                    this.slider_drag_until =
+                        Some(std::time::Instant::now() + std::time::Duration::from_millis(400));
                     this.gpu.set_usbc_buf_preview(extract(val));
-                    this.sliders_dirty = true;
                     this.apply_usbc_sliders_bg(cx);
                 }
             }
@@ -607,6 +614,7 @@ impl CenterApp {
             kit_dark,
             window_appearance: appearance,
             sliders_dirty: false,
+            slider_drag_until: None,
             syncing_sliders: false,
             hydrating: true,
             page_scrolls: std::array::from_fn(|_| ui::SmoothScroll::new()),
@@ -1321,8 +1329,14 @@ impl CenterApp {
 
 impl Render for CenterApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.sliders_dirty {
+        if self.sliders_dirty
+            && self
+                .slider_drag_until
+                .map(|t| std::time::Instant::now() >= t)
+                .unwrap_or(true)
+        {
             self.sliders_dirty = false;
+            self.slider_drag_until = None;
             self.sync_all_sliders(window, cx);
         }
         let t = self.tokens();

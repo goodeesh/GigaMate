@@ -32,6 +32,7 @@ pub struct PowerdOrchInputs<'a> {
     pub transition_running: bool,
     pub boot_settle_active: bool,
     pub auto_gate_pending: bool,
+    pub usbc_needs_powerd: bool,
     pub bdf: Option<&'a str>,
 }
 
@@ -66,7 +67,7 @@ impl NvidiaPowerdOrchestrator {
             return;
         };
 
-        let want = inputs.ac_online && inputs.active_profile >= 2;
+        let want = inputs.usbc_needs_powerd || (inputs.ac_online && inputs.active_profile >= 2);
         if self.last_want != Some(want) {
             self.last_want = Some(want);
             self.changed_at = inputs.now;

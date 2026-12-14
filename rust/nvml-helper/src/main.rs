@@ -26,7 +26,7 @@ const PCI_DEVICES: &str = "/sys/bus/pci/devices";
 const NVIDIA_VENDOR: &str = "0x10de";
 
 const USAGE: &str =
-    "usage: gigamate-dgpu-nvml {probe|get|apply <mhz> [maxmhz] [memoff]|clear|reset-mem-pin}";
+    "usage: gigamate-dgpu-nvml {probe|get|apply <mhz> [maxmhz] [memoff]|clear|reset-mem-pin|set-power-limit <watts>|reset-power-limit|power-sample}";
 
 // ──────────────────────────────────────────────────────────────────────────────
 // Device discovery (sysfs; does not wake the GPU)
@@ -292,6 +292,11 @@ fn nvml_err(error_string: ErrorStringFn, ret: c_int) -> NvmlError {
     )
 }
 
+type GetPowerUsageFn = unsafe extern "C" fn(*mut c_void, *mut u32) -> i32;
+type GetPowerConstraintsFn = unsafe extern "C" fn(*mut c_void, *mut u32, *mut u32) -> i32;
+type GetPowerDefaultFn = unsafe extern "C" fn(*mut c_void, *mut u32) -> i32;
+type SetPowerLimitFn = unsafe extern "C" fn(*mut c_void, u32) -> i32;
+
 struct Backend {
     handle: *mut c_void,
     error_string: ErrorStringFn,
@@ -302,9 +307,14 @@ struct Backend {
     set_locked: Option<SetLockedFn>,
     reset_locked: Option<ResetLockedFn>,
     max_clock: Option<GetMaxClockFn>,
+    cur_clock: Option<GetMaxClockFn>,
     get_mem: Option<GetMemFn>,
     set_mem: Option<SetMemFn>,
     reset_mem: Option<ResetMemFn>,
+    get_power_usage: Option<GetPowerUsageFn>,
+    get_power_constraints: Option<GetPowerConstraintsFn>,
+    get_power_default: Option<GetPowerDefaultFn>,
+    set_power_limit: Option<SetPowerLimitFn>,
 }
 
 impl Backend {
@@ -333,9 +343,14 @@ impl Backend {
         let set_locked = resolve(lib, "nvmlDeviceSetGpuLockedClocks");
         let reset_locked = resolve(lib, "nvmlDeviceResetGpuLockedClocks");
         let max_clock = resolve(lib, "nvmlDeviceGetMaxClockInfo");
+        let cur_clock = resolve(lib, "nvmlDeviceGetClockInfo");
         let get_mem = resolve(lib, "nvmlDeviceGetMemClkVfOffset");
         let set_mem = resolve(lib, "nvmlDeviceSetMemClkVfOffset");
         let reset_mem = resolve(lib, "nvmlDeviceResetMemoryLockedClocks");
+        let get_power_usage = resolve(lib, "nvmlDeviceGetPowerUsage");
+        let get_power_constraints = resolve(lib, "nvmlDeviceGetPowerManagementLimitConstraints");
+        let get_power_default = resolve(lib, "nvmlDeviceGetPowerManagementDefaultLimit");
+        let set_power_limit = resolve(lib, "nvmlDeviceSetPowerManagementLimit");
 
         // SAFETY: init resolved from NVML with its documented signature.
         let ret = unsafe { init() };
@@ -362,9 +377,14 @@ impl Backend {
             set_locked,
             reset_locked,
             max_clock,
+            cur_clock,
             get_mem,
             set_mem,
             reset_mem,
+            get_power_usage,
+            get_power_constraints,
+            get_power_default,
+            set_power_limit,
         })
     }
 
@@ -432,6 +452,18 @@ impl Backend {
         Ok(())
     }
 
+    fn get_cur_clock(&self, clock_id: c_uint) -> Option<i64> {
+        let func = self.cur_clock?;
+        let mut out: c_uint = 0;
+        // SAFETY: handle is live and out is writable.
+        let ret = unsafe { func(self.handle, clock_id, &mut out) };
+        if ret == NVML_SUCCESS && out > 0 {
+            Some(out as i64)
+        } else {
+            None
+        }
+    }
+
     fn get_max_clock(&self, clock_id: c_uint) -> Result<i64, NvmlError> {
         let Some(func) = self.max_clock else {
             return Err(NvmlError::new(
@@ -488,6 +520,57 @@ impl Backend {
             // SAFETY: best-effort release of a legacy pin; result ignored.
             let _ = unsafe { func(self.handle) };
         }
+    }
+
+    fn get_power_w(&self) -> Option<f64> {
+        let f = self.get_power_usage?;
+        let mut mw: u32 = 0;
+        if unsafe { f(self.handle, &mut mw) } == NVML_SUCCESS {
+            Some((mw as f64) / 1000.0)
+        } else {
+            None
+        }
+    }
+
+    fn set_power_limit_w(&self, watts: u32) -> Result<(u32, u32, u32), NvmlError> {
+        let set_fn = self
+            .set_power_limit
+            .ok_or_else(|| NvmlError::new("nvmlDeviceSetPowerManagementLimit missing", None))?;
+        let (min_mw, max_mw) = if let Some(c_fn) = self.get_power_constraints {
+            let (mut lo, mut hi) = (0u32, 0u32);
+            if unsafe { c_fn(self.handle, &mut lo, &mut hi) } == NVML_SUCCESS && hi >= lo && hi > 0 {
+                (lo, hi)
+            } else {
+                (15_000, 200_000)
+            }
+        } else {
+            (15_000, 200_000)
+        };
+        let target_mw = watts.saturating_mul(1000).clamp(min_mw, max_mw);
+        let ret = unsafe { set_fn(self.handle, target_mw) };
+        if ret != NVML_SUCCESS {
+            return Err(nvml_err(self.error_string, ret));
+        }
+        Ok((target_mw / 1000, min_mw / 1000, max_mw / 1000))
+    }
+
+    fn reset_power_limit_w(&self) -> Result<u32, NvmlError> {
+        let def_fn = self.get_power_default.ok_or_else(|| {
+            NvmlError::new("nvmlDeviceGetPowerManagementDefaultLimit missing", None)
+        })?;
+        let set_fn = self
+            .set_power_limit
+            .ok_or_else(|| NvmlError::new("nvmlDeviceSetPowerManagementLimit missing", None))?;
+        let mut def_mw: u32 = 0;
+        let ret = unsafe { def_fn(self.handle, &mut def_mw) };
+        if ret != NVML_SUCCESS {
+            return Err(nvml_err(self.error_string, ret));
+        }
+        let ret = unsafe { set_fn(self.handle, def_mw) };
+        if ret != NVML_SUCCESS {
+            return Err(nvml_err(self.error_string, ret));
+        }
+        Ok(def_mw / 1000)
     }
 }
 
@@ -719,6 +802,105 @@ fn cmd_reset_mem_pin() -> i32 {
 // Argument parsing
 // ──────────────────────────────────────────────────────────────────────────────
 
+fn cmd_set_power_limit(watts_str: &str) -> i32 {
+    let Ok(watts) = watts_str.parse::<u32>() else {
+        return emit_error(&NvmlError::new("invalid watts", None));
+    };
+    let Some(bdf) = find_nvidia_bdf() else {
+        return emit_error(&NvmlError::new("no NVIDIA dGPU found", None));
+    };
+    if !is_dgpu_awake(&bdf) {
+        let mut obj = Ordered::new();
+        obj.set("ok", json_bool(true));
+        obj.set("device", json_string(&bdf));
+        obj.set("skipped", json_string("dgpu_asleep"));
+        return emit(&obj, 0);
+    }
+    let backend = match open_backend(&bdf, false) {
+        Ok(b) => b,
+        Err(err) => return emit_error(&err),
+    };
+    let res = backend.set_power_limit_w(watts);
+    backend.close();
+    match res {
+        Ok((applied, min_w, max_w)) => {
+            let mut obj = Ordered::new();
+            obj.set("ok", json_bool(true));
+            obj.set("device", json_string(&bdf));
+            obj.set("limit_w", applied.to_string());
+            obj.set("min_w", min_w.to_string());
+            obj.set("max_w", max_w.to_string());
+            emit(&obj, 0)
+        }
+        Err(err) => emit_error(&err),
+    }
+}
+
+fn cmd_reset_power_limit() -> i32 {
+    let Some(bdf) = find_nvidia_bdf() else {
+        return emit_error(&NvmlError::new("no NVIDIA dGPU found", None));
+    };
+    if !is_dgpu_awake(&bdf) {
+        let mut obj = Ordered::new();
+        obj.set("ok", json_bool(true));
+        obj.set("device", json_string(&bdf));
+        obj.set("skipped", json_string("dgpu_asleep"));
+        return emit(&obj, 0);
+    }
+    let backend = match open_backend(&bdf, false) {
+        Ok(b) => b,
+        Err(err) => return emit_error(&err),
+    };
+    let res = backend.reset_power_limit_w();
+    backend.close();
+    match res {
+        Ok(default_w) => {
+            let mut obj = Ordered::new();
+            obj.set("ok", json_bool(true));
+            obj.set("device", json_string(&bdf));
+            obj.set("limit_w", default_w.to_string());
+            emit(&obj, 0)
+        }
+        Err(err) => emit_error(&err),
+    }
+}
+
+fn cmd_power_sample() -> i32 {
+    let Some(bdf) = find_nvidia_bdf() else {
+        let mut obj = Ordered::new();
+        obj.set("ok", json_bool(true));
+        obj.set("active", json_bool(false));
+        return emit(&obj, 0);
+    };
+    if !is_dgpu_awake(&bdf) {
+        let mut obj = Ordered::new();
+        obj.set("ok", json_bool(true));
+        obj.set("active", json_bool(false));
+        return emit(&obj, 0);
+    }
+    let backend = match open_backend(&bdf, false) {
+        Ok(b) => b,
+        Err(err) => return emit_error(&err),
+    };
+    let util = backend.get_util().ok();
+    let power_w = backend.get_power_w();
+    let clock_mhz = backend.get_cur_clock(NVML_CLOCK_GRAPHICS);
+    backend.close();
+    let mut obj = Ordered::new();
+    obj.set("ok", json_bool(true));
+    obj.set("active", json_bool(true));
+    if let Some(u) = util {
+        obj.set("gpu_util", u.to_string());
+    }
+    if let Some(w) = power_w {
+        obj.set("gpu_w", format!("{w:.1}"));
+    }
+    if let Some(clk) = clock_mhz {
+        obj.set("gpu_clock_mhz", clk.to_string());
+    }
+    emit(&obj, 0)
+}
+
 #[derive(Debug)]
 enum Command<'a> {
     Probe,
@@ -730,6 +912,9 @@ enum Command<'a> {
     },
     Clear,
     ResetMemPin,
+    SetPowerLimit(&'a str),
+    ResetPowerLimit,
+    PowerSample,
 }
 
 fn parse_args(args: &[String]) -> Result<Command<'_>, (String, i32)> {
@@ -754,6 +939,14 @@ fn parse_args(args: &[String]) -> Result<Command<'_>, (String, i32)> {
         }
         "clear" => Ok(Command::Clear),
         "reset-mem-pin" => Ok(Command::ResetMemPin),
+        "set-power-limit" => {
+            let Some(w) = args.get(2) else {
+                return Err((error_json("set-power-limit requires <watts>"), 2));
+            };
+            Ok(Command::SetPowerLimit(w))
+        }
+        "reset-power-limit" => Ok(Command::ResetPowerLimit),
+        "power-sample" => Ok(Command::PowerSample),
         other => Err((
             error_json(&format!("unknown command: {}", other)),
             2,
@@ -772,6 +965,9 @@ fn run(args: &[String]) -> i32 {
         }) => cmd_apply_args(mhz, maxmhz, memoff),
         Ok(Command::Clear) => cmd_apply(0, 0, 0),
         Ok(Command::ResetMemPin) => cmd_reset_mem_pin(),
+        Ok(Command::SetPowerLimit(w)) => cmd_set_power_limit(w),
+        Ok(Command::ResetPowerLimit) => cmd_reset_power_limit(),
+        Ok(Command::PowerSample) => cmd_power_sample(),
         Err((json, code)) => {
             println!("{}", json);
             code
@@ -798,11 +994,7 @@ mod tests {
     fn no_args_prints_usage_json_and_exits_2() {
         let (json, code) = parse_args(&args(&[])).unwrap_err();
         assert_eq!(code, 2);
-        assert_eq!(
-            json,
-            "{\"ok\": false, \"error\": \"usage: gigamate-dgpu-nvml \
-             {probe|get|apply <mhz> [maxmhz] [memoff]|clear|reset-mem-pin}\"}"
-        );
+        assert_eq!(json, error_json(USAGE));
     }
 
     #[test]

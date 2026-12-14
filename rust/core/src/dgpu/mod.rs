@@ -879,7 +879,14 @@ impl DgpuCoordinator {
         }
     }
 
-    pub fn tick(&mut self, cfg: &JsonValue, acpi: &AcpiController, now_mono: f64) {
+    pub fn tick(
+        &mut self,
+        cfg: &JsonValue,
+        acpi: &AcpiController,
+        now_mono: f64,
+        usbc_needs_powerd: bool,
+        usbc_gpu_clock_cap_mhz: Option<i64>,
+    ) {
         if !self.has_dgpu {
             return;
         }
@@ -888,7 +895,16 @@ impl DgpuCoordinator {
             return;
         }
 
-        let desired: Desired = self.tuner.load_desired(cfg);
+        let mut desired: Desired = self.tuner.load_desired(cfg);
+        if let Some(cap) = usbc_gpu_clock_cap_mhz {
+            desired.max_clock_mhz = if desired.max_clock_mhz > 0 {
+                desired.max_clock_mhz.min(cap)
+            } else {
+                cap
+            };
+            desired.enabled = true;
+            desired.auto = true;
+        }
         let inputs = gather_inputs(cfg, &self.state, now_mono);
         let actions = decide(&inputs, &mut self.state);
 
@@ -1012,6 +1028,7 @@ impl DgpuCoordinator {
             transition_running: gate_started || inputs.transitioning || self.is_transitioning(),
             boot_settle_active: inputs.boot_settle_remaining > 0.0,
             auto_gate_pending,
+            usbc_needs_powerd,
             bdf: bdf.as_deref(),
         });
     }
