@@ -1705,8 +1705,22 @@ impl CenterApp {
 
         // ── 2. USB-C POWER BUDGET Card ──
         if s.usbc_visible {
-            let (gpu_w, cpu_w) = clamp_usbc_split(s.usbc_split, &s.usbc_env);
+            let (manual_gpu_w, manual_cpu_w) = clamp_usbc_split(s.usbc_split, &s.usbc_env);
+            let (gpu_w, cpu_w) = if s.usbc_on && s.usbc_auto_balance {
+                match (s.usbc_applied_gpu_w, s.usbc_applied_cpu_w) {
+                    (Some(g), Some(c)) => (g, c),
+                    _ => (manual_gpu_w, manual_cpu_w),
+                }
+            } else {
+                (manual_gpu_w, manual_cpu_w)
+            };
+            let sliders_disabled = !s.usbc_on || s.usbc_auto_balance;
             let total_w = s.usbc_env.detected_w.unwrap_or(100);
+            let display_buf_w = if s.usbc_on && s.usbc_auto_balance {
+                (total_w - gpu_w - cpu_w).max(0)
+            } else {
+                s.usbc_env.buffer_w
+            };
             let usbc_card = ui::card(&t)
                 .child(ui::section_title_row(
                     "USB-C POWER BUDGET",
@@ -1835,7 +1849,7 @@ impl CenterApp {
                 .child(widgets::usbc_budget_bar(
                     gpu_w,
                     cpu_w,
-                    s.usbc_env.buffer_w,
+                    display_buf_w,
                     total_w,
                     t.primary,
                     !s.usbc_on,
@@ -1867,7 +1881,7 @@ impl CenterApp {
                                         .child(format!("GPU {gpu_w} W / CPU {cpu_w} W")),
                                 ),
                         )
-                        .child(Slider::new(&self.usbc_split_slider).disabled(!s.usbc_on)),
+                        .child(Slider::new(&self.usbc_split_slider).disabled(sliders_disabled)),
                 )
                 .child(
                     div()
@@ -1891,11 +1905,15 @@ impl CenterApp {
                                         .text_size(px(13.0))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(rgb(t.text_primary))
-                                        .child(format!("{}% ({} W)", s.usbc_buf, s.usbc_env.buffer_w)),
+                                        .child(if s.usbc_on && s.usbc_auto_balance {
+                                            format!("Auto ({display_buf_w} W)")
+                                        } else {
+                                            format!("{}% ({} W)", s.usbc_buf, s.usbc_env.buffer_w)
+                                        }),
                                 ),
                         )
-                        .child(Slider::new(&self.usbc_buf_slider).disabled(!s.usbc_on))
-                        .when(s.usbc_buf < 15, |el| {
+                        .child(Slider::new(&self.usbc_buf_slider).disabled(sliders_disabled))
+                        .when(!s.usbc_auto_balance && s.usbc_buf < 15, |el| {
                             el.child(
                                 div()
                                     .text_size(px(11.0))

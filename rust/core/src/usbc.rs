@@ -1098,6 +1098,12 @@ impl Usbc {
         let max_constraint_w = details
             .max_constraint_w
             .or(cfg_i64(&cfg, "max_constraint_w"));
+        let auto_balance = cfg_bool(&cfg, "usbc_auto_balance").unwrap_or(true);
+        let eff_buf_pct = if auto_balance {
+            MIN_BUFFER_PCT
+        } else {
+            cfg_pct(&cfg)
+        };
         let env = compute_budget_envelope(
             detected_w,
             default_tgp_w,
@@ -1106,7 +1112,7 @@ impl Usbc {
             has_cpu_ppt,
             has_dyn_boost,
             has_nv,
-            cfg_pct(&cfg),
+            eff_buf_pct,
         );
 
         let pd_ready = kind == "usbc_pd" && ac_online;
@@ -1120,7 +1126,6 @@ impl Usbc {
             self.reassert_done = false;
         }
 
-        let auto_balance = cfg_bool(&cfg, "usbc_auto_balance").unwrap_or(true);
         let desired_raw = cfg_i64(&cfg, "usbc_gpu_budget_w")
             .filter(|v| *v != 0)
             .unwrap_or(if env.default_gpu_w != 0 {
@@ -1488,6 +1493,7 @@ mod tests {
 
     const CFG: &str = r#"{
         "usbc_power_budget_enabled": true,
+        "usbc_auto_balance": false,
         "usbc_gpu_budget_w": 99,
         "usbc_buffer_pct": 25,
         "acpi_profile": 2,
