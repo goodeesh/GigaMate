@@ -1856,72 +1856,70 @@ impl CenterApp {
                     false,
                     p,
                 ))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .child(
-                            div()
-                                .flex()
-                                .flex_row()
-                                .justify_between()
-                                .child(
-                                    div()
-                                        .text_size(px(13.0))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(rgb(t.text_secondary))
-                                        .child("GPU <-> CPU Split"),
-                                )
-                                .child(
-                                    ui::mono()
-                                        .text_size(px(13.0))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(rgb(t.text_primary))
-                                        .child(format!("GPU {gpu_w} W / CPU {cpu_w} W")),
-                                ),
-                        )
-                        .child(Slider::new(&self.usbc_split_slider).disabled(sliders_disabled)),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .child(
-                            div()
-                                .flex()
-                                .flex_row()
-                                .justify_between()
-                                .child(
-                                    div()
-                                        .text_size(px(13.0))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(rgb(t.text_secondary))
-                                        .child("Safety Buffer (10–35%)"),
-                                )
-                                .child(
-                                    ui::mono()
-                                        .text_size(px(13.0))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(rgb(t.text_primary))
-                                        .child(if s.usbc_on && s.usbc_auto_balance {
-                                            format!("Auto ({display_buf_w} W)")
-                                        } else {
-                                            format!("{}% ({} W)", s.usbc_buf, s.usbc_env.buffer_w)
-                                        }),
-                                ),
-                        )
-                        .child(Slider::new(&self.usbc_buf_slider).disabled(sliders_disabled))
-                        .when(!s.usbc_auto_balance && s.usbc_buf < 15, |el| {
-                            el.child(
+                .when(!s.usbc_auto_balance, |el| {
+                    el.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
                                 div()
-                                    .text_size(px(11.0))
-                                    .text_color(rgb(t.text_secondary))
-                                    .child("10–14% buffer recommended when internal display is off or using an external display."),
+                                    .flex()
+                                    .flex_row()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .text_size(px(13.0))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(rgb(t.text_secondary))
+                                            .child("GPU <-> CPU Split"),
+                                    )
+                                    .child(
+                                        ui::mono()
+                                            .text_size(px(13.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(rgb(t.text_primary))
+                                            .child(format!("GPU {gpu_w} W / CPU {cpu_w} W")),
+                                    ),
                             )
-                        }),
-                );
+                            .child(Slider::new(&self.usbc_split_slider).disabled(sliders_disabled)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .text_size(px(13.0))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(rgb(t.text_secondary))
+                                            .child("Safety Buffer (10–35%)"),
+                                    )
+                                    .child(
+                                        ui::mono()
+                                            .text_size(px(13.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(rgb(t.text_primary))
+                                            .child(format!("{}% ({} W)", s.usbc_buf, s.usbc_env.buffer_w)),
+                                    ),
+                            )
+                            .child(Slider::new(&self.usbc_buf_slider).disabled(sliders_disabled))
+                            .when(s.usbc_buf < 15, |el| {
+                                el.child(
+                                    div()
+                                        .text_size(px(11.0))
+                                        .text_color(rgb(t.text_secondary))
+                                        .child("10–14% buffer recommended when internal display is off or using an external display."),
+                                )
+                            }),
+                    )
+                });
             col = col.child(usbc_card);
         }
 
