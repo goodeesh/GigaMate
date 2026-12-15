@@ -58,6 +58,7 @@ pub(crate) struct LiveProcess {
 }
 
 struct DeviceTargets {
+    drm_nodes: Vec<String>,
     card_names: Vec<String>,
 }
 
@@ -70,6 +71,7 @@ struct ScannedProc {
     process: HolderProcess,
     user_unit: Option<String>,
     exe_key: Option<String>,
+    nvidia_evidence: bool,
 }
 
 fn now_ms() -> i64 {
@@ -217,9 +219,13 @@ fn is_drm_node_name(name: &str) -> bool {
 }
 
 fn resolve_device_targets(bdf: Option<&str>) -> DeviceTargets {
+    let mut drm_nodes: BTreeSet<String> = BTreeSet::new();
     let mut card_names: BTreeSet<String> = BTreeSet::new();
     let Some(bdf) = bdf else {
-        return DeviceTargets { card_names: Vec::new() };
+        return DeviceTargets {
+            drm_nodes: Vec::new(),
+            card_names: Vec::new(),
+        };
     };
 
     let sysfs_drm = Path::new("/sys/bus/pci/devices").join(bdf).join("drm");
@@ -229,6 +235,7 @@ fn resolve_device_targets(bdf: Option<&str>) -> DeviceTargets {
             if !is_drm_node_name(&name) {
                 continue;
             }
+            drm_nodes.insert(format!("/dev/dri/{name}"));
             if name.starts_with("card") {
                 card_names.insert(name);
             }
@@ -255,14 +262,18 @@ fn resolve_device_targets(bdf: Option<&str>) -> DeviceTargets {
                         .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
                 });
             if let Some(node_name) = node_name {
-                if is_drm_node_name(&node_name) && node_name.starts_with("card") {
-                    card_names.insert(node_name);
+                if is_drm_node_name(&node_name) {
+                    drm_nodes.insert(format!("/dev/dri/{node_name}"));
+                    if node_name.starts_with("card") {
+                        card_names.insert(node_name);
+                    }
                 }
             }
         }
     }
 
     DeviceTargets {
+        drm_nodes: drm_nodes.into_iter().collect(),
         card_names: card_names.into_iter().collect(),
     }
 }
@@ -280,15 +291,17 @@ fn maps_line_path(line: &str) -> Option<&str> {
     }
 }
 
-fn matches_device_target(path: &str, targets: &DeviceTargets) -> bool {
+fn matches_nvidia_target(path: &str) -> bool {
+    path.trim()
+        .strip_suffix(" (deleted)")
+        .unwrap_or(path.trim())
+        .starts_with("/dev/nvidia")
+}
+
+fn matches_drm_target(path: &str, targets: &DeviceTargets) -> bool {
     let path = path.trim();
     let path = path.strip_suffix(" (deleted)").unwrap_or(path);
-    // A DRM card/render node opened by a compositor such as Xwayland can stay
-    // open for the whole session without keeping the dGPU awake, so DRM nodes
-    // are corroborating evidence (below), not primary holder evidence. Only
-    // NVIDIA device nodes create a holder by themselves.
-    let _ = targets;
-    path.starts_with("/dev/nvidia")
+    targets.drm_nodes.iter().any(|node| node == path)
 }
 
 fn drm_card_minor(card: &str) -> Option<u32> {
@@ -540,6 +553,8 @@ pub fn scan_holders(ctx: &HolderScanContext) -> HolderScan {
         }
         let pdir = PathBuf::from("/proc").join(pid.to_string());
         let mut sources: Vec<HolderSource> = Vec::new();
+        let mut nvidia_evidence = false;
+        let mut drm_evidence = false;
         // Unreadable fds/maps of unrelated processes (root daemons, sandboxed
         // apps with non-dumpable /proc) are normal for a non-root daemon. A
         // process named by a GPU client table is different: failing to inspect
@@ -553,8 +568,11 @@ pub fn scan_holders(ctx: &HolderScanContext) -> HolderScan {
                     match fs::read_link(entry.path()) {
                         Ok(target) => {
                             let target = target.to_string_lossy();
-                            if matches_device_target(&target, &targets) {
+                            if matches_nvidia_target(&target) {
+                                nvidia_evidence = true;
                                 push_source(&mut sources, HolderSource::ProcFd);
+                            } else if matches_drm_target(&target, &targets) {
+                                drm_evidence = true;
                             }
                         }
                         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
@@ -578,9 +596,13 @@ pub fn scan_holders(ctx: &HolderScanContext) -> HolderScan {
             Ok(text) => {
                 for line in text.lines() {
                     if let Some(path) = maps_line_path(line) {
-                        if matches_device_target(path, &targets) {
+                        if matches_nvidia_target(path) {
+                            nvidia_evidence = true;
                             push_source(&mut sources, HolderSource::ProcMaps);
                             break;
+                        }
+                        if !drm_evidence && matches_drm_target(path, &targets) {
+                            drm_evidence = true;
                         }
                     }
                 }
@@ -594,15 +616,21 @@ pub fn scan_holders(ctx: &HolderScanContext) -> HolderScan {
         }
 
         if let Some(extra) = extra_sources.get(&pid) {
+            if !extra.is_empty() {
+                nvidia_evidence = true;
+            }
             for &source in extra {
                 push_source(&mut sources, source);
             }
         }
-        if !sources.is_empty() && drm_pids.contains(&pid) {
-            push_source(&mut sources, HolderSource::DrmClients);
+        if drm_pids.contains(&pid) {
+            drm_evidence = true;
         }
-        if sources.is_empty() {
+        if !nvidia_evidence && !drm_evidence {
             continue;
+        }
+        if drm_evidence {
+            push_source(&mut sources, HolderSource::DrmClients);
         }
 
         match read_live_process_result(pid) {
@@ -631,6 +659,7 @@ pub fn scan_holders(ctx: &HolderScanContext) -> HolderScan {
                     },
                     user_unit: live.user_unit,
                     exe_key,
+                    nvidia_evidence,
                 });
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
@@ -640,6 +669,17 @@ pub fn scan_holders(ctx: &HolderScanContext) -> HolderScan {
                 add_missing(&mut missing, HolderSource::ProcMaps);
             }
         }
+    }
+
+    // DRM-only opens (KWin/systemd-logind/Xwayland after a gate-on hotplug)
+    // only matter as wake references while the GPU is actually active and no
+    // process has a real NVIDIA device-node holder. When an app is using the
+    // dGPU, or when the GPU is already suspended, ignore DRM-only clients so
+    // compositor node opens never become false blockers.
+    let runtime_active = ctx.runtime_status.as_deref() == Some("active");
+    let has_primary_holder = scanned.iter().any(|p| p.nvidia_evidence);
+    if !runtime_active || has_primary_holder {
+        scanned.retain(|p| p.nvidia_evidence);
     }
 
     let mut groups: BTreeMap<String, (Option<String>, Vec<ScannedProc>)> = BTreeMap::new();

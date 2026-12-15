@@ -94,6 +94,9 @@ Laptops with MUXed or direct-wired HDMI/DisplayPort ports route those physical c
 ### Why does system audio briefly pause (~0.5 s) when cutting or restoring dGPU power?
 The discrete GPU exposes an HDMI/DP HDA audio controller (`.1`). If PipeWire/WirePlumber holds `/dev/snd/controlC*` open during PCI removal, the Linux kernel's `snd_card_free()` enters an uninterruptible `D`-state hang. To prevent that kernel deadlock, GigaMate briefly stops and restarts your user audio socket/service for ~0.5 s during PCI detach.
 
+### Why does the dGPU stay active at ~4 W after a gate-on hotplug?
+On KDE Plasma 6.7+ (KWin's `GpuManager`), KWin can open the re-added NVIDIA DRM device and hold runtime-PM references after `gate-on`. GigaMate now reports those DRM-only clients (for example `kwin_wayland` and `Xwayland`) as protected wake holders whenever the dGPU is active with no NVIDIA device-node holders. Logging out and back in releases the references. On affected KWin builds, setting `KWIN_RENDER_NODES` to the primary iGPU's `/dev/dri/by-path/...-card` path in a `plasma-kwin_wayland.service` user drop-in prevents KWin from opening the dGPU render nodes until the next login.
+
 ### What if a wake fails, Dynamic Boost drops to 50 W, or PCIe link width is stuck at `x4`?
 1. Run `gigamate gpu status` and `nvidia-smi -q -d POWER` / `cat /sys/bus/pci/devices/<bdf>/current_link_width` (after waking the GPU).
 2. Ensure the updated `gigamate_acpi` module and `/usr/lib/gigamate/gigamate-dgpu-gate` helper from v7.1.0 are installed (`gigamate repair`, or reinstall `gigamate-dkms` / rebuild from the source tarball).

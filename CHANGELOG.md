@@ -74,6 +74,11 @@ All notable changes to GigaMate are documented here.
   hardware-ranged sliders, accurate per-profile eDP mode probing, false udev
   drift conflicts when the desired value already matches, PPD/D-Bus startup and
   retry races, and C-state residency/verdict reporting.
+- **DRM wake-reference visibility:** when a gate-on hotplug leaves the dGPU
+  active with no NVIDIA device-node holders, DRM-only clients such as
+  `kwin_wayland`/`Xwayland` are now reported as protected wake holders instead
+  of an empty list; a FAQ note documents the KDE Plasma 6.7+ `KWIN_RENDER_NODES`
+  workaround and that re-login releases the references.
 - **Keyboard/backlight tests:** isolated unit tests from the real hardware
   backlight device so running the test suite no longer changes keyboard
   lighting state.
