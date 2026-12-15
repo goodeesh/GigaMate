@@ -1717,6 +1717,17 @@ impl CenterApp {
                         .child(s.gate_status.clone()),
                 );
             }
+            if let Some(ms) = s.power.get_i64("auto_off_in_ms") {
+                gate = gate.child(
+                    div()
+                        .text_size(px(12.0))
+                        .text_color(rgb(t.tone(Tone::Info).fg))
+                        .child(format!(
+                            "Auto power-off in {}s — waiting for the dGPU to stay in D3cold.",
+                            ((ms.max(0) + 999) / 1000)
+                        )),
+                );
+            }
             if !s.holders.is_empty() {
                 gate = gate.child(
                     div()

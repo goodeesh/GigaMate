@@ -1098,9 +1098,9 @@ impl Runtime {
             }
         }
 
-        // USB-C budget tick (skip during active dGPU transitions to avoid
-        // conflicting ACPI/EC writes).
-        if !transitioning {
+        // USB-C budget tick (skip during active dGPU transitions and while
+        // battery auto-off is waiting for D3cold so GPU/EC writes cannot wake it).
+        if !transitioning && !self.dgpu.gpu_quiesce() {
             let usbc_cadence = self.usbc.poll_cadence_sec().unwrap_or(POLL_AC_SEC);
             if mono - self.last_usbc_poll >= usbc_cadence {
                 let prev_clk = self.usbc.gpu_clock_cap_mhz();

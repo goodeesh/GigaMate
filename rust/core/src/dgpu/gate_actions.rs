@@ -823,6 +823,21 @@ pub(crate) fn nvidia_powerd_is_active() -> bool {
         .unwrap_or(false)
 }
 
+/// Stop `nvidia-powerd` through systemd without invoking the `prepare-off`
+/// helper, which deliberately wakes the dGPU to D0. Safe while the GPU is
+/// already active or suspended; callers recheck runtime state afterwards.
+pub(crate) fn stop_nvidia_powerd_direct() -> bool {
+    if !nvidia_powerd_is_active() {
+        return true;
+    }
+    let stopped = std::process::Command::new("systemctl")
+        .args(["stop", "nvidia-powerd.service"])
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    stopped || !nvidia_powerd_is_active()
+}
+
 fn audio_card_index(audio_bdf: &str) -> Option<String> {
     let sound_dir = pci_sysfs_dir().join(audio_bdf).join("sound");
     for entry in std::fs::read_dir(sound_dir).ok()?.flatten() {
@@ -1079,40 +1094,47 @@ pub fn gate_off(
         }
         progress(GatePhase::Update {
             phase: "waiting_sleep",
-            detail: Some("Stopping nvidia-powerd…".to_string()),
+            detail: Some("Stopping nvidia-powerd without waking the dGPU…".to_string()),
         });
-        let prep_args = vec![
-            "prepare-off".to_string(),
-            "--bdf".to_string(),
-            spec.bdf.clone(),
-        ];
-        match run(&prep_args, 90) {
-            Ok(prep_res) => {
-                if prep_res.get_bool("stopped_nvidia_powerd") == Some(true) {
-                    stopped_powerd = true;
-                    stopped_here = true;
+        if stop_nvidia_powerd_direct() {
+            stopped_powerd = true;
+            stopped_here = true;
+        } else {
+            // Fallback for systems where direct service stop is denied:
+            // prepare-off can wake the GPU, then we wait for D3cold again.
+            let prep_args = vec![
+                "prepare-off".to_string(),
+                "--bdf".to_string(),
+                spec.bdf.clone(),
+            ];
+            match run(&prep_args, 90) {
+                Ok(prep_res) => {
+                    if prep_res.get_bool("stopped_nvidia_powerd") == Some(true) {
+                        stopped_powerd = true;
+                        stopped_here = true;
+                    }
                 }
-                if cancel.load(Ordering::SeqCst) {
-                    restore_powerd(stopped_here);
-                    guard.finish(false, Some("cancelled_before_cut"));
-                    return Err("cancelled_before_cut".to_string());
-                }
-                progress(GatePhase::Update {
-                    phase: "waiting_sleep",
-                    detail: Some("Waiting for discrete GPU to enter D3cold sleep…".to_string()),
-                });
-                wait_for_dgpu_suspend(&spec.bdf, Duration::from_secs(20), cancel);
-                if cancel.load(Ordering::SeqCst) {
-                    restore_powerd(stopped_here);
-                    guard.finish(false, Some("cancelled_before_cut"));
-                    return Err("cancelled_before_cut".to_string());
+                Err(err) => {
+                    progress(GatePhase::Failed(err.clone()));
+                    guard.finish(false, Some(&err));
+                    return Err(err);
                 }
             }
-            Err(err) => {
-                progress(GatePhase::Failed(err.clone()));
-                guard.finish(false, Some(&err));
-                return Err(err);
-            }
+        }
+        if cancel.load(Ordering::SeqCst) {
+            restore_powerd(stopped_here);
+            guard.finish(false, Some("cancelled_before_cut"));
+            return Err("cancelled_before_cut".to_string());
+        }
+        progress(GatePhase::Update {
+            phase: "waiting_sleep",
+            detail: Some("Waiting for discrete GPU to enter D3cold sleep…".to_string()),
+        });
+        wait_for_dgpu_suspend(&spec.bdf, Duration::from_secs(20), cancel);
+        if cancel.load(Ordering::SeqCst) {
+            restore_powerd(stopped_here);
+            guard.finish(false, Some("cancelled_before_cut"));
+            return Err("cancelled_before_cut".to_string());
         }
     }
 

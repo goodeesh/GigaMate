@@ -1102,6 +1102,9 @@ pub(crate) fn handle_rpc(rt: &mut Runtime, cmd: &str, payload: &JsonValue) -> St
             if world::transition_running() {
                 return err_response("transition_running");
             }
+            if rt.dgpu.gpu_quiesce() {
+                return err_response("dgpu_auto_off_pending");
+            }
             let state = rt.apply_usbc_now();
             ok_response(vec![("usbc", state)])
         }
@@ -1190,7 +1193,7 @@ pub(crate) fn handle_rpc(rt: &mut Runtime, cmd: &str, payload: &JsonValue) -> St
             rt.apply_hardware(true);
             let sync = cfg_bool(&rt.cfg, "sync_system_power", false);
             rt.apply_profile_if_needed(sync);
-            if !world::transition_running() {
+            if !world::transition_running() && !rt.dgpu.gpu_quiesce() {
                 let _ = rt.apply_usbc_now();
             }
             if !world::transition_running() && !world::gate_gated() {

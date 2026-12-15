@@ -885,7 +885,7 @@ impl Render for PowerWindowApp {
                         .unwrap_or(0);
                     let can_confirm = prompt.and_then(|p| p.get_bool("can_confirm")).unwrap_or(false);
                     let label = if closable > 0 {
-                        format!("Close {closable} apps & power off")
+                        format!("Force close {closable} apps & power off")
                     } else {
                         "Power off dGPU".to_string()
                     };

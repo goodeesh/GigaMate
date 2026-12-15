@@ -99,10 +99,15 @@ impl NvidiaPowerdOrchestrator {
         }
 
         self.attempted_for_want = Some(want);
+        let gpu_active = rstatus.as_deref() == Some("active");
+        if !want && !gpu_active {
+            // The GPU is asleep: stopping nvidia-powerd via prepare-off would
+            // wake it to D0. Leave the service alone; the gate path stops it
+            // through systemd when a rail cut or AC event actually needs it.
+            return;
+        }
         self.in_flight.store(true, Ordering::Release);
         let in_flight = self.in_flight.clone();
-        let bdf_owned = bdf.to_string();
-        let gpu_active = rstatus.as_deref() == Some("active");
         let _ = thread::Builder::new()
             .name("gigamate-powerd-orch".into())
             .spawn(move || {
@@ -110,15 +115,13 @@ impl NvidiaPowerdOrchestrator {
                     let _ = std::process::Command::new("systemctl")
                         .args(["start", "nvidia-powerd.service"])
                         .status();
-                } else if gpu_active {
+                } else {
                     // GPU is already in D0: stop nvidia-powerd directly via
                     // systemd (passwordless via 50-gigamate.rules, no pkexec,
                     // works even while apps/displays are using the dGPU).
                     let _ = std::process::Command::new("systemctl")
                         .args(["stop", "nvidia-powerd.service"])
                         .status();
-                } else {
-                    let _ = gate_actions::stop_nvidia_powerd_safely(&bdf_owned);
                 }
                 in_flight.store(false, Ordering::Release);
             });

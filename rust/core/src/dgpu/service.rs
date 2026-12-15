@@ -22,6 +22,8 @@ pub const AC_DEBOUNCE_MS: u64 = 1500;
 pub const HOLDER_REFRESH_ACTIVE_MS: u64 = 1000;
 pub const HOLDER_REFRESH_IDLE_MS: u64 = 5000;
 pub const WAIT_RELEASE_SEC: u64 = 15;
+pub const D3COLD_AUTO_GATE_MS: u64 = 10_000;
+pub const UNATTRIBUTED_PROMPT_MS: u64 = 25_000;
 
 fn now_ms() -> i64 {
     SystemTime::now()
@@ -225,6 +227,16 @@ impl DgpuHandle {
     pub fn snapshot_json(&self) -> JsonValue {
         self.view.snapshot_json()
     }
+
+    /// True while battery auto-off is waiting for the dGPU to settle so the
+    /// NVML tuner and USB-C GPU writes must be held back.
+    pub fn gpu_quiesce(&self) -> bool {
+        self.view
+            .current()
+            .aux
+            .get_bool("gpu_quiesce")
+            .unwrap_or(false)
+    }
 }
 
 pub fn parse_power_command(cmd: &str, payload: &JsonValue) -> Option<Result<DgpuCommand, &'static str>> {
@@ -383,6 +395,8 @@ struct Service {
     holders_checked: Option<Instant>,
     urgent_scan: bool,
     active_idle_since: Option<Instant>,
+    d3cold_since: Option<Instant>,
+    powerd_stop_attempted_cycle: bool,
     running_prompt_opened: bool,
     last_tune_at: Option<Instant>,
 }
@@ -439,6 +453,8 @@ impl Service {
             holders_checked: None,
             urgent_scan: true,
             active_idle_since: None,
+            d3cold_since: None,
+            powerd_stop_attempted_cycle: false,
             running_prompt_opened: false,
             last_tune_at: None,
         }
@@ -450,6 +466,20 @@ impl Service {
 
     fn battery_stable(&self, now: Instant) -> bool {
         !self.ac_raw && now.duration_since(self.ac_since).as_millis() as u64 >= AC_DEBOUNCE_MS
+    }
+
+    /// Hold back NVML/USB-C GPU activity while battery auto-off is waiting for
+    /// an idle D3cold GPU. Once an app is attributed the user gets a prompt and
+    /// tuning is allowed to resume if they keep the dGPU on.
+    fn auto_off_quiesce(&self, mode: &str) -> bool {
+        !self.ac_raw
+            && matches!(mode, "auto" | "eco")
+            && !self.gated
+            && !self.deferral
+            && !self.failure_fence
+            && !self.suspended
+            && self.displays.is_empty()
+            && self.holder_scan.apps.is_empty()
     }
 
     fn next_session_id(&mut self) -> String {
@@ -537,6 +567,8 @@ impl Service {
     }
 
     fn create_prompt(&mut self, trigger: SessionTrigger, mode: &str, scan: HolderScan, displays: Vec<String>, notice: Option<String>) {
+        self.d3cold_since = None;
+        self.active_idle_since = None;
         let mut s = self.make_session(trigger, mode);
         s.state = SessionState::Prompt;
         s.prompt = Some(Self::prompt_from_scan(&scan, &displays, notice));
@@ -889,6 +921,8 @@ impl Service {
         if self.active_op.is_some() {
             return;
         }
+        self.d3cold_since = None;
+        self.active_idle_since = None;
         // A restore is a fresh background operation; never inherit a stale
         // off outcome or prompt into its session.
         let mut s = self.make_session(SessionTrigger::AutoBattery, mode);
@@ -913,6 +947,8 @@ impl Service {
         if self.active_op.is_some() {
             return;
         }
+        self.d3cold_since = None;
+        self.active_idle_since = None;
         let op = self.begin_operation(OperationKind::Off, mode);
         self.update_phase(OperationPhase::Validate, Some("Checking power state and blockers…".to_string()));
         if targets.is_empty() {
@@ -1138,6 +1174,8 @@ impl Service {
         let targets: Vec<ProcessIdentity> = scan.apps.iter()
             .flat_map(|a| a.processes.iter().filter(|p| !p.protected).map(|p| p.identity()))
             .collect();
+        self.d3cold_since = None;
+        self.active_idle_since = None;
         // Consume the prompt session into a running operation without losing its id.
         let mut sess = self.session.take().unwrap();
         sess.state = SessionState::Running;
@@ -1180,6 +1218,8 @@ impl Service {
             return;
         }
         self.deferral = true;
+        self.d3cold_since = None;
+        self.active_idle_since = None;
         let outcome = Outcome::cancelled(REASON_KEPT_ON, "dGPU will stay on for this battery cycle.", now_ms());
         s.state = SessionState::Cancelled;
         s.prompt = None;
@@ -1244,6 +1284,8 @@ impl Service {
                     // Manual off still allowed; use auto as target label if needed.
                 }
                 self.failed_operation_kind = None;
+                self.d3cold_since = None;
+                self.active_idle_since = None;
                 self.maybe_start_prompt_off(&mode, SessionTrigger::ManualOff, true);
                 window_open::raise_or_spawn_power_window();
             }
@@ -1252,6 +1294,8 @@ impl Service {
                 if self.gated {
                     self.failure_fence = false;
                     self.failed_operation_kind = None;
+                    self.d3cold_since = None;
+                    self.active_idle_since = None;
                     self.start_on(&mode);
                 }
             }
@@ -1282,7 +1326,8 @@ impl Service {
 
     fn apply_tuning_now(&mut self, cfg: &JsonValue) {
         self.refresh_status();
-        if !self.has_dgpu || self.gated || self.is_transitioning() {
+        let mode = cfg.get_str("dgpu_power_mode").unwrap_or("optimus").to_lowercase();
+        if !self.has_dgpu || self.gated || self.is_transitioning() || self.auto_off_quiesce(&mode) {
             return;
         }
         let desired = self.tuner.load_desired(cfg);
@@ -1294,7 +1339,11 @@ impl Service {
 
     fn reset_tuning_now(&mut self) {
         self.refresh_status();
-        if !self.has_dgpu || self.is_transitioning() {
+        let mode = config_store::load_config()
+            .get_str("dgpu_power_mode")
+            .unwrap_or("optimus")
+            .to_lowercase();
+        if !self.has_dgpu || self.is_transitioning() || self.auto_off_quiesce(&mode) {
             return;
         }
         let zero = Desired { offset_mhz: 0, max_clock_mhz: 0, mem_offset_mhz: 0, auto: true, enabled: false };
@@ -1333,12 +1382,15 @@ impl Service {
         if ac != self.ac_raw {
             self.ac_raw = ac;
             self.ac_since = now;
+            self.d3cold_since = None;
+            self.active_idle_since = None;
+            self.powerd_stop_attempted_cycle = false;
+            self.urgent_scan = true;
             dirty = true;
             if ac {
                 self.deferral = false;
                 self.failure_fence = false;
                 self.failed_operation_kind = None;
-                self.active_idle_since = None;
                 if let Some(op) = &self.active_op {
                     if op.kind == OperationKind::Off {
                         op.cancel.store(true, Ordering::SeqCst);
@@ -1358,6 +1410,9 @@ impl Service {
         let old_runtime = self.runtime_status.clone();
         let old_displays = self.displays.clone();
         self.refresh_status();
+        if self.runtime_status.as_deref() != Some("suspended") {
+            self.d3cold_since = None;
+        }
         let status_changed = old_gated != self.gated || old_runtime != self.runtime_status || old_displays != self.displays;
         if status_changed {
             dirty = true;
@@ -1390,6 +1445,8 @@ impl Service {
         }
         // A pending prompt is stable until answered; refresh its blockers in place.
         if self.session.as_ref().is_some_and(|s| s.state == SessionState::Prompt) {
+            self.d3cold_since = None;
+            self.active_idle_since = None;
             if mode == "optimus" {
                 self.cancel_session(REASON_MODE_CHANGED, "dGPU mode changed; power-off prompt cancelled.".to_string());
                 dirty = true;
@@ -1428,6 +1485,8 @@ impl Service {
         let external_transition = self.active_op.is_none() && world::transition_running();
 
         if mode == "optimus" {
+            self.d3cold_since = None;
+            self.active_idle_since = None;
             if self.gated && !self.is_transitioning() && !self.failure_fence {
                 self.start_on(&mode);
                 dirty = true;
@@ -1436,6 +1495,8 @@ impl Service {
             return;
         }
         if self.ac_raw {
+            self.d3cold_since = None;
+            self.active_idle_since = None;
             if self.gated && self.ac_stable(now) && !self.is_transitioning() && !self.failure_fence {
                 self.start_on(&mode);
                 dirty = true;
@@ -1444,28 +1505,47 @@ impl Service {
             return;
         }
         if !self.battery_stable(now) {
+            self.d3cold_since = None;
+            self.active_idle_since = None;
             if dirty { self.publish(); }
             return;
         }
         if self.gated {
+            self.d3cold_since = None;
             self.active_idle_since = None;
             if dirty { self.publish(); }
             return;
         }
         if !supported || wedged || boot_settle > 0.0 || external_transition {
+            self.d3cold_since = None;
             self.active_idle_since = None;
             if dirty { self.publish(); }
             return;
         }
         if self.deferral || self.failure_fence {
+            self.d3cold_since = None;
             self.active_idle_since = None;
             if dirty { self.publish(); }
             return;
         }
         if !self.displays.is_empty() {
+            self.d3cold_since = None;
             self.active_idle_since = None;
             if dirty { self.publish(); }
             return;
+        }
+        // On battery auto/eco, stop nvidia-powerd via systemd once per cycle
+        // (never prepare-off, which would wake the GPU). If the GPU was still
+        // awake from the AC-removal wake, stopping powerd now lets it settle
+        // into D3cold faster.
+        if !self.powerd_stop_attempted_cycle && !self.usbc_needs_powerd {
+            self.powerd_stop_attempted_cycle = true;
+            if gate_actions::nvidia_powerd_is_active()
+                && gate_actions::stop_nvidia_powerd_direct()
+            {
+                self.urgent_scan = true;
+                dirty = true;
+            }
         }
         let auto_trigger = SessionTrigger::AutoBattery;
         // Fresh scan before a decision.
@@ -1474,20 +1554,33 @@ impl Service {
             dirty = true;
         }
         let scan = self.holder_scan.clone();
-        let has_apps = !scan.apps.is_empty();
-        let unknown_active = !has_apps
-            && (scan.unattributed
-                || (scan.completeness != ScanCompleteness::Complete
-                    && self.runtime_status.as_deref() == Some("active")));
-        if has_apps || unknown_active {
-            // Attributed applications need a decision now. An active GPU with
-            // no named app gets a short grace period to settle into D3cold so
-            // normal idle unplug does not produce a spurious prompt.
-            let grace = if has_apps { 0 } else { 1200 };
+        if !scan.apps.is_empty() {
+            // Attributed applications need a decision now.
+            self.d3cold_since = None;
+            self.active_idle_since = None;
+            self.create_prompt(auto_trigger, &mode, scan, self.displays.clone(), None);
+            self.open_current_prompt();
+            dirty = true;
+            if dirty { self.publish(); }
+            return;
+        }
+        let active_or_transient = matches!(
+            self.runtime_status.as_deref(),
+            Some("active") | Some("resuming") | Some("suspending")
+        );
+        let unknown_active = scan.unattributed
+            || (scan.completeness != ScanCompleteness::Complete && active_or_transient);
+        if unknown_active {
+            // The AC-removal wake can leave the GPU active briefly with no
+            // named holder. Do not prompt for it; wait for it to settle into
+            // D3cold. Only a persistent unattributable active GPU is surfaced.
+            self.d3cold_since = None;
             if self.active_idle_since.is_none() {
                 self.active_idle_since = Some(now);
             }
-            if now.duration_since(self.active_idle_since.unwrap()).as_millis() as u64 >= grace {
+            if now.duration_since(self.active_idle_since.unwrap()).as_millis() as u64
+                >= UNATTRIBUTED_PROMPT_MS
+            {
                 self.active_idle_since = None;
                 self.create_prompt(auto_trigger, &mode, scan, self.displays.clone(), None);
                 self.open_current_prompt();
@@ -1497,23 +1590,37 @@ impl Service {
             return;
         }
         self.active_idle_since = None;
-        if self.runtime_status.as_deref() == Some("suspended") || scan.completeness == ScanCompleteness::Complete {
-            // Nothing is using the GPU and it is asleep (or the scan is complete
-            // with the runtime already suspended): gate silently.
-            if self.runtime_status.as_deref() == Some("suspended") {
-                let mut s = self.make_session(auto_trigger, &mode);
-                s.state = SessionState::Running;
-                self.session = Some(s);
-                self.failure_fence = false;
-                self.begin_operation(OperationKind::Off, &mode);
-                self.update_phase(OperationPhase::Validate, Some("Checking power state and blockers…".to_string()));
-                self.skip_step(STEP_CLOSE_APPS);
-                let op_id = self.session.as_ref().and_then(|s| s.operation.as_ref()).map(|o| o.id.clone()).unwrap_or_default();
-                let cancel = Arc::new(AtomicBool::new(false));
-                self.active_op = Some(ActiveOp { id: op_id.clone(), session_id: String::new(), kind: OperationKind::Off, cancel: cancel.clone(), mode: mode.clone() });
-                self.spawn_off_job(Vec::new(), cancel, op_id, true);
+        if scan.completeness != ScanCompleteness::Complete
+            || self.runtime_status.as_deref() != Some("suspended")
+        {
+            self.d3cold_since = None;
+            if dirty { self.publish(); }
+            return;
+        }
+        // Count only continuous D3cold. Any wake, holder, AC return or state
+        // change resets this timer earlier in the loop.
+        let since = match self.d3cold_since {
+            Some(t) => t,
+            None => {
+                self.d3cold_since = Some(now);
                 dirty = true;
+                now
             }
+        };
+        if now.duration_since(since).as_millis() as u64 >= D3COLD_AUTO_GATE_MS {
+            self.d3cold_since = None;
+            let mut s = self.make_session(auto_trigger, &mode);
+            s.state = SessionState::Running;
+            self.session = Some(s);
+            self.failure_fence = false;
+            self.begin_operation(OperationKind::Off, &mode);
+            self.update_phase(OperationPhase::Validate, Some("Checking power state and blockers…".to_string()));
+            self.skip_step(STEP_CLOSE_APPS);
+            let op_id = self.session.as_ref().and_then(|s| s.operation.as_ref()).map(|o| o.id.clone()).unwrap_or_default();
+            let cancel = Arc::new(AtomicBool::new(false));
+            self.active_op = Some(ActiveOp { id: op_id.clone(), session_id: String::new(), kind: OperationKind::Off, cancel: cancel.clone(), mode: mode.clone() });
+            self.spawn_off_job(Vec::new(), cancel, op_id, true);
+            dirty = true;
         }
         if dirty { self.publish(); }
     }
@@ -1528,6 +1635,8 @@ impl Service {
             OpMsg::NeedsPrompt { op_id, scan, reason, message } => {
                 if self.active_op.as_ref().is_some_and(|o| o.id == op_id) {
                     self.active_op = None;
+                    self.d3cold_since = None;
+                    self.active_idle_since = None;
                     self.holder_scan = scan;
                     self.urgent_scan = true;
                     let displays = self.displays.clone();
@@ -1549,6 +1658,8 @@ impl Service {
             OpMsg::Cancelled { op_id, reason, message } => {
                 if self.active_op.as_ref().is_some_and(|o| o.id == op_id) {
                     let op = self.active_op.take().unwrap();
+                    self.d3cold_since = None;
+                    self.active_idle_since = None;
                     self.cancel_session(&reason, message);
                     if op.kind == OperationKind::On && self.gated && self.ac_raw {
                         // Next reconcile queues the restore.
@@ -1559,6 +1670,8 @@ impl Service {
             OpMsg::Done { op_id, result } => {
                 let Some(op) = self.active_op.take() else { return; };
                 if op.id != op_id { self.active_op = Some(op); return; }
+                self.d3cold_since = None;
+                self.active_idle_since = None;
                 match result {
                     Ok(()) if op.kind == OperationKind::Off => {
                         self.update_phase(OperationPhase::Done, None);
@@ -1644,6 +1757,10 @@ impl Service {
             (true, None)
         };
         let desired = if mode == "optimus" || self.ac_raw { DESIRED_ON } else { DESIRED_OFF };
+        let auto_off_in_ms = self.d3cold_since.map(|t| {
+            (D3COLD_AUTO_GATE_MS as i64 - t.elapsed().as_millis() as i64).max(0)
+        });
+        let quiesce = self.auto_off_quiesce(&mode);
         let mut holders = self.holder_scan.clone();
         if holders.captured_at_ms > 0 {
             holders.age_ms = (now - holders.captured_at_ms).max(0);
@@ -1658,6 +1775,7 @@ impl Service {
             deferral: self.deferral,
             gate_ready,
             gate_block_reason: block.clone(),
+            auto_off_in_ms,
             gated: self.gated,
             runtime_status: self.runtime_status.clone(),
             displays: self.displays.clone(),
@@ -1686,6 +1804,7 @@ impl Service {
             ("runtime_status", self.runtime_status.clone().map(JsonValue::Str).unwrap_or(JsonValue::Null)),
             ("displays", JsonValue::Array(view.displays.iter().map(|d| JsonValue::Str(d.clone())).collect())),
             ("transition_running", JsonValue::Bool(self.active_op.is_some() || world::transition_running())),
+            ("gpu_quiesce", JsonValue::Bool(quiesce)),
             ("holders", JsonValue::Array(flat_holders)),
             ("tuning", tuning),
             (
@@ -1738,8 +1857,10 @@ impl Service {
                     ServiceInput::Op(msg) => self.handle_op_message(msg),
                 }
             }
-            self.poll_tuning();
+            // Reconcile first so AC transitions enter auto-off quiesce and
+            // start/cancel operations before the NVML tuner considers a tick.
             self.reconcile();
+            self.poll_tuning();
             self.publish();
         }
     }
@@ -1758,31 +1879,32 @@ impl Service {
         }
         self.last_tune_at = Some(now);
         self.refresh_status();
-        if !self.has_dgpu {
-            return;
-        }
         let cfg = config_store::load_config();
-        let mut desired = self.tuner.load_desired(&cfg);
-        if let Some(cap) = self.usbc_gpu_clock_cap_mhz {
-            desired.max_clock_mhz = if desired.max_clock_mhz > 0 {
-                desired.max_clock_mhz.min(cap)
-            } else {
-                cap
-            };
-            desired.enabled = true;
-            desired.auto = true;
-        }
-        let can_tune = !self.is_transitioning()
-            && (self.gated || matches!(self.runtime_status.as_deref(), Some("active") | Some("suspended")));
-        if can_tune {
-            let asleep = self.gated || self.runtime_status.as_deref() == Some("suspended");
-            let force_apply = self.was_gated && !self.gated;
-            if force_apply {
-                self.tuner.on_rail_restored();
+        let mode = cfg.get_str("dgpu_power_mode").unwrap_or("optimus").to_lowercase();
+        let quiesce = self.auto_off_quiesce(&mode);
+        if self.has_dgpu && !quiesce {
+            let mut desired = self.tuner.load_desired(&cfg);
+            if let Some(cap) = self.usbc_gpu_clock_cap_mhz {
+                desired.max_clock_mhz = if desired.max_clock_mhz > 0 {
+                    desired.max_clock_mhz.min(cap)
+                } else {
+                    cap
+                };
+                desired.enabled = true;
+                desired.auto = true;
             }
-            let mut io = ServiceIo;
-            self.tuner.tick(&mut io, &desired, asleep, force_apply);
-            self.flush_tuning();
+            let can_tune = !self.is_transitioning()
+                && (self.gated || matches!(self.runtime_status.as_deref(), Some("active") | Some("suspended")));
+            if can_tune {
+                let asleep = self.gated || self.runtime_status.as_deref() == Some("suspended");
+                let force_apply = self.was_gated && !self.gated;
+                if force_apply {
+                    self.tuner.on_rail_restored();
+                }
+                let mut io = ServiceIo;
+                self.tuner.tick(&mut io, &desired, asleep, force_apply);
+                self.flush_tuning();
+            }
         }
         self.was_gated = self.gated;
         let audio_bdf = gate_actions::resolve().and_then(|s| s.audio_bdf);
@@ -1791,7 +1913,8 @@ impl Service {
         let active_profile = cfg.get_i64("acpi_profile").unwrap_or(1);
         let bdf = world::dgpu_bdf();
         let auto_gate_pending = self.session.as_ref().is_some_and(|s| s.state == SessionState::Prompt)
-            || self.session.as_ref().is_some_and(|s| s.operation.as_ref().is_some_and(|o| o.kind == OperationKind::Off));
+            || self.session.as_ref().is_some_and(|s| s.operation.as_ref().is_some_and(|o| o.kind == OperationKind::Off))
+            || quiesce;
         self.powerd_orch.tick(powerd_orch::PowerdOrchInputs {
             now: world::now_monotonic(),
             ac_online: self.ac_raw,

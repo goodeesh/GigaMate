@@ -684,6 +684,9 @@ pub struct PowerView {
     pub deferral: bool,
     pub gate_ready: bool,
     pub gate_block_reason: Option<String>,
+    /// Milliseconds remaining before the automatic D3cold power-off, when the
+    /// battery auto-off countdown is running.
+    pub auto_off_in_ms: Option<i64>,
     pub gated: bool,
     pub runtime_status: Option<String>,
     pub displays: Vec<String>,
@@ -711,6 +714,7 @@ impl PowerView {
             deferral: false,
             gate_ready: false,
             gate_block_reason: None,
+            auto_off_in_ms: None,
             gated: false,
             runtime_status: None,
             displays: Vec::new(),
@@ -731,6 +735,12 @@ impl PowerView {
             ("deferral", JsonValue::Bool(self.deferral)),
             ("gate_ready", JsonValue::Bool(self.gate_ready)),
             ("gate_block_reason", opt_str(&self.gate_block_reason)),
+            (
+                "auto_off_in_ms",
+                self.auto_off_in_ms
+                    .map(JsonValue::Int)
+                    .unwrap_or(JsonValue::Null),
+            ),
             ("gated", JsonValue::Bool(self.gated)),
             ("runtime_status", opt_str(&self.runtime_status)),
             ("displays", str_array_json(&self.displays)),
