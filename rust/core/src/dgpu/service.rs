@@ -87,7 +87,6 @@ pub(crate) enum PowerCommand {
     Suspend,
     Resume,
     UsbcInputs { needs_powerd: bool, gpu_clock_cap_mhz: Option<i64> },
-    Shutdown,
 }
 
 impl DgpuCommand {
@@ -116,7 +115,6 @@ impl DgpuCommand {
     pub fn usbc_inputs(needs_powerd: bool, gpu_clock_cap_mhz: Option<i64>) -> Self {
         Self { inner: PowerCommand::UsbcInputs { needs_powerd, gpu_clock_cap_mhz } }
     }
-    pub fn shutdown() -> Self { Self { inner: PowerCommand::Shutdown } }
 }
 
 #[derive(Clone, Debug)]
@@ -226,16 +224,6 @@ impl DgpuHandle {
 
     pub fn snapshot_json(&self) -> JsonValue {
         self.view.snapshot_json()
-    }
-
-    /// True while battery auto-off is waiting for the dGPU to settle so the
-    /// NVML tuner and USB-C GPU writes must be held back.
-    pub fn gpu_quiesce(&self) -> bool {
-        self.view
-            .current()
-            .aux
-            .get_bool("gpu_quiesce")
-            .unwrap_or(false)
     }
 
     /// Quiesce check combined with the caller's live AC/mode reading so a GPU
@@ -365,7 +353,6 @@ enum OpMsg {
 
 struct ActiveOp {
     id: String,
-    session_id: String,
     kind: OperationKind,
     cancel: Arc<AtomicBool>,
     mode: String,
@@ -373,8 +360,6 @@ struct ActiveOp {
 
 struct CloseJob {
     id: String,
-    app_key: String,
-    cancel: Arc<AtomicBool>,
 }
 
 struct Service {
@@ -401,7 +386,6 @@ struct Service {
     failed_operation_kind: Option<OperationKind>,
     ac_raw: bool,
     ac_since: Instant,
-    boot_time: Instant,
     gated: bool,
     runtime_status: Option<String>,
     displays: Vec<String>,
@@ -461,7 +445,6 @@ impl Service {
             failed_operation_kind: None,
             ac_raw: ac,
             ac_since: Instant::now(),
-            boot_time: Instant::now(),
             gated: was_gated,
             runtime_status: None,
             displays: Vec::new(),
@@ -668,7 +651,7 @@ impl Service {
         rows.iter().map(|(id, label)| StepView::new(*id, *label)).collect()
     }
 
-    fn begin_operation(&mut self, kind: OperationKind, mode: &str) -> OperationView {
+    fn begin_operation(&mut self, kind: OperationKind, _mode: &str) -> OperationView {
         let id = self.next_op_id();
         let op = OperationView::new(id, kind, now_ms(), Self::steps_for(kind));
         if let Some(s) = self.session.as_mut() {
@@ -741,7 +724,7 @@ impl Service {
         let _ = thread::Builder::new()
             .name("gigamate-dgpu-off".into())
             .spawn(move || {
-                let mut fail = |reason: &str, msg: String, retryable: bool| {
+                let fail = |reason: &str, msg: String, retryable: bool| {
                     let _ = tx.send(ServiceInput::Op(OpMsg::Done {
                         op_id: op_for_thread.clone(),
                         result: Err((reason.to_string(), msg, retryable)),
@@ -984,7 +967,6 @@ impl Service {
         let cancel = Arc::new(AtomicBool::new(false));
         self.active_op = Some(ActiveOp {
             id: op.id.clone(),
-            session_id: self.session.as_ref().map(|s| s.id.clone()).unwrap_or_default(),
             kind: OperationKind::On,
             cancel,
             mode: mode.to_string(),
@@ -1006,7 +988,6 @@ impl Service {
         let cancel = Arc::new(AtomicBool::new(false));
         self.active_op = Some(ActiveOp {
             id: op.id.clone(),
-            session_id: self.session.as_ref().map(|s| s.id.clone()).unwrap_or_default(),
             kind: OperationKind::Off,
             cancel: cancel.clone(),
             mode: mode.to_string(),
@@ -1068,8 +1049,7 @@ impl Service {
         }
         let job_id = self.next_op_id();
         let tx = self.inbound_tx.clone();
-        let cancel = Arc::new(AtomicBool::new(false));
-        self.close_job = Some(CloseJob { id: job_id.clone(), app_key: app_key.clone(), cancel: cancel.clone() });
+        self.close_job = Some(CloseJob { id: job_id.clone() });
         if let Some(s) = self.session.as_mut() {
             if let Some(p) = s.prompt.as_mut() {
                 p.closing_apps.push(app_key.clone());
@@ -1092,7 +1072,6 @@ impl Service {
                     scan,
                     result: res.map_err(|e| e.to_string()),
                 }));
-                let _ = cancel;
             });
     }
 
@@ -1247,7 +1226,6 @@ impl Service {
         let cancel = Arc::new(AtomicBool::new(false));
         self.active_op = Some(ActiveOp {
             id: op_id.clone(),
-            session_id: session_id,
             kind: OperationKind::Off,
             cancel: cancel.clone(),
             mode: mode.clone(),
@@ -1371,9 +1349,6 @@ impl Service {
             PowerCommand::UsbcInputs { needs_powerd, gpu_clock_cap_mhz } => {
                 self.usbc_needs_powerd = needs_powerd;
                 self.usbc_gpu_clock_cap_mhz = gpu_clock_cap_mhz;
-            }
-            PowerCommand::Shutdown => {
-                self.suspended = true;
             }
         }
     }
@@ -1694,7 +1669,7 @@ impl Service {
             self.skip_step(STEP_CLOSE_APPS);
             let op_id = self.session.as_ref().and_then(|s| s.operation.as_ref()).map(|o| o.id.clone()).unwrap_or_default();
             let cancel = Arc::new(AtomicBool::new(false));
-            self.active_op = Some(ActiveOp { id: op_id.clone(), session_id: String::new(), kind: OperationKind::Off, cancel: cancel.clone(), mode: mode.clone() });
+            self.active_op = Some(ActiveOp { id: op_id.clone(), kind: OperationKind::Off, cancel: cancel.clone(), mode: mode.clone() });
             self.spawn_off_job(Vec::new(), cancel, op_id, true);
             dirty = true;
         }
@@ -1819,9 +1794,7 @@ impl Service {
         let wedged = bdf.as_deref().map(super::gpu_wedged_pub).unwrap_or(false);
         let boot_settle = super::boot_settle_remaining();
         let external = world::transition_running() && self.active_op.is_none();
-        let (gate_ready, block) = if !self.has_dgpu {
-            (false, Some(GATE_BLOCK_UNSUPPORTED.to_string()))
-        } else if !supported {
+        let (gate_ready, block) = if !self.has_dgpu || !supported {
             (false, Some(GATE_BLOCK_UNSUPPORTED.to_string()))
         } else if wedged {
             (false, Some(GATE_BLOCK_WEDGED.to_string()))
@@ -1889,7 +1862,14 @@ impl Service {
                 JsonValue::obj(vec![
                     ("mode", JsonValue::Str(mode)),
                     ("pending_off", JsonValue::Bool(self.session.as_ref().is_some_and(|s| s.state == SessionState::Prompt))),
-                    ("last_reason", gate_ready.then_some(JsonValue::Null).unwrap_or_else(|| block.clone().map(JsonValue::Str).unwrap_or(JsonValue::Null))),
+                    (
+                        "last_reason",
+                        if gate_ready {
+                            JsonValue::Null
+                        } else {
+                            block.clone().map(JsonValue::Str).unwrap_or(JsonValue::Null)
+                        },
+                    ),
                     ("last_error", self.last_result.as_ref().filter(|o| o.kind == OutcomeKind::Failed).map(|o| JsonValue::Str(o.message.clone())).unwrap_or(JsonValue::Null)),
                 ]),
             ),
@@ -1902,7 +1882,7 @@ impl Service {
         });
     }
 
-    fn run(mut self, mut rx: Receiver<ServiceInput>) {
+    fn run(mut self, rx: Receiver<ServiceInput>) {
         self.publish();
         loop {
             let timeout = if self.session.as_ref().is_some_and(|s| s.state == SessionState::Prompt)
@@ -1915,12 +1895,7 @@ impl Service {
             };
             match rx.recv_timeout(timeout) {
                 Ok(ServiceInput::Command(cmd)) => {
-                    let shutdown = matches!(cmd.inner, PowerCommand::Shutdown);
                     self.handle_command(cmd);
-                    if shutdown {
-                        self.publish();
-                        continue;
-                    }
                 }
                 Ok(ServiceInput::Op(msg)) => {
                     self.handle_op_message(msg);

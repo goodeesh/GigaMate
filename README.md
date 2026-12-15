@@ -1,8 +1,8 @@
-# GigaMate 7.0.0
+# GigaMate 7.1.0
 
 **Zero-profile automatic hardware discovery and control center for modern Gigabyte & AORUS laptops on Linux.**
 
-GigaMate 7.0.0 discovers your laptop's ACPI power profiles, per-profile Watt limits, 24-bit HID LampArray keyboard lighting, discrete GPU power gate, hardware hotkeys, and battery charge thresholds directly from live firmware and Linux sysfs at startup — **with zero static laptop JSON files, zero manual calibration wizards, zero `pyusb` driver detaching, and a 100% native Rust stack (`gigamate-core` daemon + `gigamate` CLI + `gigamate-center` GPUI desktop app + 4 `pkexec` helpers; no Python, Qt, GTK3, or AppIndicator3 dependencies)**.
+GigaMate 7.1.0 discovers your laptop's ACPI power profiles, per-profile Watt limits, 24-bit HID LampArray keyboard lighting, discrete GPU power gate, hardware hotkeys, and battery charge thresholds directly from live firmware and Linux sysfs at startup — **with zero static laptop JSON files, zero manual calibration wizards, zero `pyusb` driver detaching, and a 100% native Rust stack (`gigamate-core` daemon + `gigamate-powerd` engine + `gigamate` CLI + `gigamate-center` GPUI desktop app + 4 `pkexec` helpers; no Python, Qt, GTK3, or AppIndicator3 dependencies)**.
 
 ---
 
@@ -40,8 +40,8 @@ GigaMate Center automatically follows your desktop's **Dark & Light color scheme
 
 > [!IMPORTANT]
 > ### `install.sh` Is Retired
-> The legacy **`install.sh` script installer is retired and no longer supported**. It receives no fixes and must not be used to install GigaMate 7.0.0. Install a native package below, or build from the verified release source tarball. `uninstall.sh` remains available so systems installed by the old script can be removed cleanly.
-> The only exception is the **pinned `v4.5.3` rollback command** in the next notice, which installs that legacy release and not GigaMate 7.0.0.
+> The legacy **`install.sh` script installer is retired and no longer supported**. It receives no fixes and must not be used to install GigaMate 7.1.0. Install a native package below, or build from the verified release source tarball. `uninstall.sh` remains available so systems installed by the old script can be removed cleanly.
+> The only exception is the **pinned `v4.5.3` rollback command** in the next notice, which installs that legacy release and not GigaMate 7.1.0.
 
 > [!IMPORTANT]
 > ### Pre-2025 Legacy Models — Use GigaMate `v4.5.x`
@@ -63,6 +63,14 @@ GigaMate Center automatically follows your desktop's **Dark & Light color scheme
 > - **Recovery:** On rare firmware hangs, a normal reboot restores the discrete GPU cleanly. See the [dGPU Power Gate Safety FAQ](docs/FAQ.md#3-dgpu-power-gate-safety--troubleshooting) for details.
 
 ---
+
+## What's New in 7.1.0
+
+- **Native system power engine (`gigamate-powerd`):** per-profile AC/Battery power policy with 11 managed knobs, drift protection, hardware capability probing, PPD coexist/opt-in takeover, and a rebuilt **System Power** page with instant apply, per-profile eDP refresh control, AMDGPU ABM, USB keep-awake selection and C-state diagnostics.
+- **Automatic, non-blocking dGPU power gate:** a dedicated resizable **Discrete GPU Power** window with complete grouped holder listing and exact-identity force-close; on battery, idle dGPU now cuts itself after 10 continuous seconds of D3cold with no prompt, while ignoring the transient firmware wake on AC removal. The dGPU service and IPC path run off the core main loop so Center stays responsive during transitions.
+- **Safer rail handling:** direct `nvidia-powerd` stop without waking the GPU, D3cold re-verification before every cut, clean AC/mode cancellation, Keep-On per battery cycle, zero-downtime NVIDIA HDMI audio release, and automatic WirePlumber HDMI-audio disable.
+- **USB-C Auto-Balance v2:** closed-loop budget sharing with 75 W boost and sub-50 W GPU clock-cap zero-drain trimming; manual budget sliders are hidden while Auto-Balance owns the budget.
+- **Telemetry and Wayland polish:** always-warm CPU package power, battery rate/ETA in the tray tooltip, native touchpad scrolling improvements, and native display refresh rate for focused windows.
 
 ## What's New in 7.0.0
 
@@ -187,7 +195,7 @@ sudo rpm --import https://goodeesh.github.io/GigaMate/repo/gigamate.asc && sudo 
 Use this path on **Void Linux, Gentoo, NixOS, aarch64**, or any distribution without a native GigaMate package. Install the build dependencies for your distro first: a Rust toolchain, `dkms`, your kernel headers, C build tools, and the GPUI build dependencies (`pkg-config`, `libdbus-1-dev`, `libudev-dev`, `libxcb1-dev`, `libxkbcommon-dev`, `libxkbcommon-x11-dev`, `libfontconfig1-dev`, `libfreetype-dev`, `libwayland-dev` on Debian/Ubuntu, or `pkgconf`, `libxcb`, `libxkbcommon`, `libxkbcommon-x11`, `fontconfig`, `freetype2`, `wayland` on Arch; runtime requires `libvulkan1` / `vulkan-icd-loader`). Then download a tagged release, verify its published checksum, and stage the install trees:
 
 ```sh
-VERSION=7.0.0
+VERSION=7.1.0
 curl -fL -o gigamate.tar.gz "https://github.com/goodeesh/GigaMate/archive/refs/tags/v${VERSION}.tar.gz"
 curl -fsSL -o gigamate.tar.gz.sha256 "https://github.com/goodeesh/GigaMate/releases/download/v${VERSION}/gigamate.tar.gz.sha256"
 sha256sum -c gigamate.tar.gz.sha256
@@ -223,9 +231,9 @@ systemctl --user enable --now gigamate.service
 - **Native packages:** update through your distro's package manager (`sudo pacman -Syu`, `sudo apt update && sudo apt upgrade`, `sudo dnf upgrade gigamate gigamate-dkms`, or `sudo zypper update gigamate gigamate-dkms`). When a new release is available, GigaMate Center shows the latest version.
 - **Source tarball:** download the new tag and repeat the staging/install steps above. Your `~/.config/gigamate/config.json` and profiles are preserved.
 
-### Upgrading from `v4.5.x` → `v7.0.0`
+### Upgrading from `v4.5.x` → `v7.1.0`
 
-Upgrading (by installing a native `v7.0.0` package over your existing setup, or by rebuilding from the source tarball) preserves `~/.config/gigamate/config.json` (your colour, brightness, charge threshold, GPU offsets, and idle settings) and leaves your old `~/.config/gigamate/profiles/` folder untouched on disk in case you ever decide to roll back.
+Upgrading (by installing a native `v7.1.0` package over your existing setup, or by rebuilding from the source tarball) preserves `~/.config/gigamate/config.json` (your colour, brightness, charge threshold, GPU offsets, and idle settings) and leaves your old `~/.config/gigamate/profiles/` folder untouched on disk in case you ever decide to roll back.
 
 **What changes automatically during the upgrade:**
 1. The always-on backend is the Rust `gigamate-core` daemon (single owner of automation, profiles, backlight, dGPU policy, and the SNI tray), with the native Rust GPUI `gigamate-center` as its JSON-RPC client (native installs clean up legacy script-installer user/system files).
@@ -259,8 +267,8 @@ Reboot and choose **Enroll MOK** in the EFI prompt. After kernel upgrades, if th
   ```sh
   systemctl --user disable --now gigamate.service 2>/dev/null || true
   sudo systemctl disable --now gigamate-dgpu-shutdown.service gigamate-dgpu-sleep.service 2>/dev/null || true
-  sudo dkms remove -m gigamate_acpi -v 7.0.0 --all
-  sudo rm -rf /usr/lib/gigamate /usr/src/gigamate_acpi-7.0.0
+  sudo dkms remove -m gigamate_acpi -v 7.1.0 --all
+  sudo rm -rf /usr/lib/gigamate /usr/src/gigamate_acpi-7.1.0
   sudo rm -f /usr/bin/gigamate /usr/bin/gigamate-core /usr/bin/gigamate-center \
     /usr/lib/systemd/user/gigamate.service \
     /usr/lib/systemd/system/gigamate-dgpu-shutdown.service \

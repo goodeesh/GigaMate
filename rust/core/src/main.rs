@@ -1349,7 +1349,7 @@ fn main() {
         }
 
         let ac = rt.last_ac_online;
-        let mut interval = if let Some(usbc_sec) = rt.usbc.poll_cadence_sec() {
+        let interval = if let Some(usbc_sec) = rt.usbc.poll_cadence_sec() {
             usbc_sec
         } else if ac == Some(false) {
             POLL_BATTERY_SEC

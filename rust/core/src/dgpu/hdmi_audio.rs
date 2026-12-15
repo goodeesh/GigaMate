@@ -68,9 +68,7 @@ pub fn sync(audio_bdf: Option<&str>, want_disabled: bool) {
         if std::fs::write(&path, desired).is_ok() {
             restart_wireplumber_if_active();
         }
-    } else if path.exists() {
-        if std::fs::remove_file(&path).is_ok() {
-            restart_wireplumber_if_active();
-        }
+    } else if path.exists() && std::fs::remove_file(&path).is_ok() {
+        restart_wireplumber_if_active();
     }
 }

@@ -1,7 +1,7 @@
 # GigaMate — Architecture & State Ownership
 
 **Status:** living document. The single-owner Rust + GPUI port ships
-in **GigaMate 7.0.0**. Update the matrices whenever ownership changes.
+in **GigaMate 7.1.0**. Update the matrices whenever ownership changes.
 
 ## 1. Actors
 
@@ -19,7 +19,7 @@ same config file. This is the fact every bug in §3 grows from.
 Before the Rust port, the Python backend measured 68 `update_config()` call
 sites, 17 ACPI `set_profile()` call sites, and 36 backlight write call sites
 across four actors; shared writers were the source of repeated state-machine
-bugs. In 7.0.0, `gigamate-core` is the only long-lived owner and serves
+bugs. In 7.0.0+, `gigamate-core` is the only long-lived owner and serves
 JSON-RPC on `$XDG_RUNTIME_DIR/gigamate-core.sock`; Center and CLI mutate intent
 through IPC, and the GUI has zero direct hardware imports. `gigamate-powerd`
 is the single writer for the system power knobs (P4), fed by core-pushed
@@ -49,14 +49,14 @@ intent over `org.gigamate.Power1`.
 
 ## 3. Ownership matrix
 
-| Resource | 7.0.0 owner | Client path |
+| Resource | 7.1.0 owner | Client path |
 |---|---|---|
 | ACPI power profile | `ProfileController` in the core daemon | Center dashboard/settings, CLI, dGPU policy step-down, and USB-C budget restore all go through IPC |
 | System power knobs (per-ACPI-profile, optional per-profile AC/DC split: CPU EPP/governor/boost/max-freq, Wi-Fi PS, PCIe ASPM, PCI/USB runtime PM, audio PS, kernel VM, AMDGPU ABM) | `gigamate-powerd` (single writer; drift guard caps writes) | `gigamate-core` pushes `config.json["system_power"]` (incl. `active_profile_id`) over `org.gigamate.Power1.ApplyPolicy`; Center/CLI use the core RPCs. Center tabs: Overview / System Power / GPU / Battery / Keyboard / Automation / Settings |
 | `org.freedesktop.UPower.PowerProfiles` | `gigamate-powerd` when uncontested and `own_ppd_dbus`; otherwise the external owner (TLP/PPD/tuned) | KDE PowerDevil / GNOME / GameMode talk to the bus name; `ProfileRequested` drives the core profile |
 | Internal display refresh rate (per-profile `display_hz`, internal eDP only) | `display_refresh` in the core daemon (user session) | Center System Power tab / CLI through IPC |
 | Keyboard backlight | `BacklightController` in the core daemon | Center RGB page/dashboard, CLI, hotkeys, profile colours, and idle auto-off |
-| dGPU rail | `dgpu_gate` executor called by the core rail controller | Center GPU page, CLI, and the confirmation dialog |
+| dGPU rail | `dgpu_gate` executor called by the core power-session service | Center GPU page, CLI, and the dedicated Discrete GPU Power window |
 | Charge thresholds / top-up | charge controller in the core daemon | battery page, CLI, and periodic BMS calibration |
 | `config.json` | user intent only | observed state lives in the runtime snapshot |
 | `/var/lib/gigamate/power-policy.json` | `gigamate-powerd` | merged from the core-pushed `system_power` intent; read at boot before login |
@@ -131,7 +131,7 @@ inventory in `gigamate-core` / `gigamate-dgpu-gate`:
 
 ## 7. Release workflow
 
-The Rust + GPUI port ships in **7.0.0**. Changes land on `main`, are built locally with
+The Rust + GPUI port ships in **7.1.0**. Changes land on `main`, are built locally with
 `packaging/build-local-arch.sh` (or `packaging/stage.sh <version> <out-dir>`),
 and are installed with `pacman -U` for a soak period before a release. Tags and
 releases are the maintainer's decision. Full procedure: [docs/RELEASE.md](RELEASE.md).

@@ -1,4 +1,4 @@
-# GigaMate 7.0.0 — Frequently Asked Questions (FAQ)
+# GigaMate 7.1.0 — Frequently Asked Questions (FAQ)
 
 ## Contents
 
@@ -15,8 +15,8 @@
 
 ## 1. Hardware Compatibility
 
-### Which laptops are supported by GigaMate 7.0.0?
-GigaMate 7.0.0 targets modern Gigabyte and AORUS laptops whose firmware and keyboard expose standard auto-discoverable interfaces:
+### Which laptops are supported by GigaMate 7.1.0?
+GigaMate 7.1.0 targets modern Gigabyte and AORUS laptops whose firmware and keyboard expose standard auto-discoverable interfaces:
 - **Thermal & Power Profiles:** ACPI `AMW0` device exposing `WMBD(0xED)` in the DSDT (inspected safely via `gigamate_acpi`'s `wmbd_aml` sysfs attribute).
 - **Keyboard Backlighting:** USB/HID keyboards advertising **HID LampArray (`Usage Page 0x59`)** with Reports `1`, `5`, and `6` (zero `pyusb` required).
 - **Battery Charge Threshold:** Exposed via `gigamate_acpi` (`/sys/devices/platform/gigamate_acpi/charge_limit`) or standard Linux `power_supply` sysfs (`charge_control_end_threshold`).
@@ -96,7 +96,7 @@ The discrete GPU exposes an HDMI/DP HDA audio controller (`.1`). If PipeWire/Wir
 
 ### What if a wake fails, Dynamic Boost drops to 50 W, or PCIe link width is stuck at `x4`?
 1. Run `gigamate gpu status` and `nvidia-smi -q -d POWER` / `cat /sys/bus/pci/devices/<bdf>/current_link_width` (after waking the GPU).
-2. Ensure the updated `gigamate_acpi` module and `/usr/lib/gigamate/gigamate-dgpu-gate` helper from v7.0.0 are installed (`gigamate repair`, or reinstall `gigamate-dkms` / rebuild from the source tarball).
+2. Ensure the updated `gigamate_acpi` module and `/usr/lib/gigamate/gigamate-dgpu-gate` helper from v7.1.0 are installed (`gigamate repair`, or reinstall `gigamate-dkms` / rebuild from the source tarball).
 3. If the NVIDIA kernel driver wedged mid-transition (`Reason: wedged`), **reboot the laptop** to reset the GPU cleanly — GigaMate pauses further gating retries until reboot so it won't loop on a wedged device.
 
 ---

@@ -3,7 +3,7 @@ members = ["common", "gate-helper", "nvml-helper", "repair-helper", "telemetry-h
 resolver = "2"
 
 [workspace.package]
-version = "7.0.0"
+version = "7.1.0"
 
 # xattr 0.2.3 is incompatible with libc >= 0.2.17x on Linux (`libc::ENOATTR`
 # removed; ENODATA is the same errno). One-line vendored fix in

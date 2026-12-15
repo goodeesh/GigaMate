@@ -557,7 +557,7 @@ mod tests {
             .expect("valid policy");
         assert_eq!(engine.profile, "performance");
         let entry = engine.policy.profiles.get("1").expect("profile 1");
-        assert_eq!(entry.common.wifi_ps, false);
+        assert!(!entry.common.wifi_ps);
         assert_eq!(entry.common.pcie_aspm, before_aspm);
     }
 

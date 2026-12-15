@@ -48,7 +48,6 @@ pub struct HolderScanContext {
 /// Live process record re-read for close revalidation.
 #[derive(Debug, Clone)]
 pub(crate) struct LiveProcess {
-    pub pid: u32,
     pub start_ticks: u64,
     pub uid: u32,
     pub comm: String,
@@ -59,7 +58,6 @@ pub(crate) struct LiveProcess {
 }
 
 struct DeviceTargets {
-    drm_nodes: Vec<String>,
     card_names: Vec<String>,
 }
 
@@ -159,10 +157,6 @@ fn read_stat_info(pid: u32) -> Result<(u64, char), io::Error> {
     })
 }
 
-pub(crate) fn read_start_ticks(pid: u32) -> Option<u64> {
-    read_stat_info(pid).ok().map(|(ticks, _)| ticks)
-}
-
 fn read_live_process_result(pid: u32) -> Result<LiveProcess, io::Error> {
     if pid <= 1 {
         return Err(io::Error::new(io::ErrorKind::NotFound, "invalid pid"));
@@ -198,7 +192,6 @@ fn read_live_process_result(pid: u32) -> Result<LiveProcess, io::Error> {
     let user_unit = detect_user_unit(&pdir, uid);
     let protected = uid != world::uid() || is_protected_comm(&comm);
     Ok(LiveProcess {
-        pid,
         start_ticks,
         uid,
         comm,
@@ -224,13 +217,9 @@ fn is_drm_node_name(name: &str) -> bool {
 }
 
 fn resolve_device_targets(bdf: Option<&str>) -> DeviceTargets {
-    let mut drm_nodes: BTreeSet<String> = BTreeSet::new();
     let mut card_names: BTreeSet<String> = BTreeSet::new();
     let Some(bdf) = bdf else {
-        return DeviceTargets {
-            drm_nodes: Vec::new(),
-            card_names: Vec::new(),
-        };
+        return DeviceTargets { card_names: Vec::new() };
     };
 
     let sysfs_drm = Path::new("/sys/bus/pci/devices").join(bdf).join("drm");
@@ -240,7 +229,6 @@ fn resolve_device_targets(bdf: Option<&str>) -> DeviceTargets {
             if !is_drm_node_name(&name) {
                 continue;
             }
-            drm_nodes.insert(format!("/dev/dri/{name}"));
             if name.starts_with("card") {
                 card_names.insert(name);
             }
@@ -267,18 +255,14 @@ fn resolve_device_targets(bdf: Option<&str>) -> DeviceTargets {
                         .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
                 });
             if let Some(node_name) = node_name {
-                if is_drm_node_name(&node_name) {
-                    drm_nodes.insert(format!("/dev/dri/{node_name}"));
-                    if node_name.starts_with("card") {
-                        card_names.insert(node_name);
-                    }
+                if is_drm_node_name(&node_name) && node_name.starts_with("card") {
+                    card_names.insert(node_name);
                 }
             }
         }
     }
 
     DeviceTargets {
-        drm_nodes: drm_nodes.into_iter().collect(),
         card_names: card_names.into_iter().collect(),
     }
 }

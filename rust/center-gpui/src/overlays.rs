@@ -1,22 +1,15 @@
 //! Global modal overlays for GigaMate Center GPUI:
-//! - `TransitionOverlay`: dGPU power transition scrim + progress/error card.
-//! - `DgpuGateConfirmDialog`: connected-display / `/dev/nvidia*` holder gate confirmation.
+//! - confirmation/disclaimer dialogs,
 //! - `DesktopAppPickerDialog`: searchable installed-app + custom process picker for Automation Hub.
 
-use std::time::{Duration, Instant};
-
 use gigamate_common::json::JsonValue;
-use gpui::{
-    div, prelude::*, px, rgb, size, Animation, AnimationExt, App, Bounds, ClickEvent, Context,
-    Div, FontWeight, Window, WindowAppearance, WindowBounds, WindowControlArea, WindowDecorations,
-    WindowOptions,
-};
+use gpui::{div, prelude::*, px, rgb, Context, Div, FontWeight};
 use gpui_component::input::Input;
 
 use crate::apps::{self, AppEntry};
-use crate::theme::{self, ThemeTokens, Tone};
+use crate::theme::{ThemeTokens, Tone};
 use crate::ui::{self, ButtonVariant};
-use crate::{assets, ipc, jobs, widgets, CenterApp};
+use crate::{widgets, CenterApp};
 
 /// Flat holder row retained for the GPU page summary (the dedicated power
 /// window renders grouped apps directly from `gpu.power.view`).

@@ -79,10 +79,11 @@ impl HolderSource {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ScanCompleteness {
     Complete,
     Partial,
+    #[default]
     Unavailable,
 }
 
@@ -96,25 +97,10 @@ impl ScanCompleteness {
     }
 }
 
-impl Default for ScanCompleteness {
-    fn default() -> Self {
-        ScanCompleteness::Unavailable
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct ProcessIdentity {
     pub pid: u32,
     pub start_ticks: u64,
-}
-
-impl Default for ProcessIdentity {
-    fn default() -> Self {
-        Self {
-            pid: 0,
-            start_ticks: 0,
-        }
-    }
 }
 
 impl ProcessIdentity {
@@ -122,7 +108,7 @@ impl ProcessIdentity {
         Self { pid, start_ticks }
     }
 
-    pub fn to_json(&self) -> JsonValue {
+    pub fn to_json(self) -> JsonValue {
         JsonValue::obj(vec![
             ("pid", JsonValue::Int(self.pid as i64)),
             ("start_ticks", JsonValue::Int(self.start_ticks as i64)),
@@ -233,16 +219,11 @@ impl HolderScan {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum SessionTrigger {
+    #[default]
     AutoBattery,
     ManualOff,
-}
-
-impl Default for SessionTrigger {
-    fn default() -> Self {
-        SessionTrigger::AutoBattery
-    }
 }
 
 impl SessionTrigger {
@@ -254,19 +235,14 @@ impl SessionTrigger {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum SessionState {
+    #[default]
     Prompt,
     Running,
     Succeeded,
     Failed,
     Cancelled,
-}
-
-impl Default for SessionState {
-    fn default() -> Self {
-        SessionState::Prompt
-    }
 }
 
 impl SessionState {
@@ -331,19 +307,14 @@ impl PromptView {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum StepStatus {
+    #[default]
     Pending,
     Active,
     Done,
     Failed,
     Skipped,
-}
-
-impl Default for StepStatus {
-    fn default() -> Self {
-        StepStatus::Pending
-    }
 }
 
 impl StepStatus {
@@ -407,16 +378,11 @@ impl StepView {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum OperationKind {
+    #[default]
     Off,
     On,
-}
-
-impl Default for OperationKind {
-    fn default() -> Self {
-        OperationKind::Off
-    }
 }
 
 impl OperationKind {
@@ -428,8 +394,9 @@ impl OperationKind {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum OperationPhase {
+    #[default]
     Queued,
     Validate,
     CloseApps,
@@ -442,12 +409,6 @@ pub enum OperationPhase {
     RescanPci,
     VerifyOn,
     Done,
-}
-
-impl Default for OperationPhase {
-    fn default() -> Self {
-        OperationPhase::Queued
-    }
 }
 
 impl OperationPhase {

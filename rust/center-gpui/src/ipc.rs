@@ -231,11 +231,6 @@ pub fn power_show_window() -> Result<JsonValue, String> {
     power_cmd("gpu.power.show_window", &[])
 }
 
-/// `snapshot` (5 s), live daemon telemetry snapshot.
-pub fn snapshot() -> Result<JsonValue, String> {
-    rpc("snapshot", Duration::from_secs(5), &[])
-}
-
 /// `gpu.tune.apply` / `gpu.tune.reset` (20 s), cf. `ipc_client`.
 pub fn gpu_tune_apply() -> Result<JsonValue, String> {
     rpc("gpu.tune.apply", Duration::from_secs(20), &[])

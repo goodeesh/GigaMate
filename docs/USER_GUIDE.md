@@ -1,4 +1,4 @@
-# GigaMate 7.0.0 — User Guide
+# GigaMate 7.1.0 — User Guide
 
 This guide walks through every page and capability of **GigaMate Center**, the **System Tray**, and key **CLI** workflows in GigaMate. **GigaMate Center** (`gigamate-center`, `rust/center-gpui`) is a native Rust GPUI desktop app (featuring an ambient profile-colored top gradient, translucent card headers, smooth scrolling, and a native `--gate-confirm` modal); `gigamate-core` owns the hardware and serves it over JSON-RPC.
 

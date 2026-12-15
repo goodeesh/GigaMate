@@ -1038,7 +1038,7 @@ pub(crate) fn handle_rpc(rt: &mut Runtime, cmd: &str, payload: &JsonValue) -> St
             ok_response(vec![("topup_active", JsonValue::Bool(false))])
         }
         cmd if cmd.starts_with("gpu.power.") => {
-            match crate::dgpu::service::handle_fast_ipc(cmd, &payload, &rt.dgpu) {
+            match crate::dgpu::service::handle_fast_ipc(cmd, payload, &rt.dgpu) {
                 Some(resp) => resp,
                 None => err_response("unknown_command"),
             }

@@ -11,7 +11,7 @@ use std::time::Duration;
 use gigamate_common::json::JsonValue;
 use gigamate_common::world;
 
-use super::holders::{self, HolderScanContext};
+use super::holders;
 use super::power_view::ProcessIdentity;
 use super::{run_helper_result, GATE_HELPER};
 
@@ -791,30 +791,6 @@ pub fn close_targets(
     }
 }
 
-/// Terminate a single non-protected holder PID by resolving its live identity
-/// and delegating to [`close_targets`] (never a PID-only signal path).
-pub fn close_single_holder(pid: u32) -> Result<(), String> {
-    if pid <= 1 {
-        return Err("invalid pid".to_string());
-    }
-    let bdf = world::dgpu_bdf();
-    let runtime_status = bdf.as_deref().and_then(super::pci_runtime_status);
-    let scan = holders::scan_holders(&HolderScanContext {
-        dgpu_bdf: bdf,
-        runtime_status,
-    });
-    let proc = scan
-        .apps
-        .iter()
-        .flat_map(|app| app.processes.iter())
-        .find(|p| p.pid == pid)
-        .ok_or_else(|| format!("pid {pid} is not holding the dGPU"))?;
-    if proc.protected || proc.uid != world::uid() {
-        return Err("Cannot kill protected process".to_string());
-    }
-    close_targets(&[proc.identity()], &mut |_| {})
-}
-
 pub(crate) fn nvidia_powerd_is_active() -> bool {
     std::process::Command::new("systemctl")
         .args(["is-active", "--quiet", "nvidia-powerd.service"])
@@ -1030,18 +1006,6 @@ fn wait_for_dgpu_suspend(bdf: &str, timeout: Duration, cancel: &AtomicBool) -> b
         std::thread::sleep(Duration::from_millis(150));
     }
     false
-}
-
-/// Safely stop `nvidia-powerd.service` via `prepare-off` (wakes GPU to D0 if
-/// needed, stops `nvidia-powerd`, and immediately restores `power/control=auto`).
-pub(crate) fn stop_nvidia_powerd_safely(bdf: &str) -> Result<JsonValue, String> {
-    let args = vec![
-        "prepare-off".to_string(),
-        "--bdf".to_string(),
-        bdf.to_string(),
-        "--allow-active".to_string(),
-    ];
-    run(&args, 90)
 }
 
 pub fn gate_off(

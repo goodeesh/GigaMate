@@ -794,7 +794,7 @@ impl Render for PowerWindowApp {
                         let st = s(step, "status");
                         let label = s(step, "label");
                         let detail = step.get_str("detail").unwrap_or("");
-                        let mut row = div()
+                        let row = div()
                             .flex()
                             .flex_row()
                             .items_center()

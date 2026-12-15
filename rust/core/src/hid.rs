@@ -7,7 +7,7 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::os::unix::io::{AsRawFd, RawFd};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 const SYS_HIDRAW: &str = "/sys/class/hidraw";
 const DEV_HIDRAW: &str = "/dev";
@@ -47,7 +47,7 @@ pub fn find_keyboard() -> Option<Keyboard> {
 /// Scan `/sys/class/hidraw` for the 0x0414 LampArray keyboard node.
 #[cfg(not(test))]
 pub fn find_keyboard() -> Option<Keyboard> {
-    let mut nodes: Vec<PathBuf> = fs::read_dir(SYS_HIDRAW)
+    let mut nodes: Vec<std::path::PathBuf> = fs::read_dir(SYS_HIDRAW)
         .ok()?
         .filter_map(|entry| entry.ok().map(|entry| entry.path()))
         .filter(|path| {

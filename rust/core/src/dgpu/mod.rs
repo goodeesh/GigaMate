@@ -25,10 +25,6 @@ use crate::acpi::Acpi as AcpiController;
 pub(super) const GATE_HELPER: &str = "/usr/lib/gigamate/gigamate-dgpu-gate";
 pub(super) const NVML_HELPER: &str = "/usr/lib/gigamate/gigamate-dgpu-nvml";
 
-pub fn policy_path() -> PathBuf {
-    world::runtime_dir().join("gigamate-dgpu-gate-ui.json")
-}
-
 pub fn tuning_state_path() -> PathBuf {
     world::runtime_dir().join("gigamate-dgpu.json")
 }
