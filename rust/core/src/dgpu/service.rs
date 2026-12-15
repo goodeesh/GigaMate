@@ -237,6 +237,20 @@ impl DgpuHandle {
             .get_bool("gpu_quiesce")
             .unwrap_or(false)
     }
+
+    /// Quiesce check combined with the caller's live AC/mode reading so a GPU
+    /// or USB-C write cannot slip through between AC-removal and the next
+    /// asynchronous service publication.
+    pub fn gpu_quiesce_for(&self, ac_online: bool, mode: &str) -> bool {
+        let p = self.view.current();
+        !ac_online
+            && matches!(mode.to_ascii_lowercase().as_str(), "auto" | "eco")
+            && !p.view.gated
+            && !p.view.deferral
+            && !p.aux.get_bool("failure_fence").unwrap_or(false)
+            && p.view.displays.is_empty()
+            && p.view.holders.apps.is_empty()
+    }
 }
 
 pub fn parse_power_command(cmd: &str, payload: &JsonValue) -> Option<Result<DgpuCommand, &'static str>> {
@@ -397,6 +411,8 @@ struct Service {
     active_idle_since: Option<Instant>,
     d3cold_since: Option<Instant>,
     powerd_stop_attempted_cycle: bool,
+    powerd_stop_retry_at: Option<Instant>,
+    last_mode: Option<String>,
     running_prompt_opened: bool,
     last_tune_at: Option<Instant>,
 }
@@ -455,6 +471,8 @@ impl Service {
             active_idle_since: None,
             d3cold_since: None,
             powerd_stop_attempted_cycle: false,
+            powerd_stop_retry_at: None,
+            last_mode: None,
             running_prompt_opened: false,
             last_tune_at: None,
         }
@@ -775,12 +793,14 @@ impl Service {
                     detail: Some("Waiting for confirmed applications to exit…".to_string()),
                 }));
                 let deadline = Instant::now() + Duration::from_secs(WAIT_RELEASE_SEC);
+                let mut clean_since: Option<Instant> = None;
                 loop {
-                    if cancel.load(Ordering::SeqCst) {
+                    if cancel.load(Ordering::SeqCst) || world::ac_online() {
                         send_cancelled();
                         return;
                     }
                     let scan = scan_current();
+                    let runtime = current_runtime_status();
                     let unexpected: Vec<&super::power_view::HolderProcess> = scan
                         .apps
                         .iter()
@@ -806,16 +826,45 @@ impl Service {
                         }));
                         return;
                     }
-                    if scan.apps.is_empty() {
+                    let clean = scan.apps.is_empty()
+                        && scan.completeness == ScanCompleteness::Complete
+                        && !scan.unattributed;
+                    if clean && runtime.as_deref() == Some("suspended") {
                         break;
                     }
-                    if Instant::now() >= deadline {
-                        fail(REASON_WAIT_RELEASE_TIMEOUT, "Applications are still using the dGPU after the close request.".to_string(), true);
-                        return;
+                    if clean {
+                        // Holders are gone; require a real D3cold suspend before
+                        // handing the rail operation to gate_off.
+                        let since = *clean_since.get_or_insert_with(Instant::now);
+                        if since.elapsed() >= Duration::from_secs(WAIT_RELEASE_SEC) {
+                            fail(
+                                REASON_WAIT_SUSPEND_TIMEOUT,
+                                "The dGPU did not enter D3cold sleep after applications closed.".to_string(),
+                                true,
+                            );
+                            return;
+                        }
+                    } else {
+                        clean_since = None;
+                        if Instant::now() >= deadline {
+                            let (reason, msg) = if !scan.apps.is_empty() {
+                                (
+                                    REASON_WAIT_RELEASE_TIMEOUT,
+                                    "Applications are still using the dGPU after the close request.".to_string(),
+                                )
+                            } else {
+                                (
+                                    REASON_WAIT_SUSPEND_TIMEOUT,
+                                    "The dGPU remained active or its usage could not be verified.".to_string(),
+                                )
+                            };
+                            fail(reason, msg, true);
+                            return;
+                        }
                     }
                     thread::sleep(Duration::from_millis(150));
                 }
-                if cancel.load(Ordering::SeqCst) {
+                if cancel.load(Ordering::SeqCst) || world::ac_online() {
                     send_cancelled();
                     return;
                 }
@@ -826,10 +875,11 @@ impl Service {
                 }));
                 let mut phase_cb = |p: GatePhase| match p {
                     GatePhase::Update { phase, detail } => {
+                        // Only the final "cutting" phase advances the UI step
+                        // to CutRail; preparation/wait phases remain cancellable.
                         let mapped = match phase {
-                            "waiting_sleep" => OperationPhase::WaitSuspend,
                             "cutting" => OperationPhase::CutRail,
-                            _ => OperationPhase::CutRail,
+                            _ => OperationPhase::WaitSuspend,
                         };
                         let _ = tx.send(ServiceInput::Op(OpMsg::Phase {
                             op_id: op_for_thread.clone(),
@@ -839,11 +889,6 @@ impl Service {
                     }
                     GatePhase::Done | GatePhase::Failed(_) => {}
                 };
-                let _ = tx.send(ServiceInput::Op(OpMsg::Phase {
-                    op_id: op_for_thread.clone(),
-                    phase: OperationPhase::CutRail,
-                    detail: Some("Cutting the dGPU power rail…".to_string()),
-                }));
                 match gate_actions::gate_off(&mut phase_cb, &cancel) {
                     Ok(_) => {
                         let _ = tx.send(ServiceInput::Op(OpMsg::Phase {
@@ -857,7 +902,11 @@ impl Service {
                             fail(REASON_RAIL_FAILED, "The gate helper returned success but the rail still reports on.".to_string(), true);
                         }
                     }
-                    Err(err) if cancel.load(Ordering::SeqCst) || err == "cancelled_before_cut" => {
+                    Err(err)
+                        if cancel.load(Ordering::SeqCst)
+                            || world::ac_online()
+                            || err == "cancelled_before_cut" =>
+                    {
                         send_cancelled();
                     }
                     Err(err) => fail(REASON_RAIL_FAILED, err, true),
@@ -1307,10 +1356,15 @@ impl Service {
             PowerCommand::ResetTuning => self.reset_tuning_now(),
             PowerCommand::Suspend => {
                 self.suspended = true;
+                self.d3cold_since = None;
+                self.active_idle_since = None;
                 self.tuner.on_resume();
             }
             PowerCommand::Resume => {
                 self.suspended = false;
+                self.d3cold_since = None;
+                self.active_idle_since = None;
+                self.last_tune_at = None;
                 self.tuner.on_resume();
                 self.urgent_scan = true;
             }
@@ -1326,6 +1380,7 @@ impl Service {
 
     fn apply_tuning_now(&mut self, cfg: &JsonValue) {
         self.refresh_status();
+        self.refresh_holders(Instant::now());
         let mode = cfg.get_str("dgpu_power_mode").unwrap_or("optimus").to_lowercase();
         if !self.has_dgpu || self.gated || self.is_transitioning() || self.auto_off_quiesce(&mode) {
             return;
@@ -1339,6 +1394,7 @@ impl Service {
 
     fn reset_tuning_now(&mut self) {
         self.refresh_status();
+        self.refresh_holders(Instant::now());
         let mode = config_store::load_config()
             .get_str("dgpu_power_mode")
             .unwrap_or("optimus")
@@ -1379,12 +1435,23 @@ impl Service {
         let mode = cfg.get_str("dgpu_power_mode").unwrap_or("optimus").to_lowercase();
         let ac = world::ac_online();
         let mut dirty = false;
+        if self.last_mode.as_deref() != Some(mode.as_str()) {
+            if self.last_mode.is_some() {
+                self.d3cold_since = None;
+                self.active_idle_since = None;
+                self.powerd_stop_attempted_cycle = false;
+                self.powerd_stop_retry_at = None;
+                dirty = true;
+            }
+            self.last_mode = Some(mode.clone());
+        }
         if ac != self.ac_raw {
             self.ac_raw = ac;
             self.ac_since = now;
             self.d3cold_since = None;
             self.active_idle_since = None;
             self.powerd_stop_attempted_cycle = false;
+            self.powerd_stop_retry_at = None;
             self.urgent_scan = true;
             dirty = true;
             if ac {
@@ -1516,6 +1583,28 @@ impl Service {
             if dirty { self.publish(); }
             return;
         }
+        // On battery auto/eco, stop nvidia-powerd via systemd once per cycle
+        // (never prepare-off, which would wake the GPU). This runs regardless
+        // of prompt/display/deferral state; only USB-C PD budget keeps it.
+        if !self.powerd_stop_attempted_cycle
+            && !self.usbc_needs_powerd
+            && matches!(mode.as_str(), "auto" | "eco")
+            && self
+                .powerd_stop_retry_at
+                .map(|t| now >= t)
+                .unwrap_or(true)
+        {
+            self.powerd_stop_retry_at = None;
+            if !gate_actions::nvidia_powerd_is_active() {
+                self.powerd_stop_attempted_cycle = true;
+            } else if gate_actions::stop_nvidia_powerd_direct() {
+                self.powerd_stop_attempted_cycle = true;
+                self.urgent_scan = true;
+                dirty = true;
+            } else {
+                self.powerd_stop_retry_at = Some(now + Duration::from_secs(5));
+            }
+        }
         if !supported || wedged || boot_settle > 0.0 || external_transition {
             self.d3cold_since = None;
             self.active_idle_since = None;
@@ -1533,19 +1622,6 @@ impl Service {
             self.active_idle_since = None;
             if dirty { self.publish(); }
             return;
-        }
-        // On battery auto/eco, stop nvidia-powerd via systemd once per cycle
-        // (never prepare-off, which would wake the GPU). If the GPU was still
-        // awake from the AC-removal wake, stopping powerd now lets it settle
-        // into D3cold faster.
-        if !self.powerd_stop_attempted_cycle && !self.usbc_needs_powerd {
-            self.powerd_stop_attempted_cycle = true;
-            if gate_actions::nvidia_powerd_is_active()
-                && gate_actions::stop_nvidia_powerd_direct()
-            {
-                self.urgent_scan = true;
-                dirty = true;
-            }
         }
         let auto_trigger = SessionTrigger::AutoBattery;
         // Fresh scan before a decision.
@@ -1805,6 +1881,7 @@ impl Service {
             ("displays", JsonValue::Array(view.displays.iter().map(|d| JsonValue::Str(d.clone())).collect())),
             ("transition_running", JsonValue::Bool(self.active_op.is_some() || world::transition_running())),
             ("gpu_quiesce", JsonValue::Bool(quiesce)),
+            ("failure_fence", JsonValue::Bool(self.failure_fence)),
             ("holders", JsonValue::Array(flat_holders)),
             ("tuning", tuning),
             (

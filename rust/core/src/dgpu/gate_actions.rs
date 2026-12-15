@@ -1060,7 +1060,7 @@ pub fn gate_off(
         return Err("cancelled_before_cut".to_string());
     }
     progress(GatePhase::Update {
-        phase: "cutting",
+        phase: "preparing",
         detail: Some("Preparing the dGPU power rail…".to_string()),
     });
 
@@ -1070,7 +1070,7 @@ pub fn gate_off(
     // RTD3 entry. Full `pause_audio_units()` fallback still waits until after
     // D3cold so audio is never down during the RTD3 wait.
     progress(GatePhase::Update {
-        phase: "cutting",
+        phase: "preparing",
         detail: Some("Releasing NVIDIA HDMI audio…".to_string()),
     });
     let mut audio_released = audio_bdf
@@ -1081,79 +1081,105 @@ pub fn gate_off(
     let mut stopped_powerd = spec.stopped_powerd;
     let mut stopped_here = false;
     let restore_powerd = |stopped_here: bool| {
-        if stopped_here {
-            let _ = std::process::Command::new("systemctl")
-                .args(["start", "nvidia-powerd.service"])
-                .status();
-        }
-    };
-    if nvidia_powerd_is_active() {
-        if cancel.load(Ordering::SeqCst) {
-            guard.finish(false, Some("cancelled_before_cut"));
-            return Err("cancelled_before_cut".to_string());
-        }
-        progress(GatePhase::Update {
-            phase: "waiting_sleep",
-            detail: Some("Stopping nvidia-powerd without waking the dGPU…".to_string()),
-        });
-        if stop_nvidia_powerd_direct() {
-            stopped_powerd = true;
-            stopped_here = true;
-        } else {
-            // Fallback for systems where direct service stop is denied:
-            // prepare-off can wake the GPU, then we wait for D3cold again.
-            let prep_args = vec![
-                "prepare-off".to_string(),
-                "--bdf".to_string(),
-                spec.bdf.clone(),
-            ];
-            match run(&prep_args, 90) {
-                Ok(prep_res) => {
-                    if prep_res.get_bool("stopped_nvidia_powerd") == Some(true) {
-                        stopped_powerd = true;
-                        stopped_here = true;
-                    }
-                }
-                Err(err) => {
-                    progress(GatePhase::Failed(err.clone()));
-                    guard.finish(false, Some(&err));
-                    return Err(err);
-                }
+        if stopped_here && world::ac_online() {
+            let profile = gigamate_common::config_store::load_config()
+                .get_i64("acpi_profile")
+                .unwrap_or(1);
+            if profile >= 2 {
+                let _ = std::process::Command::new("systemctl")
+                    .args(["start", "nvidia-powerd.service"])
+                    .status();
             }
         }
-        if cancel.load(Ordering::SeqCst) {
-            restore_powerd(stopped_here);
-            guard.finish(false, Some("cancelled_before_cut"));
+    };
+    let rstatus_path = pci_sysfs_dir().join(&spec.bdf).join("power/runtime_status");
+    let stop_powerd_without_wake = |progress: &mut dyn FnMut(GatePhase),
+                                    stopped_powerd: &mut bool,
+                                    stopped_here: &mut bool|
+     -> Result<(), String> {
+        if cancel.load(Ordering::SeqCst) || world::ac_online() {
             return Err("cancelled_before_cut".to_string());
         }
         progress(GatePhase::Update {
-            phase: "waiting_sleep",
-            detail: Some("Waiting for discrete GPU to enter D3cold sleep…".to_string()),
+            phase: "preparing",
+            detail: Some("Stopping nvidia-powerd without waking the dGPU…".to_string()),
         });
-        wait_for_dgpu_suspend(&spec.bdf, Duration::from_secs(20), cancel);
-        if cancel.load(Ordering::SeqCst) {
-            restore_powerd(stopped_here);
-            guard.finish(false, Some("cancelled_before_cut"));
-            return Err("cancelled_before_cut".to_string());
+        if !stop_nvidia_powerd_direct() {
+            return Err(
+                "Could not stop nvidia-powerd without waking the dGPU; not cutting the power rail."
+                    .to_string(),
+            );
+        }
+        *stopped_powerd = true;
+        *stopped_here = true;
+        Ok(())
+    };
+
+    if nvidia_powerd_is_active() {
+        if let Err(err) = stop_powerd_without_wake(progress, &mut stopped_powerd, &mut stopped_here) {
+            if err == "cancelled_before_cut" {
+                restore_powerd(stopped_here);
+                guard.finish(false, Some(&err));
+                return Err(err);
+            }
+            progress(GatePhase::Failed(err.clone()));
+            guard.finish(false, Some(&err));
+            return Err(err);
         }
     }
 
-    // If the GPU is mid-transition (`suspending` / `resuming`, e.g. right
-    // after `NvidiaPowerdOrchestrator` stopped `nvidia-powerd`), wait for
-    // D3cold to finish so `cmd_gate_off` never aborts with "currently suspending".
-    let rstatus_path = pci_sysfs_dir().join(&spec.bdf).join("power/runtime_status");
-    if matches!(
-        world::read_trim(&rstatus_path).as_deref(),
-        Some("suspending") | Some("resuming")
-    ) {
+    // Never rely on the caller having stopped powerd or waited for D3cold:
+    // verify and wait for a genuinely suspended GPU before any rail cut.
+    if world::read_trim(&rstatus_path).as_deref() != Some("suspended") {
         progress(GatePhase::Update {
             phase: "waiting_sleep",
             detail: Some("Waiting for discrete GPU to enter D3cold sleep…".to_string()),
         });
-        wait_for_dgpu_suspend(&spec.bdf, Duration::from_secs(15), cancel);
-        if cancel.load(Ordering::SeqCst) {
+        let suspended = wait_for_dgpu_suspend(&spec.bdf, Duration::from_secs(20), cancel);
+        if cancel.load(Ordering::SeqCst) || world::ac_online() {
+            restore_powerd(stopped_here);
             guard.finish(false, Some("cancelled_before_cut"));
             return Err("cancelled_before_cut".to_string());
+        }
+        if !suspended || world::read_trim(&rstatus_path).as_deref() != Some("suspended") {
+            let err = "The dGPU did not enter D3cold sleep; not cutting the power rail.";
+            restore_powerd(stopped_here);
+            progress(GatePhase::Failed(err.to_string()));
+            guard.finish(false, Some(err));
+            return Err(err.to_string());
+        }
+    }
+    // A service manager or powerd orchestrator could have restarted
+    // nvidia-powerd while we waited. Stop it again and re-verify D3cold.
+    if nvidia_powerd_is_active() {
+        if let Err(err) = stop_powerd_without_wake(progress, &mut stopped_powerd, &mut stopped_here) {
+            if err == "cancelled_before_cut" {
+                restore_powerd(stopped_here);
+                guard.finish(false, Some(&err));
+                return Err(err);
+            }
+            progress(GatePhase::Failed(err.clone()));
+            guard.finish(false, Some(&err));
+            return Err(err);
+        }
+        if world::read_trim(&rstatus_path).as_deref() != Some("suspended") {
+            progress(GatePhase::Update {
+                phase: "waiting_sleep",
+                detail: Some("Waiting for discrete GPU to enter D3cold sleep…".to_string()),
+            });
+            let suspended = wait_for_dgpu_suspend(&spec.bdf, Duration::from_secs(20), cancel);
+            if cancel.load(Ordering::SeqCst) || world::ac_online() {
+                restore_powerd(stopped_here);
+                guard.finish(false, Some("cancelled_before_cut"));
+                return Err("cancelled_before_cut".to_string());
+            }
+            if !suspended || world::read_trim(&rstatus_path).as_deref() != Some("suspended") {
+                let err = "The dGPU did not enter D3cold sleep after nvidia-powerd stopped; not cutting the power rail.";
+                restore_powerd(stopped_here);
+                progress(GatePhase::Failed(err.to_string()));
+                guard.finish(false, Some(err));
+                return Err(err.to_string());
+            }
         }
     }
 
@@ -1166,7 +1192,7 @@ pub fn gate_off(
             .unwrap_or(true);
         if !audio_released {
             progress(GatePhase::Update {
-                phase: "cutting",
+                phase: "preparing",
                 detail: Some("Pausing audio units…".to_string()),
             });
             paused = pause_audio_units();
@@ -1201,13 +1227,33 @@ pub fn gate_off(
     if stopped_powerd {
         args.push("--stopped-nvidia-powerd".into());
     }
-    if cancel.load(Ordering::SeqCst) {
+    if cancel.load(Ordering::SeqCst) || world::ac_online() {
         if !paused.is_empty() {
             resume_audio_units(&paused);
         }
         restore_powerd(stopped_here);
         guard.finish(false, Some("cancelled_before_cut"));
         return Err("cancelled_before_cut".to_string());
+    }
+    if nvidia_powerd_is_active() {
+        if !paused.is_empty() {
+            resume_audio_units(&paused);
+        }
+        restore_powerd(stopped_here);
+        let err = "nvidia-powerd restarted before the rail cut; refusing to cut.";
+        progress(GatePhase::Failed(err.to_string()));
+        guard.finish(false, Some(err));
+        return Err(err.to_string());
+    }
+    if world::read_trim(&rstatus_path).as_deref() != Some("suspended") {
+        if !paused.is_empty() {
+            resume_audio_units(&paused);
+        }
+        restore_powerd(stopped_here);
+        let err = "The dGPU left D3cold before the rail cut; refusing to cut.";
+        progress(GatePhase::Failed(err.to_string()));
+        guard.finish(false, Some(err));
+        return Err(err.to_string());
     }
     progress(GatePhase::Update {
         phase: "cutting",
