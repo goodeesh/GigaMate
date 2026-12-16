@@ -334,7 +334,7 @@ else
         -v "${ARCH_DIR}:/arch" \
         -v "${ARCH_GPG_DIR}:/gpg:ro" \
         -e "GPG_KEY=${GPG_KEY}" \
-        archlinux:latest \
+        quay.io/archlinux/archlinux:latest \
         bash -euo pipefail -c '
             export GNUPGHOME="/tmp/gnupg"
             mkdir -p -m 700 "$GNUPGHOME"
