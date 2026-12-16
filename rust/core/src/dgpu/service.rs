@@ -480,7 +480,7 @@ impl Service {
             && !self.failure_fence
             && !self.suspended
             && self.displays.is_empty()
-            && self.holder_scan.apps.is_empty()
+            && !self.holder_scan.has_primary_holders()
     }
 
     fn next_session_id(&mut self) -> String {
@@ -789,9 +789,10 @@ impl Service {
                         .iter()
                         .flat_map(|a| a.processes.iter())
                         .filter(|p| {
-                            !targets.iter().any(|id| {
-                                id.pid == p.pid && id.start_ticks == p.start_ticks
-                            })
+                            !p.is_drm_only()
+                                && !targets.iter().any(|id| {
+                                    id.pid == p.pid && id.start_ticks == p.start_ticks
+                                })
                         })
                         .collect();
                     if !unexpected.is_empty() {
@@ -809,7 +810,7 @@ impl Service {
                         }));
                         return;
                     }
-                    let clean = scan.apps.is_empty()
+                    let clean = !scan.has_primary_holders()
                         && scan.completeness == ScanCompleteness::Complete
                         && !scan.unattributed;
                     if clean && runtime.as_deref() == Some("suspended") {
@@ -820,6 +821,18 @@ impl Service {
                         // handing the rail operation to gate_off.
                         let since = *clean_since.get_or_insert_with(Instant::now);
                         if since.elapsed() >= Duration::from_secs(WAIT_RELEASE_SEC) {
+                            if !scan.apps.is_empty() {
+                                let protected = scan.apps.iter().any(|a| {
+                                    !a.closable || a.processes.iter().any(|p| p.protected)
+                                });
+                                let _ = tx.send(ServiceInput::Op(OpMsg::NeedsPrompt {
+                                    op_id: op_for_thread.clone(),
+                                    scan,
+                                    reason: if protected { REASON_PROTECTED_HOLDER } else { REASON_NEW_HOLDER }.to_string(),
+                                    message: "A protected process kept the dGPU active after applications closed. Review the updated list.".to_string(),
+                                }));
+                                return;
+                            }
                             fail(
                                 REASON_WAIT_SUSPEND_TIMEOUT,
                                 "The dGPU did not enter D3cold sleep after applications closed.".to_string(),
@@ -1605,8 +1618,9 @@ impl Service {
             dirty = true;
         }
         let scan = self.holder_scan.clone();
-        if !scan.apps.is_empty() {
-            // Attributed applications need a decision now.
+        if scan.has_primary_holders() {
+            // Attributed applications with real NVIDIA device-node evidence
+            // need a decision now.
             self.d3cold_since = None;
             self.active_idle_since = None;
             self.create_prompt(auto_trigger, &mode, scan, self.displays.clone(), None);
@@ -1619,7 +1633,14 @@ impl Service {
             self.runtime_status.as_deref(),
             Some("active") | Some("resuming") | Some("suspending")
         );
-        let unknown_active = scan.unattributed
+        // DRM-only clients (e.g. Xwayland holding a passive /dev/dri/cardN fd)
+        // do not necessarily hold a runtime-PM wake reference. Give the dGPU
+        // the same settle window as an unattributed active GPU so boot/resume
+        // wakes can enter D3cold and silently gate off; only prompt if the GPU
+        // stays stuck active past UNATTRIBUTED_PROMPT_MS.
+        let drm_only_active = !scan.apps.is_empty();
+        let unknown_active = drm_only_active
+            || scan.unattributed
             || (scan.completeness != ScanCompleteness::Complete && active_or_transient);
         if unknown_active {
             // The AC-removal wake can leave the GPU active briefly with no

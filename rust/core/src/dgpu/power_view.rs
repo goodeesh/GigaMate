@@ -133,6 +133,11 @@ impl HolderProcess {
         ProcessIdentity::new(self.pid, self.start_ticks)
     }
 
+    pub fn is_drm_only(&self) -> bool {
+        !self.sources.is_empty()
+            && self.sources.iter().all(|s| *s == HolderSource::DrmClients)
+    }
+
     pub fn to_json(&self) -> JsonValue {
         JsonValue::obj(vec![
             ("pid", JsonValue::Int(self.pid as i64)),
@@ -199,6 +204,12 @@ impl HolderScan {
             unattributed: false,
             apps: Vec::new(),
         }
+    }
+
+    pub fn has_primary_holders(&self) -> bool {
+        self.apps
+            .iter()
+            .any(|a| a.processes.iter().any(|p| !p.is_drm_only()))
     }
 
     pub fn to_json(&self) -> JsonValue {
