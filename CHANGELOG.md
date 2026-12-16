@@ -2,6 +2,19 @@
 
 All notable changes to GigaMate are documented here.
 
+## [7.1.1] - 2026-12-16
+
+### Fixed
+
+- **Silent battery auto-gate with passive DRM clients (`Xwayland`):** DRM-only
+  holders (processes holding only a `/dev/dri/cardN` fd with no `/dev/nvidia*`
+  device-node evidence) no longer trigger an immediate Protected-application
+  prompt or abort `WaitRelease` during transient post-boot, post-resume, or
+  post-close `active` states. GigaMate now keeps NVML/USB-C quiesced and routes
+  DRM-only active states through the normal settle window so the dGPU can enter
+  `D3cold` and silently gate off, while still surfacing genuine DRM wake
+  holders if the GPU stays stuck active past the settle timeout.
+
 ## [7.1.0] - 2026-12-15
 
 ### Added
