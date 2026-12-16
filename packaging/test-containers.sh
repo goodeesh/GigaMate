@@ -162,22 +162,22 @@ run_distro() {
 
     case "$target" in
         ubuntu)
-            image="ubuntu:24.04"
-            install_cmd="export DEBIAN_FRONTEND=noninteractive && apt-get update && apt-get install -y /pkgs/deb/gigamate-dkms_*.deb /pkgs/deb/gigamate_*.deb"
+            image="public.ecr.aws/ubuntu/ubuntu:24.04"
+            install_cmd="export DEBIAN_FRONTEND=noninteractive && apt-get -o Acquire::Retries=3 update && apt-get -o Acquire::Retries=3 install -y /pkgs/deb/gigamate-dkms_*.deb /pkgs/deb/gigamate_*.deb"
             remove_cmd="export DEBIAN_FRONTEND=noninteractive && apt-get remove -y gigamate gigamate-dkms"
             ;;
         fedora)
-            image="fedora:41"
+            image="registry.fedoraproject.org/fedora:41"
             install_cmd="dnf install -y /pkgs/fedora/gigamate-dkms-*.rpm /pkgs/fedora/gigamate-[0-9]*.rpm"
             remove_cmd="dnf remove -y gigamate gigamate-dkms"
             ;;
         opensuse)
-            image="opensuse/tumbleweed"
+            image="registry.opensuse.org/opensuse/tumbleweed:latest"
             install_cmd="zypper --non-interactive --no-gpg-checks install /pkgs/opensuse/gigamate-dkms-*.rpm /pkgs/opensuse/gigamate-[0-9]*.rpm"
             remove_cmd="zypper --non-interactive remove gigamate gigamate-dkms"
             ;;
         arch)
-            image="archlinux:latest"
+            image="quay.io/archlinux/archlinux:latest"
             install_cmd="pacman -Syu --noconfirm && pacman -U --noconfirm /pkgs/arch/gigamate-dkms-*.pkg.tar.zst /pkgs/arch/gigamate-[0-9]*.pkg.tar.zst"
             remove_cmd="pacman -Rns --noconfirm gigamate gigamate-dkms"
             ;;

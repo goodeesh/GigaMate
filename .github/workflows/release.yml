@@ -74,7 +74,7 @@ jobs:
             -v "${PWD}:/repo" \
             -w /repo \
             -e "VERSION=${VERSION}" \
-            debian:12 \
+            public.ecr.aws/debian/debian:12 \
             bash -euo pipefail -c '
               export DEBIAN_FRONTEND=noninteractive
               apt-get update
@@ -159,7 +159,7 @@ jobs:
             -v "${PWD}:/repo" \
             -e "VERSION=${VERSION}" \
             -e "ARCH_PKGVER=${ARCH_PKGVER}" \
-            archlinux:base-devel \
+            quay.io/archlinux/archlinux:base-devel \
             bash -euo pipefail -c '
               pacman -Syu --noconfirm --needed rust pkgconf libxcb libxkbcommon libxkbcommon-x11 fontconfig freetype2 wayland
               useradd -m -s /bin/bash builder
