@@ -7,6 +7,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Mutex;
 
 use gigamate_common::world;
 
@@ -454,6 +455,55 @@ fn dgpu_sibling_power_control_paths() -> Vec<PathBuf> {
     out
 }
 
+static KNOWN_DGPU_BRIDGES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// PCIe root port(s) directly above the discrete GPU (e.g. `0000:00:03.1`).
+/// `gigamate-dgpu-gate` explicitly locks this bridge to `power/control=on`
+/// while gated off (to prevent Linux PCI runtime PM from bouncing D3cold -> D0
+/// and calling `PG00._ON` behind our back) and restores `auto` on gate-on.
+/// `gigamate-powerd` must never overwrite `power/control` on this bridge.
+fn dgpu_bridge_bdfs() -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(state) = world::read_json(&world::gate_state_path()) {
+        if let Some(bridge) = state.get_str("bridge_bdf") {
+            if !bridge.is_empty() {
+                out.push(bridge.to_string());
+            }
+        }
+    }
+    for bdf in dgpu_display_bdfs() {
+        let dev = Path::new("/sys/bus/pci/devices").join(&bdf);
+        if let Ok(real) = std::fs::canonicalize(&dev) {
+            if let Some(parent) = real.parent() {
+                if let Some(name) = parent.file_name().and_then(|n| n.to_str()) {
+                    let parent_sysfs = Path::new("/sys/bus/pci/devices").join(name);
+                    if read_trim(&parent_sysfs.join("class"))
+                        .map(|c| c.to_ascii_lowercase().starts_with("0x0604"))
+                        .unwrap_or(false)
+                    {
+                        out.push(name.to_string());
+                    }
+                }
+            }
+        }
+    }
+    if let Ok(mut cached) = KNOWN_DGPU_BRIDGES.lock() {
+        for b in &out {
+            if !cached.iter().any(|c| c.eq_ignore_ascii_case(b)) {
+                cached.push(b.clone());
+            }
+        }
+        for c in cached.iter() {
+            if !out.iter().any(|b| b.eq_ignore_ascii_case(c)) {
+                out.push(c.clone());
+            }
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
 pub(crate) fn pci_excluded(bdf: &str, policy: &PowerPolicy) -> bool {
     let display = dgpu_display_bdfs();
     if display.iter().any(|d| {
@@ -464,6 +514,12 @@ pub(crate) fn pci_excluded(bdf: &str, policy: &PowerPolicy) -> bool {
             .map(|(slot, _)| bdf.starts_with(&format!("{slot}.")))
             .unwrap_or(false)
     }) {
+        return true;
+    }
+    if dgpu_bridge_bdfs()
+        .iter()
+        .any(|bridge| bdf.eq_ignore_ascii_case(bridge))
+    {
         return true;
     }
     let bdf_l = bdf.to_ascii_lowercase();

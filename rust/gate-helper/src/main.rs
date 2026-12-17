@@ -1983,6 +1983,17 @@ fn cmd_reapply_off(path: &str, method: &str, sta_arg: Option<&str>) -> i32 {
         }
     }
 
+    // Keep the empty PCIe root port locked to power/control=on while gated so
+    // Linux PCI runtime PM cannot bounce it D3cold -> D0 and call PG00._ON.
+    if let Some(bridge) = state_str(&prev_state, "bridge_bdf") {
+        if is_valid_bdf(&bridge) {
+            let bridge_ctrl = format!("{}/{}/power/control", PCI_DEVICES, bridge);
+            if Path::new(&bridge_ctrl).exists() {
+                let _ = write_value(&bridge_ctrl, "on");
+            }
+        }
+    }
+
     let full_sta = format!("{}.{}", path, sta_method);
     let full_off = format!("{}.{}", path, method);
     let (_ok_before, sta_before, backend, _err_before) = eval_acpi_method(&full_sta);
@@ -2280,6 +2291,7 @@ fn cmd_gate_on(
     write_state(&jobj(vec![
         ("gated", jbool(false)),
         ("bdf", jstr(found_bdf.clone())),
+        ("bridge_bdf", joptstr(bridge_bdf.clone())),
         ("vendor", joptstr(found_vendor.clone())),
         ("acpi_path", jstr(path)),
         ("sta_after", joptstr(sta_after.clone())),
