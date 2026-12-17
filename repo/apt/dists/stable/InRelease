@@ -4,43 +4,43 @@ Hash: SHA512
 Architectures: amd64 all
 Codename: stable
 Components: main
-Date: Wed, 16 Dec 2026 21:39:19 +0000
+Date: Thu, 17 Dec 2026 07:30:48 +0000
 Label: GigaMate
 Origin: GigaMate
 Suite: stable
 MD5Sum:
- f4a900eb3f5cb5481db1fa404f6dbcdf              530 main/binary-all/Packages
- e9dc1d462699535ad894d5f50b58cdac              408 main/binary-all/Packages.gz
- 7c27cebca1d56a1a9dc41fe165f8c4ec             1241 main/binary-amd64/Packages
- 5cba2cb17881219dada7811a5d268efd              702 main/binary-amd64/Packages.gz
+ a1c8b3295fe8ac2193a689ec8929fcb0              530 main/binary-all/Packages
+ 3cba857743ea73265284cd241642ad09              406 main/binary-all/Packages.gz
+ 2f56f332ebcaf9fa9061e5395c44e69b             1241 main/binary-amd64/Packages
+ f2ef05bd1a6813976777e1edcd8f22c9              703 main/binary-amd64/Packages.gz
 SHA1:
- ef1bed173b769805817f48aa612dfcc9259d6b95              530 main/binary-all/Packages
- 86092a121ded506128699d92d6157d69c87e19ad              408 main/binary-all/Packages.gz
- ba845dbe2c142cf15e1372bd925e155ba1cf23eb             1241 main/binary-amd64/Packages
- 569d8712b5086d334c6ec32da8cf860aee7278de              702 main/binary-amd64/Packages.gz
+ 7bd9d67490a9942fc57f7443fc53903cb640dffa              530 main/binary-all/Packages
+ 2af28468f4f23781399915b2012c0f0c4a4fe0d0              406 main/binary-all/Packages.gz
+ 0d3cbb20cf53e6dc5633c9c39b2ebd735ce681a4             1241 main/binary-amd64/Packages
+ 41803f780768469d01e38fbfb59a292e9a039875              703 main/binary-amd64/Packages.gz
 SHA256:
- 3f2a582a875e4bf008b3da12ca16cdcbbf6cdecda01be340d7e789f8224c7cd0              530 main/binary-all/Packages
- 268fefbaa7b25d28d20a54d275e7b05e7d1d7f9f6f50fe088e8fe89e9f889afe              408 main/binary-all/Packages.gz
- 925179163d4d61cf4e3ff108889445660631fc04302dd35e7c1da875af660fb5             1241 main/binary-amd64/Packages
- 289e9d0a89d06183e24b7bb0d6ca283793fbf1b36718a4dfd5f4c05630204009              702 main/binary-amd64/Packages.gz
+ a6f0116af471eb39a4c47bfd49f7c2bb5591b1ffcc90687639311348ab1856f8              530 main/binary-all/Packages
+ 38b191c945d41d2fee3d3e167f1de31846182e353f0d5abe56e067a94144781b              406 main/binary-all/Packages.gz
+ 7e52e9b879ac32dcbc42867f511a955d538c7f2dd0c7ca692c2c822c5dfa8893             1241 main/binary-amd64/Packages
+ 5f353334ba10e19b6e1a3e2f4d880b2218e858c42d9d59805c52c39aba42e06e              703 main/binary-amd64/Packages.gz
 SHA512:
- 7cf26371fb6b55d0da5864211e9108bc570fa931845c80ccd1224b04e06405b34b84f6e98a2d92bd9e193194ba03326624c31ef4f781baaaf45d0d4f35383168              530 main/binary-all/Packages
- 7e2883e3132ff205f556c1927c48c4d91a605dea71b5df96b112a2d73327e8a0dc0923cbb6903cd42085c9f8f5327080c40ab355bda2dc887dd41032d98736b0              408 main/binary-all/Packages.gz
- 33f361cdeef263b05cdd11f380983dee7212468976338e62784bb76db1d947634719ae2c5e5ee0413eec59a20b59a72a5cf535d3a8086db66f3510b2c84d4a22             1241 main/binary-amd64/Packages
- 2fd64f8342c3626b880edc1d2914bebccab31e3c7c60a8d511c52766add7160f4e8fae76a3dc3622a3e8d324957255a8cc3ba84f89b3bc7d02f99b62cf13246c              702 main/binary-amd64/Packages.gz
+ fb86c93b4cebbfb49aab9be96ad8d0580804e20b20b430684f999447e4649693fe4a83f1a0503dbc4bcf3232e91eed5ec64c7e3628dc0569ec9862f5cf890064              530 main/binary-all/Packages
+ 10fb3a569b63c2c661a7025fede1fc8f8e3da54af2d7744877a949492d1404f26809ccdb15956145f3257c32581dab31891c727c773b9444b38450eeb64c6fa2              406 main/binary-all/Packages.gz
+ 7017b268054decf12c3356b2d9bdb13b7e4a1552b21b5dac67f2dfb498de044febdec854a0712a950415b5ce634c8a10fb7d4955334f27eea32874671b9469c5             1241 main/binary-amd64/Packages
+ 676242dc61658c194f392ec3d228b231c55d3d8513682b4288577027a9e79f2699f35ae9c6b52d36c7a45490d4bf5e37d6e4df734141d79dd5184242d505a275              703 main/binary-amd64/Packages.gz
 -----BEGIN PGP SIGNATURE-----
 
-iQIzBAEBCgAdFiEEyoioRnflMOYYk9aLM2LTsfOVkvQFAmsjBQgACgkQM2LTsfOV
-kvS15BAAtErM0gZ8VTxdIxWo9BnldY55ZTZhCGcHE5YpYBa5mxuI/ORunfk5cWGq
-2VRtApbAaQzain4KPNuHDl5WbWcWGhPeNR67rDFcefmQJsHr9kOm5qqbYhWpjTaZ
-/skX7IzMfLgsbIGVTCYOMDskEnHQdwfI25I+IwviNeF4vOw4hUnnvh3Z/p+XKyO5
-w/35N2yEwl2TCRic96QMfSX5jiMu2AAMKbczU5l8NCX9D0chd4+tkyN6FNQFdtGK
-1RsE1uZ/RKsFvEWQkfYwHMR4X7HCWTNj68iOiUfIURih3CIpq6z7eDjTdOsiTMRA
-fOzZ4xKq9y1ZnRQRwtkduGJ+4a6sLzGzATWv4FJaq3F9ypQeUXSFIHDj/BOcJ4RV
-Bvb9q5qcbLcclw4m2tsfcrTwNFfkWzZq2Q58Bp684Mzw6Xp7KExQkBuMUuddm2Z/
-P3dQoreDmQwAPbxLvy36NgGBIqUg4olbRm+a58fHI7ubib35TK4zBiyfmEKBWe/n
-fCZoZbN7Mt+U/0j+Zob0YBKPSiGi2xV9g+Vz8futdfnm6o7xzv9nF5or2QojSVGs
-DR4GlcomCRelMZMxZgZ9V6PdCJ5/BDyKNBG+/KGRjGfNOoCZLuFTECMsV3y2tiXz
-E5A0s7Mp0QxksOSeabQrD3FSBcCx653Mk1LGDUvOjNHzePT2Z2w=
-=KlD5
+iQIzBAEBCgAdFiEEyoioRnflMOYYk9aLM2LTsfOVkvQFAmsjj6kACgkQM2LTsfOV
+kvSQzhAAjB2740rgBgbLGEMgAH1LkX5Dlo4bh2TNGYSRkwRJccotLafhRvkdg+Eb
+B0vATbY8dJLzuHq1ermNXsTYxhTF4fgBGVqgAJJYrFQ2s4QmROChrMlYIFqKP5YE
+aRNelhF6D3g+iV4WGV8/DFRfpCIEgFcMRt/YXx2pOLbnuOvsKeDr+Hfep8d5TAl8
+dAcYK3wZSa9MjRllttvGug054rehuJ8XDeytUI4yQJzelGwbrvAEVaxLTEB3x06Q
+8AEW0mGdH4qHZP91DGpOiTtMuzLDbWluGJm0REgjZCCl2rGwBCT4d1GR2YPbh8dT
+31dbqDkG45X3W37L2IqJUUEtEyQ43ZG8gKTKDhkw/v5uI0ng2h51kHhBKd+pjWh6
+vypbVnIM+Dg2Shav2sEoxM51aNo2pQZjHFLelCGr5WzsBp3/BmgUn8enzWJXQFf8
+dIb1gS8XWakGNXIC2YS3TnZu2YAb0UQAokx7y/kWKUg/D347QhmqhcvUTWBe6dP1
+ZHmfIBPnusKOjU3+M69OIbeaRh6VZ/Tds8iizSBfbt4S4v8nkof9/XsU43/sqyBB
+c9HVO4aG6/0Omn09XxSoa5USgrgVPjxWJW0ezTVTDRQBr4t5uob4IDl6/piXr1Sw
+U71vvwnwi4wc1Tc4mQtfuMF8E5a9eGKSnrQAe36/Z5G158ieCk8=
+=xrYY
 -----END PGP SIGNATURE-----

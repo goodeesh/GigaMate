@@ -1,14 +1,14 @@
 Package: gigamate
-Version: 7.1.1
+Version: 7.1.2
 Architecture: amd64
 Maintainer: adriansc <goodeesh@users.noreply.github.com>
-Installed-Size: 40864
+Installed-Size: 40869
 Depends: libxcb1, libxcb-xkb1, libxkbcommon0, libxkbcommon-x11-0, libvulkan1, libwayland-client0, fontconfig, polkitd | policykit-1, gigamate-dkms
-Filename: pool/main/gigamate_7.1.1_amd64.deb
-Size: 17854992
-MD5sum: c71df935c8a649c60eb4d5b61f33f282
-SHA1: ccee7c58a6ea501132759a03ab17975dbc2aba4e
-SHA256: 5a17128ffc69bc8a7505255133983cdcf6da4cf217ab6963ca5bdaefff02f4c0
+Filename: pool/main/gigamate_7.1.2_amd64.deb
+Size: 17857942
+MD5sum: 04a616a975e4bae6b972c42127aaf7bc
+SHA1: 02a28ed1aea4159dc0324ef45373145739074046
+SHA256: 12c5457f8a5755bb26fc4d2ad0553b12a4ad12345f25b8674847603e10849115
 Section: utils
 Priority: optional
 Homepage: https://github.com/goodeesh/GigaMate
@@ -16,16 +16,16 @@ Description: Gigabyte laptop management for Linux — keyboard RGB, fan monitori
 License: MIT
 
 Package: gigamate-dkms
-Version: 7.1.1
+Version: 7.1.2
 Architecture: all
 Maintainer: adriansc <goodeesh@users.noreply.github.com>
 Installed-Size: 34
 Depends: dkms, make, gcc | clang
-Filename: pool/main/gigamate-dkms_7.1.1_all.deb
-Size: 10178
-MD5sum: c483b3759e7dd6a9ca7c3b2abd995ec9
-SHA1: 3ec71b24beecd2cdadd41ff21860d058a82072bb
-SHA256: 6146384f09f096d6861315d22c9ed294c90b80d1365d083b46062ed6e07ebe7f
+Filename: pool/main/gigamate-dkms_7.1.2_all.deb
+Size: 10176
+MD5sum: b9a9039943f3e4d054d8c0d238fac688
+SHA1: e33ed8f70934acbb3df7adcf78dca37c5b32aac5
+SHA256: bb1cadcc8508bdaaf30fec9dcca69272dbea10010ccb363a86ae34d2cb11a4df
 Section: kernel
 Priority: optional
 Homepage: https://github.com/goodeesh/GigaMate
