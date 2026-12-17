@@ -269,6 +269,11 @@ jobs:
             dist/arch/*.pkg.tar.zst \
             --clobber
 
+          # A previous interrupted/manual attempt can leave a draft under the
+          # same tag. `gh release view` succeeds for drafts, so the create
+          # branch above is skipped; explicitly publish it after uploading.
+          gh release edit "$TAG" --repo "$GH_REPO" --draft=false "${extra[@]}"
+
   publish-repos:
     needs: [build-packages, verify-packages]
     if: >-
