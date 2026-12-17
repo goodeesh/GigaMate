@@ -805,7 +805,7 @@ dependencies = [
 
 [[package]]
 name = "center-gpui"
-version = "7.1.1"
+version = "7.1.2"
 dependencies = [
  "gigamate-common",
  "gpui-component",
@@ -878,7 +878,7 @@ dependencies = [
 
 [[package]]
 name = "cli"
-version = "7.1.1"
+version = "7.1.2"
 dependencies = [
  "gigamate-common",
 ]
@@ -985,7 +985,7 @@ dependencies = [
 
 [[package]]
 name = "core"
-version = "7.1.1"
+version = "7.1.2"
 dependencies = [
  "gigamate-common",
  "ksni",
@@ -1901,7 +1901,7 @@ dependencies = [
 
 [[package]]
 name = "gate-helper"
-version = "7.1.1"
+version = "7.1.2"
 dependencies = [
  "gigamate-common",
 ]
@@ -1979,7 +1979,7 @@ dependencies = [
 
 [[package]]
 name = "gigamate-common"
-version = "7.1.1"
+version = "7.1.2"
 
 [[package]]
 name = "gimli"
@@ -4122,7 +4122,7 @@ dependencies = [
 
 [[package]]
 name = "nvml-helper"
-version = "7.1.1"
+version = "7.1.2"
 dependencies = [
  "gigamate-common",
 ]
@@ -4853,7 +4853,7 @@ dependencies = [
 
 [[package]]
 name = "powerd"
-version = "7.1.1"
+version = "7.1.2"
 dependencies = [
  "gigamate-common",
  "libc",
@@ -5315,7 +5315,7 @@ checksum = "19b30a45b0cd0bcca8037f3d0dc3421eaf95327a17cad11964fb8179b4fc4832"
 
 [[package]]
 name = "repair-helper"
-version = "7.1.1"
+version = "7.1.2"
 dependencies = [
  "gigamate-common",
 ]
@@ -6271,7 +6271,7 @@ dependencies = [
 
 [[package]]
 name = "telemetry-helper"
-version = "7.1.1"
+version = "7.1.2"
 dependencies = [
  "gigamate-common",
 ]

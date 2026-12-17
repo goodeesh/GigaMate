@@ -2,6 +2,22 @@
 
 All notable changes to GigaMate are documented here.
 
+## [7.1.2] - 2026-12-17
+
+### Fixed
+
+- **dGPU power rail silently re-powering while gated off:** `gigamate-powerd`
+  now excludes the dGPU's parent PCIe root port (`bridge_bdf`, e.g.
+  `0000:00:03.1`) from `pci_runtime_pm` and `idle_diag`. Previously,
+  `gigamate-powerd` only excluded the dGPU slot (`0000:64:00.*`) and overwrote
+  the empty root port's `power/control` back from `on` to `auto` on battery,
+  allowing Linux PCI runtime PM to bounce the bridge `D3cold -> D0` and invoke
+  `PG00._ON` behind our back while `/run/gigamate-dgpu-gate.json` still
+  reported `gated: true`.
+- **Gate-helper root-port hardening:** `gigamate-dgpu-gate reapply-off` now
+  re-locks `bridge_bdf/power/control` to `on` before checking/re-cutting the
+  rail, and `gate-on` preserves `bridge_bdf` in `/run/gigamate-dgpu-gate.json`.
+
 ## [7.1.1] - 2026-12-16
 
 ### Fixed

@@ -24,7 +24,7 @@
 #include <linux/version.h>
 
 #define DRIVER_NAME "gigamate_acpi"
-#define DRIVER_VERSION "7.1.1"
+#define DRIVER_VERSION "7.1.2"
 
 static acpi_handle amw0_handle;
 static struct platform_device *gigamate_pdev;
